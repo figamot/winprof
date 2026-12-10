@@ -1,0 +1,16 @@
+{
+  "name": "oknaprofi",
+  "version": "0.3.0",
+  "description": "Расчёт и заказ оконных изделий: справочники, конструктор, спецификация, цены, заказы, PDF",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node bin/serve.mjs --seed",
+    "serve": "node bin/serve.mjs",
+    "test": "node --test test/*.test.js",
+    "calc": "node bin/oknaprofi.mjs calc"
+  }
+}

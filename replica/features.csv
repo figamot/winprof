@@ -1,0 +1,73 @@
+feature,area,priority,original,clone,notes
+Вход по логину и паролю,Auth,must,yes,yes,admin + пароль; роли: admin, manager, viewer
+Выбор зоны данных,Auth,must,yes,no,в референсе зона 27; у нас одна база
+Роли и ACL,Auth,must,yes,no,сейчас единственный администратор
+Сессии и выход,Auth,must,yes,yes,sessions; /api/auth/logout
+Аудит действий,Auth,should,yes,yes,audit_log; вкладка Журнал
+Справочники MDM (64 класса),Catalog,must,yes,yes,вкладка Справочники; /api/md
+Номенклатура cat.nom,Catalog,must,yes,yes,cat_nom
+Заполнения cat.inserts,Catalog,must,yes,yes,111 записей
+Фурнитура cat.furns,Catalog,must,yes,yes,cat_furns
+Соединения cat.cnns,Catalog,must,yes,yes,53 записи; правила aperture_len/sz/region
+Профильные системы cat.production_params,Catalog,must,yes,yes,6 систем
+Визуализация cat.elm_visualization,Catalog,should,yes,no,SVG-символы фурнитуры не рисуются
+Свойства cch.properties,Catalog,should,yes,no,в БД есть; в UI не используется
+Импорт прайсов,Catalog,should,yes,no,
+Конструктор: холст и инструменты,Builder,must,yes,yes,15 инструментов
+Инструмент Перо (импосты),Builder,must,yes,yes,два клика
+Инструмент Раскладка (сетка),Builder,must,yes,yes,grid
+Инструмент Арка,Builder,should,yes,no,в UI есть; поведение частичное
+Инструмент Размер и Угол,Builder,should,yes,yes,dim; angle
+Инструмент Соединение,Builder,must,yes,yes,cnn
+Инструмент Штульп,Builder,should,yes,yes,shtulp
+Инструмент Витраж,Builder,could,yes,no,в UI есть; логика неполная
+Инструмент Текст,Builder,could,yes,yes,text
+Зеркалирование слоёв,Builder,should,yes,yes,mirror
+Таблица координат,Builder,could,yes,yes,coords
+Створка в любом поле,Builder,must,yes,yes,toggleContourSash
+Импост по размерам пользователя,Builder,must,yes,yes,splitContour
+Пересечение X: цельный + две части,Builder,must,yes,yes,applyCrossings
+T-образное через удаление части,Builder,must,yes,yes,removeImpost
+Сквозной импост делит все полости,Builder,must,yes,yes,splitCrossedLeaves
+Заполнение делится по границам импоста,Builder,must,yes,yes,проверено на 447/930 и 635/408/799
+Конструктив: 15 числовых параметров,Builder,must,yes,yes,CONSTRUCTIVE_DEFAULTS
+Сохранение конструктива в БД,Builder,must,yes,yes,constructive_settings
+Штапик: кольцо по периметру,Builder,must,yes,yes,ringPolys
+Штапик: полоса на импосте,Builder,must,yes,yes,по листу и стороне
+Штапик: подрезка 45° на пересечении,Builder,must,yes,yes,по диагонали прямоугольника
+Штапик: материал из справочника,Builder,must,yes,yes,nom из defaultMaterials
+Ошибка конструктива: полость уже штапика,Builder,must,yes,yes,warnings; индикатор
+Накладка импоста,Builder,should,yes,yes,buildOnlays
+Раскладка (горбыльки),Builder,should,yes,yes,buildMuntins
+Соединения по правилам cat.cnns,Builder,must,yes,yes,buildConnections
+Выбор фурнитуры для створки,Builder,must,yes,partial,UI выбора есть; подбор по весу частичный
+Выбор заполнения для полости,Builder,must,yes,partial,из справочника; без проверки по размеру
+Проверка статики и веса,Builder,should,yes,no,
+Валидация размеров изделия,Builder,must,yes,partial,только мин/макс полости
+Отмена и повтор,Builder,should,yes,yes,pushHistory; undo/redo
+Копирование и вставка,Builder,could,yes,no,
+Спецификация изделия,Spec,must,yes,yes,src/core/specification.js
+Цены и скидки,Spec,must,yes,yes,money.js - целые копейки
+Подбор фурнитуры по размеру и весу,Spec,must,yes,partial,pickHardware
+Правила расчёта как данные,Spec,should,yes,yes,rules.js без eval
+Расчёт стоимости заказа,Spec,must,yes,yes,
+Список заказов,Orders,must,yes,yes,вкладка Заказы
+Карточка заказа,Orders,must,yes,yes,
+Создание заказа из конструктора,Orders,must,yes,yes,Сохранить заказ
+Позиции и состав заказа,Orders,must,yes,yes,order_item; order_composition
+Планирование заказа,Orders,could,yes,no,order_planning есть в БД; UI нет
+Связанные документы,Orders,could,yes,no,order_related
+Печать КП в PDF,Print,must,yes,yes,/api/orders/:n/pdf
+Печать счёта,Print,should,yes,no,
+Печать спецификации,Print,should,yes,partial,в составе КП
+Печать стеклопакетов,Print,should,yes,no,
+Печать производственного задания,Print,should,yes,no,
+QR-код на формах,Print,could,yes,partial,src/print/qr.js есть; не подключён
+Кириллица в PDF,Print,must,yes,yes,src/print/ttf.js
+Синхронизация с CouchDB,Sync,should,yes,no,
+Оффлайн-работа,Sync,could,yes,no,
+Раскрой профиля с оптимизацией,Cutting,could,yes,no,
+Экспорт DXF,Export,should,yes,partial,кнопка есть; реализация неполная
+Экспорт SVG,Export,should,yes,yes,/api/preview.svg
+Просмотр изнутри и снаружи,View,must,yes,yes,flipX
+Индикаторы ошибок,View,must,yes,yes,ind-errors; ind-sloped

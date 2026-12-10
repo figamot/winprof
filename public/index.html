@@ -1,0 +1,289 @@
+﻿<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ОкнаПрофи — расчёт и заказ окон</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='4' width='24' height='24' fill='%23e8f0f9' stroke='%23233348' stroke-width='2'/><line x1='16' y1='4' x2='16' y2='28' stroke='%23233348' stroke-width='2'/></svg>">
+  <link rel="stylesheet" href="/style.css?v=340">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+        <rect x="4" y="4" width="24" height="24" fill="#e8f0f9" stroke="#233348" stroke-width="2"/>
+        <line x1="16" y1="4" x2="16" y2="28" stroke="#233348" stroke-width="2"/>
+        <line x1="4" y1="16" x2="28" y2="16" stroke="#233348" stroke-width="1.2" stroke-dasharray="2 2"/>
+      </svg>
+      <h1>ОкнаПрофи</h1>
+      <span class="tagline">расчёт и заказ окон</span>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="builder" role="tab">Конструктор</button>
+      <button class="tab" data-tab="orders" role="tab">Заказы</button>
+      <button class="tab" data-tab="catalog" role="tab">Материалы</button>
+      <button class="tab admin-only" data-tab="audit" role="tab" hidden>Журнал</button>
+    </nav>
+    <div class="status" id="status">готово</div>
+    <div class="user-box" id="user-box" hidden>
+      <span id="user-name"></span>
+      <span class="role-badge" id="user-role"></span>
+      <button class="link" id="btn-logout">выйти</button>
+    </div>
+  </header>
+
+  <div class="login-screen" id="login-screen" hidden>
+    <form class="card login-card" id="login-form" autocomplete="on">
+      <div class="login-brand">
+        <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+          <rect x="4" y="4" width="24" height="24" fill="#e8f0f9" stroke="#233348" stroke-width="2"/>
+          <line x1="16" y1="4" x2="16" y2="28" stroke="#233348" stroke-width="2"/>
+        </svg>
+        <div>
+          <h1>ОкнаПрофи</h1>
+          <p class="muted">расчёт и заказ окон</p>
+        </div>
+      </div>
+
+      <label>Логин
+        <input type="text" name="login" required autofocus autocomplete="username">
+      </label>
+      <label>Пароль
+        <input type="password" name="password" required autocomplete="current-password">
+      </label>
+      <button type="submit" class="primary" id="btn-login">Войти</button>
+      <div class="login-error" id="login-error" hidden></div>
+      <p class="muted login-hint">Первый вход: логин <b>admin</b>, пароль печатается в консоли сервера при первом запуске.</p>
+    </form>
+  </div>
+
+  <main id="app-main" hidden>
+    <!-- ================= КОНСТРУКТОР ================= -->
+    <section class="panel active" id="tab-builder">
+
+      <!-- ── Верхняя панель: история, инструменты, действия с изделием ──
+           Вертикальная панель инструментов убрана: она отнимала у эскиза
+           ширину, а инструментов осталось два. Кнопки, которые дублировали
+           действия из панели конструктива и спецификации (вписать в окно,
+           панорама, открыть спецификацию, пустой шаблон, рассчитать,
+           рассчитать и закрыть), убраны совсем. -->
+      <div class="builder-topbar">
+        <div class="tb-group">
+          <button class="tb-btn" id="tb-undo" title="Шаг назад" disabled>
+            <span class="tb-ico">←</span>
+          </button>
+          <button class="tb-btn" id="tb-redo" title="Шаг вперёд" disabled>
+            <span class="tb-ico">→</span>
+          </button>
+        </div>
+        <div class="tb-sep"></div>
+        <div class="tb-group" role="toolbar" aria-label="Инструменты">
+          <button class="tb-btn tool-btn active" data-tool="select" title="Выделение">➤</button>
+          <button class="tb-btn tool-btn" data-tool="pen" title="Добавить профиль">✒</button>
+        </div>
+        <div class="tb-sep"></div>
+        <div class="tb-group">
+          <button class="tb-btn" id="tb-mirror" title="Отразить">
+            <span class="tb-ico">⇆</span>
+          </button>
+        </div>
+        <div class="tb-sep"></div>
+        <div class="tb-group">
+          <button class="tb-btn" id="tb-close" title="Закрыть без сохранения">
+            <span class="tb-ico">✕</span>
+          </button>
+        </div>
+        <div class="tb-sep"></div>
+        <div class="tb-group">
+          <button class="tb-btn" id="tb-add-item" title="Добавить это изделие в текущий заказ">
+            <span class="tb-ico">＋</span>
+          </button>
+        </div>
+        <div class="tb-spacer"></div>
+        <div class="tb-order" id="tb-order-name" title="Текущий заказ и позиция">Новое изделие</div>
+        <div class="tb-system" id="tb-system-name">—</div>
+      </div>
+
+      <div class="builder-main">
+        <!-- ── Центр: холст ── -->
+        <div class="builder-canvas-wrap">
+          <div class="canvas-caption" id="canvas-caption">Система не выбрана</div>
+          <canvas id="builder-canvas" width="800" height="600"></canvas>
+          <!-- Инлайн-правка размера прямо на эскизе: поле, зелёная галочка
+               для утверждения и красный крестик для отмены -->
+          <div class="dim-editor" id="dim-editor" hidden>
+            <input type="number" id="dim-editor-input" class="dim-editor-input" step="1">
+            <button class="dim-editor-btn ok" id="dim-editor-ok" title="Утвердить размер">✓</button>
+            <button class="dim-editor-btn cancel" id="dim-editor-cancel" title="Отменить">✕</button>
+          </div>
+        </div>
+
+        <!-- ── Правая панель: конструктив и спецификация ── -->
+        <div class="builder-props">
+          <div class="props-indicators">
+            <span class="ind" id="ind-sloped" hidden>Есть наклонные элементы</span>
+            <!-- Ошибки показываем текстом, а не плашкой «Есть ошибки»:
+                 по плашке не видно, что именно сломано, и приходилось искать
+                 причину в спецификации. -->
+            <div class="ind-errors" id="ind-errors" hidden></div>
+          </div>
+
+          <!-- Конструктив первым: его правят чаще всего -->
+          <details class="constructive-panel" id="constructive-panel" open>
+            <summary>Конструктив, мм</summary>
+            <div class="constructive-grid" id="constructive-grid"></div>
+            <!-- Объём накладок: ползунки визуализации -->
+            <div class="visual-settings" id="visual-settings"></div>
+            <!-- Цвета и текстуры слоёв: дерево (Sikkens) и накладки (RAL) -->
+            <div class="color-settings" id="color-settings"></div>
+            <div class="constructive-actions">
+              <button class="ghost" id="btn-constructive-reset">Сбросить</button>
+              <button class="primary" id="btn-constructive-save">Сохранить изменения конструктива</button>
+            </div>
+            <div class="constructive-status" id="constructive-status"></div>
+          </details>
+
+          <div class="props-spec">
+            <div class="spec-head">
+              <h4>Спецификация</h4>
+              <span class="spec-total" id="spec-total"></span>
+              <button class="ghost mini" id="btn-spec-expand" title="Развернуть спецификацию на всю панель">⤢</button>
+            </div>
+            <div id="spec-table" class="spec-scroll"></div>
+            <div class="actions">
+              <button class="primary" id="btn-save-order">Сохранить заказ</button>
+              <button class="ghost" id="btn-reset">Сбросить</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= ЗАКАЗЫ ================= -->
+    <section class="panel" id="tab-orders">
+      <div class="card">
+        <div class="card-head">
+          <h2>Заказы</h2>
+          <div class="card-head-actions">
+            <div class="seg-group" id="orders-tabs"></div>
+            <button class="ghost" id="btn-refresh-orders">Обновить</button>
+          </div>
+        </div>
+        <div id="orders-list"></div>
+      </div>
+      <div class="card" id="order-detail-card" hidden>
+        <div class="card-head">
+          <h2 id="order-title">Заказ</h2>
+          <div class="card-head-actions">
+            <button class="primary" id="btn-new-item">Новое изделие</button>
+            <button class="ghost" id="btn-close-order">Закрыть</button>
+          </div>
+        </div>
+        <div id="order-detail"></div>
+      </div>
+    </section>
+
+    <!-- ================= ЖУРНАЛ ================= -->
+    <section class="panel" id="tab-audit">
+      <div class="card">
+        <div class="card-head">
+          <h2>Журнал изменений</h2>
+          <button class="ghost" id="btn-refresh-audit">Обновить</button>
+        </div>
+        <div id="audit-list"></div>
+      </div>
+    </section>
+
+    <!-- ================= МАТЕРИАЛЫ ================= -->
+    <section class="panel" id="tab-catalog">
+      <div class="card">
+        <div class="card-head">
+          <h2>База номенклатуры материалов</h2>
+          <div class="mat-tabs">
+            <button class="mat-tab" data-mat-tab="attrs">Характеристики</button>
+            <button class="mat-tab active" data-mat-tab="items">Материалы</button>
+            <button class="mat-tab" data-mat-tab="furn">Фурнитура</button>
+            <button class="mat-tab" data-mat-tab="colors">Цвета</button>
+          </div>
+        </div>
+
+        <!-- ── Характеристики ── -->
+        <div class="mat-pane" data-mat-pane="attrs">
+          <p class="muted mat-hint">
+            Характеристика описывается один раз. Название вроде «Ширина», «ширина, мм» или
+            «ШИРИНА» — это одна и та же характеристика, повторно она не создаётся.
+          </p>
+          <div class="mat-toolbar">
+            <input type="search" id="attr-search" class="mat-search" placeholder="Поиск характеристики по названию или коду…">
+            <button class="primary" id="btn-attr-new">+ Новая характеристика</button>
+          </div>
+          <div id="attr-form-wrap" hidden></div>
+          <div id="attr-list"></div>
+        </div>
+
+        <!-- ── Материалы ── -->
+        <div class="mat-pane active" data-mat-pane="items">
+          <p class="muted mat-hint">
+            Материал описывается значениями характеристик. Поля формы строятся
+            из справочника характеристик — сначала заведите их.
+          </p>
+          <div class="mat-toolbar">
+            <input type="search" id="item-search" class="mat-search" placeholder="Поиск по наименованию, коду, артикулу или группе…">
+            <select id="item-group-filter" class="ghost"><option value="">Все группы</option></select>
+            <button class="primary" id="btn-item-new">+ Новый материал</button>
+          </div>
+          <div id="item-form-wrap" hidden></div>
+          <div id="item-list"></div>
+        </div>
+
+        <!-- ── Фурнитура: состав комплектов ── -->
+        <div class="mat-pane" data-mat-pane="furn">
+          <p class="muted mat-hint">
+            Комплект фурнитуры — это набор деталей с правилами применимости.
+            Конструктор ставит на створку <b>пресет</b> (тип открывания), а состав
+            берётся из <b>набора</b>, на который пресет ссылается. Здесь правится
+            состав набора: какие детали, сколько, на какую сторону и при каком весе створки.
+          </p>
+          <div class="furn-layout">
+            <div class="furn-side">
+              <div class="mat-toolbar">
+                <input type="search" id="furn-search" class="mat-search" placeholder="Поиск набора…">
+              </div>
+              <div id="furn-list" class="furn-list"></div>
+            </div>
+            <div class="furn-main">
+              <div id="furn-detail">
+                <p class="muted">Выберите набор слева, чтобы увидеть и поправить его состав.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── Цвета и покрытия ── -->
+        <div class="mat-pane" data-mat-pane="colors">
+          <p class="muted mat-hint">
+            Цвета дерева и алюминиевых накладок. Здесь они и заводятся: конструктор
+            берёт палитру отсюда — тона дерева, Sikkens и алюминий (RAL) идут в
+            разные списки, а породы — ещё и в список текстур.
+          </p>
+          <div class="mat-toolbar">
+            <input type="search" id="color-search" class="mat-search" placeholder="Поиск цвета по наименованию, коду или RAL…">
+            <select id="color-kind-filter" class="ghost">
+              <option value="">Все виды</option>
+              <option value="wood">Дерево</option>
+              <option value="ral">Алюминий (RAL)</option>
+              <option value="sikkens">Sikkens</option>
+            </select>
+            <button class="primary" id="btn-color-new">+ Новый цвет</button>
+          </div>
+          <div id="color-form-wrap" hidden></div>
+          <div id="color-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+  <script type="module" src="/app.js?v=340"></script>
+</body>
+</html>

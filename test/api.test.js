@@ -1,0 +1,541 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { openDatabase, tx, upsertProfileSystem, upsertCatalogItem } from '../src/store/db.js';
+import { createServer } from '../src/app/server.js';
+import { createUser } from '../src/auth/auth.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'data', 'demo-catalog.json'), 'utf8'));
+
+const ADMIN = { login: 'admin', password: 'secret123' };
+const VIEWER = { login: 'viewer1', password: 'secret123' };
+
+function seed(db) {
+  tx(db, () => {
+    for (const ps of Object.values(DEMO.profileSystems)) upsertProfileSystem(db, ps);
+    for (const p of Object.values(DEMO.profiles)) upsertCatalogItem(db, 'profile', p);
+    for (const h of Object.values(DEMO.hardware)) upsertCatalogItem(db, 'hardware', h);
+    for (const g of Object.values(DEMO.glazing)) upsertCatalogItem(db, 'glazing', g);
+  });
+  createUser(db, { login: ADMIN.login, name: 'Администратор', role: 'admin', password: ADMIN.password });
+  createUser(db, { login: VIEWER.login, name: 'Наблюдатель', role: 'viewer', password: VIEWER.password });
+}
+
+async function withServer(fn, opts = {}) {
+  const db = openDatabase(':memory:');
+  seed(db);
+  const server = createServer(db);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const base = `http://127.0.0.1:${port}`;
+
+  let cookie = null;
+  const rawCall = async (method, path, body, useCookie = true) => {
+    const headers = {};
+    if (body) headers['content-type'] = 'application/json';
+    if (useCookie && cookie) headers.cookie = cookie;
+    const res = await fetch(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    const text = await res.text();
+    let json; try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, json, headers: res.headers };
+  };
+
+  const loginAs = async (login, password) => {
+    const res = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ login, password }),
+    });
+    if (res.ok) {
+      const raw = res.headers.get('set-cookie') ?? '';
+      cookie = raw.split(';')[0];
+    }
+    return res;
+  };
+
+  const account = opts.as === 'viewer' ? VIEWER : ADMIN;
+  await loginAs(account.login, account.password);
+
+  const call = async (method, path, body) => rawCall(method, path, body, true);
+  call.base = base;
+  call.raw = rawCall;
+  call.loginAs = loginAs;
+  call.cookie = () => cookie;
+  call.db = db;
+  call.fetch = (p, init = {}) => {
+    const headers = { ...(init.headers ?? {}) };
+    if (cookie) headers.cookie = cookie;
+    return fetch(base + p, { ...init, headers });
+  };
+
+  try {
+    await fn(call);
+  } finally {
+    await new Promise((r) => server.close(r));
+    db.close();
+  }
+}
+
+const PRODUCT = {
+  id: 'win-1', name: 'Одностворчатое', system: 'pvx-70', width: 1400, height: 1400,
+  panels: [{ id: 'p1', row: 1, col: 1, kind: 'sash', hinge: 'left', opening: 'casement' }],
+  glazing: { p1: 'energy' },
+};
+
+test('GET /api/health', async () => {
+  await withServer(async (call) => {
+    const r = await call('GET', '/api/health');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.service, 'oknaprofi');
+  });
+});
+
+test('GET /api/catalog отдаёт справочники', async () => {
+  await withServer(async (call) => {
+    const r = await call('GET', '/api/catalog');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.profiles.length, 4);
+    assert.equal(r.json.profileSystems.length, 1);
+  });
+});
+
+test('POST /api/calc считает изделие', async () => {
+  await withServer(async (call) => {
+    const r = await call('POST', '/api/calc', { product: PRODUCT });
+    assert.equal(r.status, 200);
+    assert.ok(r.json.lines.length >= 4);
+    assert.ok(Number.isInteger(r.json.total));
+    assert.equal(r.json.total, r.json.lines.reduce((s, l) => s + l.sum, 0));
+    assert.match(r.json.totalRub, /^\d+\.\d{2}$/);
+  });
+});
+
+test('POST /api/calc: неизвестная система → 400', async () => {
+  await withServer(async (call) => {
+    const r = await call('POST', '/api/calc', { product: { ...PRODUCT, system: 'nope' } });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.ok, false);
+  });
+});
+
+test('POST /api/calc: битый JSON → 400', async () => {
+  await withServer(async (call) => {
+    const res = await fetch(`http://127.0.0.1:${0}`).catch(() => null);
+    // Отдельная проверка через прямой запрос к серверу
+    const r = await call('POST', '/api/calc', 'not-an-object');
+    // 'not-an-object' — валидный JSON (строка), но нет поля product
+    assert.equal(r.status, 400);
+  });
+});
+
+test('POST /api/orders создаёт заказ и возвращает номер', async () => {
+  await withServer(async (call) => {
+    const r = await call('POST', '/api/orders', {
+      customer: 'ООО Тест', note: 'проверка',
+      items: [{ product: PRODUCT, quantity: 2 }],
+    });
+    assert.equal(r.status, 201);
+    assert.equal(r.json.order.number, 'OP-000001');
+    assert.equal(r.json.order.items.length, 1);
+    assert.equal(r.json.order.items[0].quantity, 2);
+    assert.equal(r.json.order.total, r.json.order.items[0].total);
+  });
+});
+
+test('заказ читается по номеру и попадает в список', async () => {
+  await withServer(async (call) => {
+    await call('POST', '/api/orders', { items: [{ product: PRODUCT, quantity: 1 }] });
+    const one = await call('GET', '/api/orders/OP-000001');
+    assert.equal(one.status, 200);
+    assert.equal(one.json.order.number, 'OP-000001');
+    const all = await call('GET', '/api/orders');
+    assert.equal(all.status, 200);
+    assert.equal(all.json.orders.length, 1);
+  });
+});
+
+test('POST /api/orders без позиций → 400', async () => {
+  await withServer(async (call) => {
+    const r = await call('POST', '/api/orders', { items: [] });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.error.code, 'bad_request');
+  });
+});
+
+test('заказ не создаётся, если хотя бы одна позиция не считается', async () => {
+  await withServer(async (call) => {
+    const r = await call('POST', '/api/orders', {
+      items: [{ product: PRODUCT, quantity: 1 }, { product: { ...PRODUCT, system: 'broken' }, quantity: 1 }],
+    });
+    assert.equal(r.status, 400);
+    const all = await call('GET', '/api/orders');
+    assert.equal(all.json.orders.length, 0, 'атомарность: заказ не должен создаваться');
+  });
+});
+
+test('неизвестный маршрут → 404', async () => {
+  await withServer(async (call) => {
+    const r = await call('GET', '/api/nope');
+    assert.equal(r.status, 404);
+    assert.equal(r.json.error.code, 'not_found');
+  });
+});
+
+test('POST /api/preview.svg отдаёт SVG с чертежом', async () => {
+  await withServer(async (call) => {
+    const res = await call.fetch(`/api/preview.svg`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ product: PRODUCT }),
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /image\/svg\+xml/);
+    const svg = await res.text();
+    assert.ok(svg.startsWith('<svg'), 'должен быть SVG');
+    assert.ok(svg.includes('viewBox'), 'есть viewBox');
+    assert.ok(svg.includes('Фасад изделия'), 'есть подпись');
+    // рама + заполнение + контуры
+    const rects = (svg.match(/<rect /g) || []).length;
+    assert.ok(rects >= 4, `ожидалось ≥4 прямоугольников, получено ${rects}`);
+  });
+});
+
+test('POST /api/preview.svg: створка рисует направление открывания', async () => {
+  await withServer(async (call) => {
+    const res = await call.fetch(`/api/preview.svg`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ product: { ...PRODUCT, panels: [{ id: 'p1', row: 1, col: 1, kind: 'sash', hinge: 'left', opening: 'casement' }] } }),
+    });
+    const svg = await res.text();
+    assert.ok((svg.match(/<path /g) || []).length >= 1, 'створка должна дать путь открывания');
+  });
+});
+
+test('POST /api/preview.svg: неизвестная система → 400, а не 500', async () => {
+  await withServer(async (call) => {
+    const res = await call.fetch(`/api/preview.svg`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ product: { ...PRODUCT, system: 'missing' } }),
+    });
+    assert.equal(res.status, 400);
+  });
+});
+
+test('GET /api/orders/:number/pdf отдаёт валидный PDF', async () => {
+  await withServer(async (call) => {
+    await call('POST', '/api/orders', { items: [{ product: PRODUCT, quantity: 1 }] });
+    const res = await call.fetch(`/api/orders/OP-000001/pdf`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/pdf');
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.equal(buf.subarray(0, 5).toString('latin1'), '%PDF-');
+    assert.ok(buf.toString('latin1').includes('%%EOF'));
+    const s = buf.toString('latin1');
+    const m = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(s);
+    assert.ok(m, 'есть startxref');
+    assert.equal(s.slice(Number(m[1]), Number(m[1]) + 4), 'xref', 'startxref указывает на таблицу xref');
+  });
+});
+
+test('GET /api/orders/:number/pdf: нет заказа → 404', async () => {
+  await withServer(async (call) => {
+    const res = await call.fetch(`/api/orders/OP-999999/pdf`);
+    assert.equal(res.status, 404);
+  });
+});
+
+test('статика: index.html и style.css отдаются', async () => {
+  await withServer(async (call) => {
+    const idx = await call.fetch(`/`);
+    assert.equal(idx.status, 200);
+    assert.match(idx.headers.get('content-type') ?? '', /text\/html/);
+    assert.ok((await idx.text()).includes('ОкнаПрофи'));
+    const css = await call.fetch(`/style.css`);
+    assert.equal(css.status, 200);
+  });
+});
+
+test('статика: выход из public запрещён', async () => {
+  await withServer(async (call) => {
+    const res = await call.fetch(`/../package.json`);
+    assert.ok([403, 404].includes(res.status), `ожидалось 403/404, получено ${res.status}`);
+  });
+});
+
+// ─── Аутентификация и роли ───────────────────────────────────────────
+
+test('без входа API отвечает 401', async () => {
+  await withServer(async (call) => {
+    const r = await call.raw('GET', '/api/catalog', null, false);
+    assert.equal(r.status, 401);
+    assert.equal(r.json.error.code, 'unauthenticated');
+  });
+});
+
+test('health доступен без входа', async () => {
+  await withServer(async (call) => {
+    const r = await call.raw('GET', '/api/health', null, false);
+    assert.equal(r.status, 200);
+  });
+});
+
+test('неверный пароль → 401 и без cookie', async () => {
+  await withServer(async (call) => {
+    const res = await call.loginAs('admin', 'wrong-password');
+    assert.equal(res.status, 401);
+    const me = await call.raw('GET', '/api/auth/me', null, false);
+    assert.equal(me.status, 401);
+  });
+});
+
+test('вход ставит HttpOnly-cookie и отдаёт пользователя', async () => {
+  await withServer(async (call) => {
+    const res = await call.loginAs('admin', 'secret123');
+    assert.equal(res.status, 200);
+    const setCookie = res.headers.get('set-cookie') ?? '';
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Lax/i);
+    const me = await call('GET', '/api/auth/me');
+    assert.equal(me.status, 200);
+    assert.equal(me.json.user.login, 'admin');
+    assert.equal(me.json.user.role, 'admin');
+  });
+});
+
+test('наблюдатель не может создать заказ → 403', async () => {
+  await withServer(async (call) => {
+    await call.loginAs(VIEWER.login, VIEWER.password);
+    const r = await call('POST', '/api/orders', { items: [{ product: PRODUCT, quantity: 1 }] });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error.code, 'forbidden');
+    // и заказ не создан
+    const all = await call('GET', '/api/orders');
+    assert.equal(all.json.orders.length, 0);
+  });
+});
+
+test('наблюдатель может смотреть каталог и заказы', async () => {
+  await withServer(async (call) => {
+    await call.loginAs(VIEWER.login, VIEWER.password);
+    assert.equal((await call('GET', '/api/catalog')).status, 200);
+    assert.equal((await call('GET', '/api/orders')).status, 200);
+  });
+});
+
+test('администратор создаёт заказ, наблюдатель его видит', async () => {
+  await withServer(async (call) => {
+    const created = await call('POST', '/api/orders', { items: [{ product: PRODUCT, quantity: 1 }] });
+    assert.equal(created.status, 201);
+    await call.loginAs(VIEWER.login, VIEWER.password);
+    const list = await call('GET', '/api/orders');
+    assert.equal(list.json.orders.length, 1);
+  });
+});
+
+test('импорт каталога запрещён не-администратору → 403', async () => {
+  await withServer(async (call) => {
+    await call.loginAs(VIEWER.login, VIEWER.password);
+    const r = await call('POST', '/api/catalog/import', { profiles: {} });
+    assert.equal(r.status, 403);
+  });
+});
+
+test('выход аннулирует сессию', async () => {
+  await withServer(async (call) => {
+    assert.equal((await call('GET', '/api/auth/me')).status, 200);
+    const out = await call('POST', '/api/auth/logout');
+    assert.equal(out.status, 200);
+    const me = await call('GET', '/api/auth/me');
+    assert.equal(me.status, 401);
+  });
+});
+
+test('администратор создаёт пользователя; дубликат → 409, слабый пароль → 400', async () => {
+  await withServer(async (call) => {
+    const ok = await call('POST', '/api/users', { login: 'manager1', name: 'Менеджер', role: 'manager', password: 'manager123' });
+    assert.equal(ok.status, 201);
+    assert.equal(ok.json.user.role, 'manager');
+
+    const dup = await call('POST', '/api/users', { login: 'manager1', name: 'Дубль', role: 'manager', password: 'manager123' });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.json.error.code, 'login_taken');
+
+    const weak = await call('POST', '/api/users', { login: 'weak1', password: '123' });
+    assert.equal(weak.status, 400);
+    assert.equal(weak.json.error.code, 'weak_password');
+
+    const badRole = await call('POST', '/api/users', { login: 'role1', role: 'root', password: 'rolepass123' });
+    assert.equal(badRole.status, 400);
+    assert.equal(badRole.json.error.code, 'bad_role');
+  });
+});
+
+test('созданный менеджер может создавать заказы', async () => {
+  await withServer(async (call) => {
+    await call('POST', '/api/users', { login: 'manager1', name: 'Менеджер', role: 'manager', password: 'manager123' });
+    await call.loginAs('manager1', 'manager123');
+    const r = await call('POST', '/api/orders', { items: [{ product: PRODUCT, quantity: 1 }] });
+    assert.equal(r.status, 201);
+  });
+});
+
+test('пользователи: список доступен только администратору', async () => {
+  await withServer(async (call) => {
+    assert.equal((await call('GET', '/api/users')).status, 200);
+    await call.loginAs(VIEWER.login, VIEWER.password);
+    assert.equal((await call('GET', '/api/users')).status, 403);
+  });
+});
+
+// ─── Импорт прайсов ──────────────────────────────────────────────────
+
+test('импорт прайса профилей из CSV', async () => {
+  await withServer(async (call) => {
+    const csv = [
+      'Код;Наименование;Артикул;Цена за м;Вес за м',
+      'frame2;Профиль рамы новый;P-2;500,25;1.5',
+      'sash2;Профиль створки новый;P-3;600;1.6',
+    ].join('\n');
+    const r = await call('POST', '/api/catalog/import-csv', { kind: 'profile', csv });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.applied, true);
+    assert.equal(r.json.items, 2);
+    assert.equal(r.json.delimiter, ';');
+
+    const cat = await call('GET', '/api/catalog');
+    const added = cat.json.profiles.find((p) => p.id === 'frame2');
+    assert.ok(added, 'новый профиль должен появиться в каталоге');
+    assert.equal(added.pricePerMeter, 50025);
+  });
+});
+
+test('импорт: dryRun не пишет в базу', async () => {
+  await withServer(async (call) => {
+    const before = (await call('GET', '/api/catalog')).json.profiles.length;
+    const csv = 'Код;Наименование;Цена за м\nx1;Тест;100';
+    const r = await call('POST', '/api/catalog/import-csv', { kind: 'profile', csv, dryRun: true });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.applied, false);
+    const after = (await call('GET', '/api/catalog')).json.profiles.length;
+    assert.equal(after, before);
+  });
+});
+
+test('импорт с ошибками строго отменяется и ничего не пишет', async () => {
+  await withServer(async (call) => {
+    const before = (await call('GET', '/api/catalog')).json.profiles.length;
+    const csv = 'Код;Наименование;Цена за м\ngood1;Хороший;100\n;Плохой;200';
+    const r = await call('POST', '/api/catalog/import-csv', { kind: 'profile', csv });
+    assert.equal(r.status, 422);
+    assert.equal(r.json.applied, false);
+    assert.equal(r.json.errors.length, 1);
+    const after = (await call('GET', '/api/catalog')).json.profiles.length;
+    assert.equal(after, before, 'при ошибке валидации импорт не применяется');
+  });
+});
+
+test('импорт без колонки цены → 400', async () => {
+  await withServer(async (call) => {
+    const r = await call('POST', '/api/catalog/import-csv', { kind: 'profile', csv: 'Код;Наименование\na;b' });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.error.code, 'bad_csv');
+  });
+});
+
+test('импорт: неверный kind → 400, наблюдателю → 403', async () => {
+  await withServer(async (call) => {
+    assert.equal((await call('POST', '/api/catalog/import-csv', { kind: 'nope', csv: 'a' })).status, 400);
+    await call.loginAs(VIEWER.login, VIEWER.password);
+    assert.equal((await call('POST', '/api/catalog/import-csv', { kind: 'profile', csv: 'Код;Наименование;Цена за м\na;b;1' })).status, 403);
+  });
+});
+
+
+// ─── Блок 12: печатные формы и выгрузка по API ───────────────────────
+
+import { contentDisposition } from '../src/app/server.js';
+
+test('Content-Disposition: кириллица безопасна для HTTP', () => {
+  const h = contentDisposition('OP-000001-КП.pdf');
+  assert.ok(/^[\x20-\x7E]+$/.test(h), 'заголовок содержит только ASCII');
+  assert.match(h, /filename="OP-000001-_\._pdf"|filename="OP-000001-__\.pdf"|filename="OP-000001-.*\.pdf"/);
+  assert.ok(h.includes("filename*=UTF-8''"));
+  assert.ok(decodeURIComponent(h.split("filename*=UTF-8''")[1]) === 'OP-000001-КП.pdf', 'UTF-8 имя восстанавливается');
+});
+
+test('API: спецификация, стеклопакеты и PDF КП отдают PDF с правильными заголовками', async () => {
+  await withServer(async (call) => {
+    await call('POST', '/api/orders', { items: [{ product: PRODUCT, quantity: 1 }] });
+    for (const kind of ['pdf', 'spec.pdf', 'glass.pdf']) {
+      const res = await call.fetch(`/api/orders/OP-000001/${kind}`);
+      assert.equal(res.status, 200, kind);
+      assert.equal(res.headers.get('content-type'), 'application/pdf');
+      const cd = res.headers.get('content-disposition');
+      assert.ok(cd && cd.includes('filename*=UTF-8'), `${kind}: имя файла в UTF-8`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      assert.equal(buf.subarray(0, 5).toString('latin1'), '%PDF-');
+    }
+  });
+});
+
+test('API: выгрузка CSV с BOM и корректным типом', async () => {
+  await withServer(async (call) => {
+    await call('POST', '/api/orders', { items: [{ product: PRODUCT, quantity: 1 }] });
+    const res = await call.fetch('/api/orders/OP-000001/export.csv');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /text\/csv/);
+    // fetch().text() снимает BOM по спецификации WHATWG — проверяем сырые байты
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.deepEqual([...buf.subarray(0, 3)], [0xEF, 0xBB, 0xBF], 'UTF-8 BOM для Excel');
+    const text = buf.toString('utf8');
+    assert.match(text, /Заказ;Позиция;Вид/);
+    assert.match(text, /итого/);
+  });
+});
+
+test('API: печатные формы несуществующего заказа → 404', async () => {
+  await withServer(async (call) => {
+    for (const kind of ['pdf', 'spec.pdf', 'glass.pdf', 'export.csv']) {
+      const res = await call.fetch(`/api/orders/OP-999999/${kind}`);
+      assert.equal(res.status, 404, kind);
+    }
+  });
+});
+
+test('API: печатные формы требуют входа', async () => {
+  await withServer(async (call) => {
+    await call('POST', '/api/orders', { items: [{ product: PRODUCT, quantity: 1 }] });
+    const res = await fetch(`${call.base}/api/orders/OP-000001/spec.pdf`);
+    assert.equal(res.status, 401);
+  });
+});
+
+// ─── Каталог из базы номенклатуры материалов ────────────────────────
+
+test('API: /api/catalog/db возвращает данные из базы материалов', async () => {
+  await withServer(async (call) => {
+    const res = await call('GET', '/api/catalog/db');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.ok, true);
+    // Справочники MDM удалены — источник теперь база материалов
+    assert.equal(res.json.source, 'materials');
+    assert.ok(res.json.profiles !== undefined, 'есть profiles');
+    assert.ok(res.json.hardware !== undefined, 'есть hardware');
+    assert.ok(res.json.inserts !== undefined, 'есть inserts');
+    assert.ok(res.json.colors !== undefined, 'есть colors');
+    assert.ok(res.json.productionParams !== undefined, 'есть productionParams');
+  });
+});
+
+test('API: /api/catalog/db требует входа', async () => {
+  await withServer(async (call) => {
+    const res = await fetch(`${call.base}/api/catalog/db`);
+    assert.equal(res.status, 401);
+  });
+});

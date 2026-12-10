@@ -1,0 +1,2863 @@
+:root {
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --line: #dde4ec;
+  --ink: #1d2a38;
+  --muted: #6b7c90;
+  --accent: #1f6feb;
+  --accent-ink: #ffffff;
+  --warn: #b45309;
+  --ok: #15803d;
+  --radius: 10px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--bg);
+  line-height: 1.45;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 10px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
+.tagline { color: var(--muted); font-size: 12px; }
+
+.tabs { display: flex; gap: 4px; margin-left: 8px; }
+.tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 7px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.tab:hover { background: #eef2f7; color: var(--ink); }
+.tab.active { background: #e8f0fe; color: var(--accent); border-color: #cddffb; font-weight: 600; }
+
+.status { margin-left: auto; font-size: 12px; color: var(--muted); }
+
+main { padding: 18px 20px 60px; max-width: 1560px; margin: 0 auto; }
+
+.panel { display: none; }
+.panel.active { display: block; }
+
+/* ─── Builder Layout (Canvas-based) ─── */
+
+/* Конструктор занимает всю доступную высоту окна */
+#tab-builder.panel.active {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 120px);
+  min-height: 520px;
+}
+
+/* Конструктор разворачивается на всё окно браузера: общая обёртка страницы
+   ограничивает ширину (1560 px) и даёт отступы под таблицы заказов и
+   материалов. Эскизу эти поля только мешают — он теряет треть ширины.
+   Класс builder-full ставит switchTab(), когда активна вкладка конструктора. */
+main.builder-full {
+  max-width: none;
+  padding: 0 10px 10px;
+}
+main.builder-full #tab-builder.panel.active {
+  height: calc(100vh - 74px);
+}
+
+.builder-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(320px, 1fr) 280px;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.builder-sidebar, .builder-spec {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.builder-canvas-wrap {
+  position: relative;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  min-height: 320px;
+  min-width: 0;
+}
+
+#builder-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  display: block;
+}
+
+.canvas-toolbar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+}
+
+.canvas-toolbar button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* ─── Дерево контуров ─── */
+
+.contour-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  border: 1px solid transparent;
+}
+.contour-row:hover { background: #f0f4f9; }
+.contour-row.selected {
+  background: #e8f0ff;
+  border-color: #1f6feb;
+}
+.contour-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.contour-dim { color: var(--muted); font-size: 12px; }
+.contour-actions { display: flex; gap: 3px; flex-shrink: 0; }
+
+button.mini {
+  width: 24px; height: 24px;
+  padding: 0; font-size: 12px; line-height: 1;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 5px;
+  cursor: pointer;
+}
+button.mini:hover { background: #eef3f9; }
+button.mini.on { background: #d6e6f7; border-color: #7fa3c4; }
+button.mini.danger:hover { background: #fee; border-color: #e99; color: #c00; }
+
+.impost-list {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.impost-item {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 2px 6px;
+}
+
+/* ─── Свойства контура ─── */
+
+.prop-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+  border-bottom: 1px solid #f0f2f5;
+}
+.prop-key { color: var(--muted); flex-shrink: 0; }
+
+.spec-summary {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+button.ghost.danger { color: #c0392b; }
+
+.cell-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  background: #fbfcfe;
+  transition: all 0.15s;
+}
+
+.cell-card:hover {
+  border-color: #cddffb;
+}
+
+.cell-card.selected {
+  border-color: var(--accent);
+  background: #e8f0ff;
+}
+
+.cell-card label {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.cell-card select {
+  width: 100%;
+  font-size: 12px;
+}
+
+.cell-kind-btn {
+  border: none;
+  background: #e8f0f9;
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 12px;
+  font: inherit;
+  transition: all 0.15s;
+}
+
+.cell-kind-btn:hover {
+  opacity: 0.85;
+}
+
+.cell-opts {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+
+#constructions-tree {
+  max-height: 200px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+#element-props label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+#element-props select {
+  flex: 1;
+  margin-top: 0;
+}
+
+#spec-table {
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+#spec-total {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-weight: 700;
+  font-size: 16px;
+}
+
+/* Legacy builder-grid for backwards compat */
+.builder-grid {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .builder-grid { grid-template-columns: 1fr; }
+  .builder-layout {
+    grid-template-columns: 240px 1fr;
+    height: auto;
+  }
+  .builder-spec { display: none; }
+  .builder-canvas-wrap {
+    min-height: 400px;
+  }
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.card h2 { font-size: 14px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+.card h3 { font-size: 13px; margin: 16px 0 8px; color: var(--ink); }
+
+.card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.card-head h2 { margin: 0; }
+
+label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+
+input[type="number"], select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+}
+
+input:focus, select:focus { outline: 2px solid #cddffb; border-color: var(--accent); }
+
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+.cells { display: flex; flex-direction: column; gap: 6px; }
+
+.cell {
+  display: grid;
+  grid-template-columns: 46px 1fr 1fr;
+  gap: 6px;
+  align-items: center;
+}
+.cell select { margin-top: 0; }
+.cell-id {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  background: #f1f5f9;
+  border-radius: 6px;
+  padding: 6px 2px;
+}
+
+.actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+
+button, a.primary, a.ghost {
+  font: inherit;
+  border-radius: 8px;
+  padding: 9px 14px;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-block;
+}
+button.primary, a.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent);
+  font-weight: 600;
+}
+button.primary:hover, a.primary:hover { background: #1a5fd0; }
+button.ghost, a.ghost {
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+button.ghost:hover { background: #f1f5f9; }
+button.link, a.link {
+  background: none;
+  border: none;
+  color: var(--accent);
+  padding: 0 8px 0 0;
+  cursor: pointer;
+  text-decoration: underline;
+  font: inherit;
+}
+
+.preview-drawing {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  padding: 8px;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+.preview-drawing svg { max-width: 100%; height: auto; }
+
+.totals { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.total-main { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.total-sub { color: var(--muted); font-size: 12px; }
+
+table.data { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.data th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .4px;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 8px;
+}
+table.data td { padding: 7px 8px; border-bottom: 1px solid #eef2f6; vertical-align: top; }
+table.data tr:last-child td { border-bottom: none; }
+table.data .num, table.data th.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.data .note { color: var(--muted); font-size: 11px; }
+.lines-table .sum-row td { font-weight: 700; border-top: 2px solid var(--line); }
+
+/* ─── База номенклатуры материалов ─── */
+
+/* Атрибут hidden должен побеждать любые display из правил ниже:
+   поля формы — это label с display:block, и без этого скрытые поля
+   (например, «Варианты выбора» у числовой характеристики) оставались видны. */
+[hidden] { display: none !important; }
+
+.mat-tabs { display: flex; gap: 4px; }
+.mat-tab {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mat-tab.active {
+  background: var(--accent, #2563eb);
+  border-color: var(--accent, #2563eb);
+  color: #fff;
+}
+.mat-pane { display: none; }
+.mat-pane.active { display: block; }
+
+.mat-hint {
+  font-size: 12.5px;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  background: #f1f5f9;
+  border-left: 3px solid var(--accent, #2563eb);
+  border-radius: 0 8px 8px 0;
+  line-height: 1.5;
+}
+
+.mat-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.mat-search {
+  flex: 1 1 320px;
+  min-width: 220px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  margin-top: 0;
+  width: auto;
+}
+.mat-toolbar select { width: auto; min-width: 160px; margin-top: 0; }
+
+/* Таблица характеристик и материалов */
+.mat-table { width: 100%; }
+.mat-table td { vertical-align: top; }
+.mat-actions { white-space: nowrap; text-align: right; }
+.mat-actions button { padding: 3px 8px; min-width: 28px; font-size: 13px; }
+.mat-actions button.danger:hover { color: #dc2626; border-color: #fecaca; }
+.mat-aliases { font-size: 11px; margin-top: 2px; }
+.mat-vals { font-size: 11.5px; color: var(--muted); max-width: 460px; }
+/* Артикул поставщика: значения короткие и без пробелов, поэтому переносить их
+   незачем — колонка не должна разъезжаться от длинного названия детали. */
+.mat-art {
+  white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Форма */
+.mat-form {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 16px;
+  background: #fbfdff;
+}
+.mat-form h3 { margin: 0 0 14px; font-size: 14px; }
+.mat-form h4 { margin: 16px 0 10px; font-size: 12.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.mat-form label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+.mat-form input[type="text"],
+.mat-form input[type="number"],
+.mat-form input[type="search"],
+.mat-form select,
+.mat-form textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: #fff;
+}
+.mat-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+.mat-checks { display: flex; gap: 18px; flex-wrap: wrap; margin: 6px 0 4px; }
+.mat-check {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px !important;
+  color: var(--ink) !important;
+  margin-bottom: 0 !important;
+  cursor: pointer;
+}
+.mat-check input { margin: 0; }
+.mat-form-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+/* Поля значений характеристик у материала */
+.mat-values-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 4px 12px;
+}
+.mat-key-attr > input,
+.mat-key-attr > select { border-color: #bfdbfe !important; background: #f8fbff !important; }
+
+/* ─── Соединение углов деревянных профилей и накладок ───
+   Пиктограммы оформлены как иконки в списке заказов (.icon-btn): контур без
+   заливки, прозрачная рамка, подсветка при наведении и постоянная подсветка
+   выбранного варианта. Подпись — в подсказке при наведении. */
+
+.corner-group { grid-column: 1 / -1; }
+/* Блок «вид угла + галка обрезки»: подпись слева, кнопки и галка справа
+   одной колонкой. Сетка, а не отступ: подписи разной длины («Рама» и
+   «Накладка створки») выравниваются сами, а галка всегда стоит под кнопками,
+   как бы длинна ни была подпись. */
+.corner-block {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: 10px;
+  align-items: start;
+  margin-bottom: 6px;
+}
+.corner-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+/* Кнопки высотой 30 px, подпись — 12 px: отступ сверху подводит её к центру
+   ряда кнопок, а не к верху блока. */
+.corner-row-title {
+  font-size: 12px;
+  color: var(--muted);
+  padding-top: 8px;
+}
+.corner-check { margin: 0; }
+/* Галка показа контура накладок стоит под четырьмя строками соединений:
+   небольшой отступ отделяет её от последней строки. */
+.corner-outline-check { margin-top: 8px; }
+.corner-options { display: flex; gap: 2px; }
+.corner-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: #5b6b7b;
+  cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.corner-opt + .corner-opt { margin-left: 2px; }
+.corner-opt svg { display: block; }
+/* Наведение — как у иконок в заказе */
+.corner-opt:hover {
+  background: #eef3f9;
+  border-color: var(--line);
+  color: var(--accent);
+}
+.corner-opt:active { background: #e2ebf6; }
+.corner-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* Выбранный вариант подсвечен постоянно, а не только под курсором */
+.corner-opt.active {
+  background: #eef3f9;
+  border-color: var(--line);
+  color: var(--accent);
+}
+
+/* ─── Инструмент «Цвета» ───
+   Образец цвета, вид, скрытые записи и поля hex с пикером. */
+
+/* Квадрат-образец в таблице и в форме */
+.color-chip-swatch {
+  display: inline-block;
+  width: 26px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  vertical-align: middle;
+  background: #fff;
+}
+/* Код цвета не задан — показываем пустую клетку, а не белый цвет */
+.color-chip-swatch.is-empty {
+  background-image: linear-gradient(45deg, #e5e7eb 25%, transparent 25%, transparent 75%, #e5e7eb 75%),
+    linear-gradient(45deg, #e5e7eb 25%, transparent 25%, transparent 75%, #e5e7eb 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 4px 4px;
+}
+
+.color-kind {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Скрытый цвет: пропал из палитры, но остался в базе и в старых заказах */
+.color-table tr.is-hidden-color td { opacity: 0.5; }
+.color-table tr.is-hidden-color td:last-child { opacity: 1; }
+
+/* Поле кода цвета: образец, текст и пикер в одну строку */
+.color-hex-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.color-hex-input { flex: 1 1 auto; min-width: 0; font-family: ui-monospace, monospace; }
+.color-hex-picker {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+}
+.color-form-hint { margin: 0 0 10px; }
+.color-form .mat-check { grid-column: 1 / -1; }
+
+/* Подсказка о дубле названия */
+.mat-dup-hint {
+  margin: -4px 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.mat-dup-hint.exact {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+.mat-dup-hint.similar {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+.mat-dup-hint button {
+  margin-top: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.mat-similar-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+/* ─── Браузер справочников: все записи, фильтры по столбцам, поиск ─── */
+
+/* Селектор класса: не растягиваем на всю карточку — рядом заголовок */
+#md-class-select {
+  width: auto;
+  min-width: 280px;
+  max-width: 60%;
+  margin-top: 0;
+  flex: 0 1 auto;
+}
+#tab-catalog .card-head { gap: 16px; }
+
+.md-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.md-search {
+  flex: 1 1 320px;
+  min-width: 220px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+}
+.md-search:focus { outline: 2px solid var(--accent-soft, #bfdbfe); outline-offset: -1px; }
+.md-counter { font-size: 12px; margin-left: auto; white-space: nowrap; }
+
+/* Таблица прокручивается внутри карточки, шапка остаётся на месте */
+.md-scroll {
+  max-height: 70vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.md-table { border-collapse: separate; border-spacing: 0; }
+.md-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--line);
+  padding: 4px 6px 6px;
+  vertical-align: top;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 600;
+  /* Минимальная ширина: иначе фильтр сжимается в нечитаемую полоску */
+  min-width: 120px;
+  white-space: nowrap;
+}
+.md-col-title {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  padding: 2px 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .4px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-align: left;
+}
+.md-col-title:hover { color: var(--ink); }
+.md-sort-mark { color: var(--accent, #2563eb); font-size: 10px; }
+.md-col-filter {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 3px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font: inherit;
+  font-size: 11.5px;
+  background: #fff;
+}
+.md-col-filter:focus { outline: 2px solid var(--accent-soft, #bfdbfe); outline-offset: -1px; }
+
+.md-table td {
+  padding: 5px 8px;
+  font-size: 12px;
+  border-bottom: 1px solid #eef2f6;
+  white-space: nowrap;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.md-table tbody tr:hover td { background: #f8fafc; }
+
+.md-pager {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.md-pager button { min-width: 30px; }
+.md-pager button[disabled] { opacity: .4; cursor: default; }
+
+.warnings { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.warn { color: var(--warn); background: #fff7ed; border: 1px solid #fed7aa; border-radius: 7px; padding: 7px 10px; font-size: 12px; }
+
+.muted { color: var(--muted); }
+
+.toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  background: #0f172a;
+  color: #fff;
+  padding: 11px 16px;
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .25);
+  font-size: 13px;
+  max-width: 420px;
+  z-index: 50;
+}
+.toast.error { background: #991b1b; }
+
+/* ─── Вход ─── */
+
+.user-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+  margin-left: 14px;
+}
+
+.role-badge {
+  background: #e8f0fe;
+  color: var(--accent);
+  border-radius: 20px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .4px;
+}
+
+.login-screen {
+  position: fixed;
+  inset: 0;
+  background: linear-gradient(160deg, #eef3f9 0%, #f8fafc 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: 20px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 380px;
+  padding: 26px;
+  box-shadow: 0 18px 48px rgba(23, 42, 61, .12);
+}
+
+.login-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+.login-brand h1 { font-size: 19px; margin: 0; }
+.login-brand p { margin: 2px 0 0; font-size: 12px; }
+
+.login-card button.primary { width: 100%; margin-top: 6px; }
+
+.login-error {
+  margin-top: 12px;
+  color: #991b1b;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.login-hint { font-size: 11px; margin: 14px 0 0; line-height: 1.5; }
+
+#app-main[hidden], .login-screen[hidden] { display: none !important; }
+
+/* ─── Табличные части заказа ─── */
+
+.sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.section { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fbfcfe; }
+.section h3 { margin: 0 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+.section ul { margin: 0; padding-left: 16px; font-size: 13px; }
+.section li { margin-bottom: 3px; }
+
+.sections-editor { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.sections-editor summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.sections-form { margin-top: 12px; display: flex; flex-direction: column; gap: 14px; }
+.sections-form label { display: block; margin-bottom: 0; color: var(--ink); }
+.sections-form select { display: inline-block; width: auto; margin-top: 0; }
+.section-edit h4 { margin: 0 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+.rows { display: flex; flex-direction: column; gap: 6px; }
+.row-edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)) auto; gap: 6px; align-items: center; }
+.row-edit input { margin-top: 0; }
+.section-edit .ghost { margin-top: 6px; padding: 5px 10px; font-size: 12px; }
+
+/* ─── Конструктор: карточки ячеек ─── */
+
+.cell-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fbfcfe;
+}
+
+.cell-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.cell-header .cell-id {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--ink);
+  background: none;
+  padding: 0;
+  text-align: left;
+}
+
+.cell-kind-btn {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: #fff;
+  transition: all 0.15s;
+}
+
+.cell-kind-btn.fixed {
+  color: var(--muted);
+  background: #f1f5f9;
+}
+
+.cell-kind-btn.sash {
+  color: var(--accent);
+  background: #e8f0fe;
+  border-color: #cddffb;
+  font-weight: 600;
+}
+
+.cell-kind-btn:hover { opacity: 0.85; }
+
+.cell-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding-left: 4px;
+}
+
+.cell-opts label,
+.cell-card > label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cell-opts select,
+.cell-card > label select {
+  flex: 1;
+  margin-top: 0;
+  font-size: 12px;
+  padding: 5px 7px;
+}
+
+/* ─── Редактор размеров импостов ─── */
+
+.impost-sizes-group {
+  margin-bottom: 10px;
+}
+
+.impost-sizes-group > label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.impost-sizes-group .row {
+  grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+  gap: 6px;
+}
+
+.impost-sizes-group .row label {
+  margin-bottom: 0;
+}
+
+.impost-sizes-group input[type="number"] {
+  font-size: 12px;
+  padding: 5px 7px;
+}
+
+.print-actions { margin-top: 14px; }
+
+/* ─── Список импостов ─── */
+
+.impost-list {
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.impost-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 4px 0;
+  font-size: 12px;
+  padding: 4px 8px;
+  background: #f8fafc;
+  border-radius: 4px;
+}
+
+.impost-item button {
+  border: none;
+  background: #fee;
+  color: #c00;
+  border-radius: 3px;
+  cursor: pointer;
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.impost-item button:hover {
+  background: #fcc;
+}
+/* ─── Панель свойств элемента: подзаголовки, селекты, числа ─── */
+.prop-sub {
+  margin: 14px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted, #6b7a8c);
+  border-top: 1px solid var(--line, #e3e8ee);
+  padding-top: 10px;
+}
+.prop-select {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line, #d5dde6);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 13px;
+  color: inherit;
+}
+.prop-num {
+  width: 72px;
+  padding: 4px 6px;
+  border: 1px solid var(--line, #d5dde6);
+  border-radius: 5px;
+  font-size: 13px;
+  text-align: right;
+}
+.prop-hint { font-size: 12px; color: var(--muted, #8494a5); }
+
+/* Слой накладок в дереве контуров — приглушённый */
+.contour-row.contour-onlay { opacity: 0.62; }
+.contour-row.contour-onlay .contour-name { font-style: italic; }
+
+/* Инлайн-форма добавления импоста */
+.impost-form {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--line, #d5dde6);
+  border-radius: 8px;
+  background: #f7f9fc;
+}
+.impost-form-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.impost-form-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.impost-form .actions { display: flex; gap: 6px; margin: 0; }
+.prop-hint.danger { color: #c0392b; min-height: 14px; font-size: 12px; }
+
+/* Ошибки подбора фурнитуры в свойствах створки: размер или вес вне пределов.
+   Рамка отделяет их от полей — иначе красный текст читался бы как подпись. */
+.sash-errors {
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 0 0 10px;
+}
+.sash-errors .prop-hint.danger { margin: 0; }
+.sash-errors .prop-hint.danger + .prop-hint.danger { margin-top: 5px; }
+
+/* ============================================================
+   Конструктор: раскладка как в гайде ОкноСофт
+   Тулбар сверху, панель инструментов слева, свойства справа.
+   ============================================================ */
+
+.builder-topbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin-bottom: 8px;
+  flex: 0 0 auto;
+}
+
+.tb-group { display: flex; gap: 2px; }
+
+.tb-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--line);
+  margin: 0 4px;
+  flex: 0 0 auto;
+}
+
+.tb-spacer { flex: 1 1 auto; }
+
+.tb-btn {
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.tb-btn:hover:not(:disabled) { background: #eef4ff; border-color: #cddffb; }
+.tb-btn:disabled { opacity: .35; cursor: default; }
+.tb-btn.active { background: #e8f0fe; border-color: #cddffb; }
+.tb-ico { font-size: 15px; line-height: 1; }
+.tb-btn .tb-ico:only-child { font-size: 15px; }
+#tb-dxf .tb-ico, #tb-fragment .tb-ico { font-size: 10px; font-weight: 700; letter-spacing: -.3px; }
+
+.tb-system {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Текущий заказ и позиция: видно, что именно правим, а не «новое изделие».
+   Кликом открывается список позиций заказа — переход между окнами. */
+.tb-order {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+}
+.tb-order.is-editing {
+  color: var(--ink);
+  border-color: var(--accent, #2563eb);
+  background: #eff6ff;
+}
+.tb-order.is-clickable { cursor: pointer; }
+
+/* ─── Карточка заказа: эскизы, количество, сводка ─── */
+
+/* Эскиз окна в строке позиции. Без размеров — только силуэт изделия. */
+.order-thumb {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+}
+.thumb-cell { padding: 4px 6px; width: 128px; }
+
+/* Количество: «−  N  +» прямо в строке.
+   display:flex на самом td ломает табличную раскладку — ячейка тянется на всю
+   ширину. Поэтому флекс — во внутренней обёртке, а td остаётся обычной.
+   Ширина задана на th и td одинаково, иначе браузер отдаёт колонке лишнее. */
+.qty-cell { white-space: nowrap; width: 110px; }
+.qty-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  justify-content: flex-end;
+}
+.qty-btn {
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.qty-btn:hover { background: #f1f5f9; border-color: #94a3b8; }
+.qty-input {
+  width: 48px;
+  height: 24px;
+  padding: 0 2px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  text-align: center;
+  font: inherit;
+  font-size: 13px;
+  -moz-appearance: textfield;
+}
+.qty-input::-webkit-outer-spin-button,
+.qty-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.qty-input:focus { outline: 2px solid var(--accent, #2563eb); outline-offset: -1px; }
+
+/* Название позиции: правится двойным щелчком */
+/* Позиция заказа: название и плашка «Есть ошибки» в одну строку.
+   Метка не переносится на две строки и не растягивает колонку. */
+.item-name {
+  min-width: 120px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.item-name-text { min-width: 0; }
+
+/* Название позиции правится на месте: клик по тексту — поле ввода. */
+.item-name-text.is-editable {
+  cursor: text;
+  border-bottom: 1px dashed transparent;
+  padding-bottom: 1px;
+}
+.item-name-text.is-editable:hover {
+  border-bottom-color: #94a3b8;
+}
+.item-name-input {
+  width: 100%;
+  min-width: 120px;
+  padding: 2px 4px;
+  border: 1px solid var(--accent, #2563eb);
+  border-radius: 4px;
+  font: inherit;
+  font-size: inherit;
+  color: var(--ink);
+  background: #fff;
+}
+.item-name-input:focus { outline: 2px solid var(--accent, #2563eb); outline-offset: -1px; }
+
+.item-errors {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  cursor: help;
+}
+
+/* ─── Эскиз-кнопка: клик открывает изделие в конструкторе ─── */
+.thumb-btn {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  border-radius: 4px;
+  line-height: 0;
+}
+.thumb-btn:hover .order-thumb { border-color: var(--accent, #2563eb); }
+.thumb-btn:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; }
+
+/* ─── Колонки «Цвет» и «Тип фурнитуры» ─── */
+.col-colors { width: 190px; }
+.col-furn { width: 190px; }
+
+/* Цвета снаружи и изнутри: две строки, каждая — плашка с образцом. */
+.color-pair { display: flex; flex-direction: column; gap: 3px; }
+.color-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  text-align: left;
+  max-width: 100%;
+}
+.color-btn.is-editable { cursor: pointer; }
+.color-btn.is-editable:hover { background: #f1f5f9; border-color: var(--line); }
+.color-btn-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 145px;
+}
+/* Образец цвета: у палитры сотни оттенков, название помогает мало. */
+.color-chip-mini {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid rgba(0, 0, 0, .18);
+  background: #fff;
+}
+.color-chip-mini.is-empty {
+  background: repeating-linear-gradient(45deg, #fff, #fff 3px, #e2e8f0 3px, #e2e8f0 6px);
+}
+
+/* Тип фурнитуры: кнопка во всю ячейку, по клику — выбор пресета. */
+.furn-btn {
+  display: block;
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  text-align: left;
+  cursor: default;
+}
+.furn-btn.is-editable { cursor: pointer; }
+.furn-btn.is-editable:hover { background: #f1f5f9; border-color: var(--line); }
+
+/* Переключатель «Заказы / Архив» в шапке карточки заказов */
+.card-head-actions { display: flex; align-items: center; gap: 10px; }
+.seg-group { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg {
+  border: 0; background: #fff; padding: 6px 14px; cursor: pointer;
+  font: inherit; color: var(--muted, #6b7a89);
+}
+.seg + .seg { border-left: 1px solid var(--line); }
+.seg.active { background: var(--accent, #2563eb); color: #fff; }
+.seg:hover:not(.active) { background: #f3f6fa; }
+
+/* Архивная строка: заказ виден, но помечен как нерабочий */
+.row-archived td { color: #8b97a3; }
+.row-archived td:first-child { text-decoration: line-through; }
+
+/* «Удалить» — необратимо выглядит, но на деле переносит в архив */
+.link.danger { color: #c0392b; }
+.link.danger:hover { color: #e04b3a; }
+
+/* ─── Кнопки-пиктограммы действий ───────────────────────────────────
+   Действия в списках раньше были текстовыми ссылками: шесть подписей
+   («в конструктор», «копировать», «удалить») растягивали строку заказа
+   на пол-экрана. Теперь это квадратные кнопки 26×26 с SVG 16×16.
+   Подпись живёт в title и aria-label — доступность не теряется.
+
+   display:flex на самом <td> не ставим: ячейка таблицы от этого тянет
+   ширину колонки (на этом уже спотыкались с колонкой количества).
+   Кнопки inline-flex, поэтому стоят в строку сами. */
+.row-actions { white-space: nowrap; }
+
+/* Колонка действий сжимается до содержимого: иначе таблица width:100%
+   отдаёт последнему столбцу весь остаток ширины и справа остаётся пустота. */
+table.data th.actions-th, table.data td.row-actions { width: 1%; }
+/* Иконки держим на уровне первой строки названия: в строке заказа высоту
+   задаёт эскиз (~110 px), и при vertical-align: middle кнопки уезжали вниз,
+   отрываясь от названия позиции. */
+table.data td.row-actions { vertical-align: top; }
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: #5b6b7b;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.icon-btn + .icon-btn { margin-left: 2px; }
+.icon-btn svg { display: block; }
+.icon-btn:hover {
+  background: #eef3f9;
+  border-color: var(--line);
+  color: var(--accent);
+}
+.icon-btn:active { background: #e2ebf6; }
+.icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* Удаление/архивация — единственное разрушительное действие в строке */
+.icon-btn.danger { color: #9aa7b4; }
+.icon-btn.danger:hover { background: #fdeceb; border-color: #f3c6c2; color: #c0392b; }
+/* Нет сохранённой схемы — открыть в конструкторе нельзя */
+.icon-btn:disabled { opacity: .35; cursor: not-allowed; background: none; border-color: transparent; }
+
+/* ─── Статусы заказа ─────────────────────────────────────────────────
+   Статус стоит в своей колонке значком с подписью. Цвет несёт смысл:
+   серый — черновик (правится), синий — согласовано, зелёный — в
+   производстве (оба только на чтение). */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px 2px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.status-badge svg { flex: none; }
+.status-draft { background: #f1f4f8; border-color: #dde5ee; color: #5b6b7b; }
+.status-approved { background: #e8f0fd; border-color: #c9dcf9; color: #2563eb; }
+.status-production { background: #e7f6ee; border-color: #c6e8d6; color: #17784a; }
+
+/* Заказ в статусе «только чтение» остаётся в списке полноценной строкой:
+   запрет касается записи, а не видимости. Приглушать текст не нужно —
+   статус уже виден в колонке «Статус», и бледная строка читалась бы как
+   «удалённая». */
+
+/* Плашка в карточке: почему нельзя редактировать */
+.locked-note {
+  margin: 8px 0 12px;
+  padding: 8px 12px;
+  border: 1px solid #f3ddb0;
+  border-left: 3px solid #e0a422;
+  border-radius: 6px;
+  background: #fdf7e8;
+  color: #7a5c12;
+  font-size: 13px;
+}
+
+/* Кнопка сохранения в режиме просмотра: выглядит неактивной, но остаётся
+   кликабельной — клик объясняет, что заказ закрыт (на disabled-кнопке
+   браузер не показал бы подсказку). */
+.tb-btn.is-locked {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.tb-btn.is-locked:hover { background: none; }
+
+/* Подпись заказа в тулбаре конструктора в режиме просмотра: окно открыто,
+   правка разрешена, но сохранение закрыто — это должно быть видно сразу.
+   Селектор специфичнее .tb-order.is-editing, иначе синяя подсветка правки
+   перебила бы жёлтую подсветку просмотра. */
+.tb-order.is-editing.is-readonly,
+#tb-order-name.is-readonly {
+  border-color: #f3ddb0;
+  background: #fdf7e8;
+  color: #7a5c12;
+}
+
+/* ─── Спецификация профиля ───────────────────────────────────────────
+   Окно шире, чем обычный выбор из базы: в строке материала помещаются
+   название, правило расчёта, его параметр и посчитанная сумма. */
+.spec-box {
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(16, 24, 40, .22);
+}
+
+.spec-rows {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 80px;
+  max-height: 52vh;
+  padding-right: 2px;
+}
+
+.spec-empty {
+  padding: 22px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+
+.spec-row {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fcfdff;
+}
+
+.spec-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.spec-row-name { font-weight: 600; font-size: 13px; }
+.spec-row-qty {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--accent, #2563eb);
+  white-space: nowrap;
+}
+
+/* Поля строки: подпись сверху, контрол снизу — так они не разъезжаются
+   по ширине при разной длине подписей. */
+.spec-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.spec-field > span { line-height: 1.3; }
+.spec-rule, .spec-input {
+  font-size: 13px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+}
+.spec-input { font-variant-numeric: tabular-nums; }
+
+.spec-error {
+  color: #b42318;
+  font-size: 11px;
+  margin: -4px 0 8px;
+}
+.spec-error:empty { display: none; }
+
+.spec-row-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid #eef2f6;
+  padding-top: 8px;
+}
+.spec-hint {
+  flex: 1;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.spec-sum {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.spec-foot {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+/* Строка уровня типа: действует на все окна, поэтому помечена бейджем и
+   отделена фоном — её легко отличить от строки конкретного окна. */
+.spec-row.is-shared {
+  background: #f5f9ff;
+  border-color: #c9dcf9;
+}
+/* Строка уровня изделия: действует на все такие детали этого окна, но не
+   выходит за его пределы — отличается и от строки элемента, и от строки базы. */
+.spec-row.is-product {
+  background: #f6fbf7;
+  border-color: #cfe8d6;
+}
+.spec-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e8f0fd;
+  color: #2563eb;
+  white-space: nowrap;
+}
+.spec-row.is-product .spec-badge {
+  background: #e6f4ea;
+  color: #1a7f37;
+}
+.spec-shared-note {
+  font-size: 11px;
+  color: var(--muted);
+  margin: -2px 0 8px;
+}
+/* Расхождение единицы материала и способа расчёта: количество выйдет
+   дробным, поэтому предупреждаем, а не показываем молча. */
+.spec-unit-warn {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #a15c00;
+  background: #fff7e6;
+  border: 1px solid #ffe0a3;
+  border-radius: 8px;
+  padding: 6px 9px;
+  margin: -2px 0 8px;
+}
+
+/* Подсказка под галочкой области действия */
+.spec-scope-hint {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+  margin: -2px 0 2px;
+  padding-left: 26px;
+}
+
+/* Состав спецификации в карточке заказа: свёрнут, чтобы не удлинять карточку */
+.order-spec-fold {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.order-spec-fold > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  padding: 2px 0;
+}
+.order-spec-fold[open] > summary { margin-bottom: 8px; }
+.order-spec-item { margin-bottom: 12px; }
+.order-spec-item:last-child { margin-bottom: 0; }
+.order-spec-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+/* Строки из спецификаций элементов — материалы, добавленные к профилям */
+table.data tr.row-extra td { background: #f5f9ff; }
+/* Сводная спецификация заказа: слитая строка и итог */
+table.data.spec-summary td.muted { color: var(--muted); font-size: 11px; }
+table.data.spec-summary tr.row-merged td { background: #f7fbf5; }
+table.data.spec-summary tr.row-total td {
+  font-weight: 600;
+  border-top: 2px solid #dfe4ea;
+  background: #fafbfc;
+}
+
+/* Выбор области действия: в подвале окна, над кнопками */
+.spec-scope-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.spec-scope-check:hover { color: var(--accent, #2563eb); }
+.spec-scope-caption {
+  flex: none;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.spec-scope-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 460px;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+}
+.spec-scope-select:focus { outline: 2px solid #cfe0fb; outline-offset: 1px; }
+
+/* Вопрос «куда добавить материал»: два больших пункта вместо галочки.
+   Выбор влияет на другие заказы, поэтому спрашиваем явно. */
+.spec-scope-box {
+  width: min(520px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(16, 24, 40, .22);
+}
+.spec-scope-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  transition: border-color .12s, background .12s;
+}
+.spec-scope-row:hover { border-color: var(--accent, #2563eb); background: #f5f9ff; }
+.spec-scope-title { font-size: 13px; font-weight: 600; }
+.spec-scope-note { font-size: 11px; color: var(--muted); line-height: 1.4; }
+
+/* Сводка заказа: позиции, изделия, площадь, итог */
+.order-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 14px 0 6px;
+}
+.summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  min-width: 120px;
+}
+.summary-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; }
+.summary-value { font-size: 18px; font-weight: 600; }
+.summary-total { background: #eff6ff; border-color: var(--accent, #2563eb); }
+.summary-total .summary-value { color: var(--accent, #2563eb); }
+
+.builder-main {
+  display: grid;
+  /* Инструменты переехали в верхнюю панель, поэтому первая колонка ушла.
+     Правая панель шире: в спецификации три колонки, включая артикул, и в
+     340 px наименование с артикулом не помещались. */
+  grid-template-columns: minmax(0, 1fr) 480px;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* ── Инструменты в верхней панели ── */
+.builder-topbar .tool-btn {
+  width: 32px;
+  height: 30px;
+  font-size: 15px;
+  border-radius: 6px;
+}
+
+/* ── Левая панель инструментов ── */
+.builder-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow-y: auto;
+  flex: 0 0 auto;
+}
+
+.tool-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 15px;
+  flex: 0 0 auto;
+}
+
+.tool-btn:hover { background: #eef4ff; border-color: #cddffb; }
+.tool-btn.active {
+  background: #e8f0fe;
+  border-color: #9ec2f8;
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px #cddffb;
+}
+
+/* ── Холст ── */
+.canvas-caption {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: rgba(255,255,255,.9);
+  padding: 2px 8px;
+  border-radius: 6px;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.canvas-hint {
+  position: absolute;
+  bottom: 8px;
+  left: 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: rgba(255,255,255,.9);
+  padding: 2px 8px;
+  border-radius: 6px;
+  z-index: 2;
+}
+
+/* ── Правая панель свойств ── */
+.builder-props {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.props-indicators { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.ind {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #fffbea;
+  color: var(--warn);
+  border: 1px solid #f0d68a;
+}
+
+.ind.danger { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+
+/* Ошибки изделия — текстом, а не плашкой.
+   Плашка «Есть ошибки» ничего не объясняла: что сломано, приходилось искать
+   в спецификации. Здесь те же цвета, что были у плашки, но с перечнем причин.
+   Высота ограничена: десяток ошибок не должен выдавливать конструктив. */
+.ind-errors {
+  width: 100%;
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  max-height: 108px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.ind-errors-head {
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+.ind-errors-list {
+  margin: 0;
+  padding-left: 14px;
+  list-style: disc;
+}
+.ind-errors-list li + li { margin-top: 2px; }
+
+.props-tabs {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 4px;
+  flex: 0 0 auto;
+}
+
+.ptab {
+  flex: 1 1 auto;
+  font-size: 11.5px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ptab:hover { background: #eef2f7; color: var(--ink); }
+.ptab.active {
+  background: #e8f0fe;
+  color: var(--accent);
+  border-color: #cddffb;
+  font-weight: 600;
+}
+
+.props-body {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px;
+  overflow-y: auto;
+  min-height: 120px;
+  flex: 1 1 auto;
+}
+
+.ppane { display: none; }
+.ppane.active { display: block; }
+
+/* Слои: кнопки */
+.layer-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lb {
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #f7f9fc;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.lb:hover { background: #eef4ff; border-color: #cddffb; }
+.lb.danger:hover { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+
+.layer-tree { min-height: 60px; }
+
+.layer-footer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mini-wide {
+  width: 100%;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+/* Строки дерева слоёв */
+.contour-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12.5px;
+  border: 1px solid transparent;
+}
+
+.contour-row:hover { background: #f0f4f9; }
+.contour-row.selected { background: #fff9db; border-color: #ffe066; }
+.contour-row .contour-vis {
+  width: 13px; height: 13px; flex: 0 0 13px;
+  border: 1px solid #b6c2d1; border-radius: 3px;
+  background: #fff; display: inline-flex;
+  align-items: center; justify-content: center;
+  font-size: 9px; color: var(--accent); line-height: 1;
+}
+.contour-row .contour-vis.on { background: #e8f0fe; border-color: #9ec2f8; }
+
+/* Поля свойств */
+.pf {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.pf input, .pf select {
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+  font-size: 13px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  background: #fff;
+}
+
+.pf-row { display: flex; gap: 8px; }
+.pf-row .pf { flex: 1 1 0; min-width: 0; }
+
+.psub {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .5px;
+  color: var(--muted);
+  margin: 14px 0 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* Спецификация */
+.props-spec {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+.spec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.spec-head h4 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .5px;
+  color: var(--muted);
+}
+
+.spec-total { font-size: 14px; font-weight: 700; color: var(--ink); }
+
+.spec-scroll { overflow-y: auto; min-height: 40px; flex: 1 1 auto; }
+
+.props-spec .actions { margin-top: 8px; display: flex; gap: 6px; }
+.props-spec .actions button { flex: 1 1 auto; font-size: 12px; padding: 6px 8px; }
+
+/* Таблица спецификации компактнее */
+table.spec { font-size: 11.5px; }
+table.spec th, table.spec td { padding: 4px 6px; }
+
+@media (max-width: 1100px) {
+  .builder-main { grid-template-columns: minmax(180px, 1fr) 380px; }
+}
+
+@media (max-width: 900px) {
+  .builder-main { grid-template-columns: 1fr; }
+  .builder-props { grid-column: 1 / -1; max-height: 420px; }
+}
+/* Подсказка на холсте: свойства элемента и соединения под курсором */
+.canvas-tip {
+  position: absolute;
+  z-index: 5;
+  max-width: 320px;
+  padding: 7px 9px;
+  background: rgba(35, 51, 72, 0.96);
+  color: #fff;
+  font-size: 11.5px;
+  line-height: 1.4;
+  border-radius: 6px;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
+.canvas-tip[hidden] { display: none; }
+/* Заголовок — что за деталь под курсором */
+.canvas-tip .tip-title {
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 5px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+}
+/* Строки «поле — значение»: значение выровнено по правому краю */
+.canvas-tip .tip-row {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.canvas-tip .tip-key {
+  color: rgba(255, 255, 255, 0.62);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.canvas-tip .tip-val {
+  text-align: right;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+/* Конструктив: прокрутка полей, все поля доступны */
+.constructive-panel { margin-top: 8px; }
+.constructive-panel summary { cursor: pointer; font-weight: 600; font-size: 12px; padding: 4px 0; }
+.constructive-grid {
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+/* Раздел конструктива: заголовок отделяет группу связанных размеров */
+.constructive-group { margin-bottom: 2px; }
+.constructive-group-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  opacity: 0.75;
+  margin: 8px 0 2px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
+}
+.constructive-group:first-child .constructive-group-title { margin-top: 0; }
+.constructive-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 4px 0;
+}
+.constructive-row input { width: 90px; text-align: right; }
+
+/* Переключатель в конструктиве: флажок с подписью в одну строку.
+   Чекбокс не растягивается на всю ширину, как числовые поля. */
+.constructive-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 6px 0 4px;
+  cursor: pointer;
+}
+.constructive-check input {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent, #2563eb);
+  cursor: pointer;
+}
+.constructive-check span { flex: 1 1 auto; }
+.constructive-actions { display: flex; gap: 6px; margin-top: 6px; }
+.constructive-actions button { flex: 1 1 auto; font-size: 12px; padding: 5px 8px; }
+.constructive-status { font-size: 11px; color: var(--muted); margin-top: 4px; min-height: 14px; }
+/* Одинаковый цвет дерева рамы и створки, контур чуть темнее заливки */
+/* Контекстное меню холста (ПКМ): спецификации соединения и вставки */
+.canvas-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 232px;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid #d6dbe3;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(20, 30, 50, 0.18);
+}
+.canvas-menu[hidden] { display: none; }
+/* Пункт меню — пиктограмма и подпись рядом. Иконки того же языка, что у
+   кнопок списка заказов и панели инструментов: контур без заливки.
+
+   Вертикальный отступ 4 px подобран под иконку 30 px так, чтобы высота
+   строки осталась прежней — 38 px (4 + 30 + 4). Иконка выросла, а шаг
+   пунктов не изменился: меню не стало выше и не поехало. */
+.canvas-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  padding: 4px 10px;
+  border: 0;
+  background: none;
+  font-size: 12.5px;
+  color: #233348;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+/* Пиктограмма: по умолчанию черно-белая (серый контур). */
+.canvas-menu .menu-ico {
+  flex: 0 0 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  color: #8a95a5;
+  transition: color .12s;
+}
+.canvas-menu .menu-ico svg { display: block; }
+/* ─── Слои пиктограмм: цвет по смыслу ───────────────────────────────
+   Рисунки взяты из набора CAD-иконок, где слои окрашены по назначению:
+   серый контур детали, тёмно-серые внутренние линии, зелёные стрелки
+   выравнивания, жёлтый механизм фурнитуры, красное направление
+   открывания, оранжевые приставные профили.
+
+   Цвет задаётся через `color`, а элементы берут его как currentColor
+   в атрибутах stroke/fill. Поэтому при наведении слой можно перекрасить
+   одним правилом, не трогая геометрию. */
+
+/* Внутренние линии детали — темнее контура, как в наборе. */
+.canvas-menu .mk-dim { color: #606a75; }
+/* Линии-детали, которые на образце бледнее: глубина эркера, прижимной
+   контур фурнитуры, штриховка рамы. */
+.canvas-menu .mk-dim-faint { color: #606a75; opacity: 0.8; }
+.canvas-menu .mk-faint { opacity: 0.45; }
+/* Залитые детали: зрачок глаза, точки крепления, вставка соединителя. */
+.canvas-menu .mk-dim-fill { color: #606a75; fill: currentColor; stroke: none; }
+
+/* Стрелки выравнивания — зелёные: видно, что это действие с размером,
+   а не ещё одна деталь. */
+.canvas-menu .mk-green { color: #22c55e; }
+/* Механизм фурнитуры — жёлтый пунктир, как на чертеже. */
+.canvas-menu .mk-yellow { color: #eab308; }
+/* Направление открывания — красное. */
+.canvas-menu .mk-red { color: #ef4444; }
+.canvas-menu .mk-red-fill { color: #ef4444; fill: currentColor; stroke: none; }
+/* Приставные профили — оранжевые: добор, эркер, соединитель. */
+.canvas-menu .mk-orange { color: #f97316; }
+.canvas-menu .mk-orange-fill { color: #f97316; fill: currentColor; stroke: #ea580c; }
+
+/* Пунктир: слой стеклопакета, ось направления, приставная полоса. */
+.canvas-menu .mk-dash { stroke-dasharray: 2 2; }
+.canvas-menu .mk-dash-long { stroke-dasharray: 2.5 1.5; }
+
+/* ─── Наведение: цветнеют все слои ──────────────────────────────────
+   Контур уходит в акцент, смысловые слои — в свои более яркие тона.
+   Иначе иконка при наведении оставалась бы разноцветной и спорила
+   с акцентной подписью. */
+.canvas-menu button:hover:not(:disabled) .mk-dim,
+.canvas-menu button:hover:not(:disabled) .mk-dim-faint,
+.canvas-menu button:hover:not(:disabled) .mk-dim-fill { color: var(--accent); }
+.canvas-menu button:hover:not(:disabled) .mk-green { color: #4ade80; }
+.canvas-menu button:hover:not(:disabled) .mk-yellow { color: #facc15; }
+.canvas-menu button:hover:not(:disabled) .mk-red,
+.canvas-menu button:hover:not(:disabled) .mk-red-fill { color: #f87171; }
+.canvas-menu button:hover:not(:disabled) .mk-orange,
+.canvas-menu button:hover:not(:disabled) .mk-orange-fill { color: #fb923c; }
+
+/* ─── Удаление: тот же рисунок бледно-красным контуром ──────────────
+   Отдельных «минусов» и корзин для приставных профилей нет: цвет сразу
+   говорит, что деталь убирают. Правило с `*` перекрывает цвет слоёв,
+   поэтому иконка удаления всегда одного тона — и в покое, и при
+   наведении (там чуть ярче). */
+.canvas-menu .menu-ico svg.mk-remove-mode,
+.canvas-menu .menu-ico svg.mk-remove-mode * { color: #c98b8b; }
+.canvas-menu button:hover:not(:disabled) .menu-ico svg.mk-remove-mode,
+.canvas-menu button:hover:not(:disabled) .menu-ico svg.mk-remove-mode * { color: #d97a7a; }
+/* Пункт без пиктограммы сохраняет отступ, чтобы подписи стояли в столбик. */
+.canvas-menu .menu-ico-empty { visibility: hidden; }
+.canvas-menu .menu-label { flex: 1 1 auto; }
+
+.canvas-menu button:hover:not(:disabled) { background: #eef3fb; }
+/* Наведение: иконка из черно-белой становится акцентной, подпись — тоже
+   акцентной на подсвеченном фоне строки. Насыщенность подписи не меняем:
+   от жирного текст «прыгает» и меню дёргается. */
+.canvas-menu button:hover:not(:disabled) .menu-ico { color: var(--accent); }
+.canvas-menu button:hover:not(:disabled) .menu-label { color: var(--accent); }
+.canvas-menu button:disabled { color: #98a3b3; cursor: default; }
+.canvas-menu button:disabled .menu-ico { color: #b7c0cd; }
+/* Разделитель между группами пунктов меню (действия с полостью / прочее) */
+.canvas-menu .menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: #e6e9ee;
+}
+/* ─── Диалог выбора из базы: фурнитура, заполнение, ручка ─── */
+.pick-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 8vh;
+  background: rgba(18, 26, 38, 0.32);
+}
+.pick-box {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 92vw);
+  max-height: 76vh;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(15, 25, 40, 0.28);
+  overflow: hidden;
+}
+.pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px 6px;
+}
+.pick-title { font-size: 14px; font-weight: 600; color: #1b2735; }
+.pick-close {
+  border: 0;
+  background: none;
+  font-size: 20px;
+  line-height: 1;
+  color: #7b8798;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.pick-close:hover { color: #1b2735; }
+.pick-sub { padding: 0 14px 8px; font-size: 11.5px; color: #7b8798; }
+.pick-search {
+  margin: 0 14px 8px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  border: 1px solid #d6dbe3;
+  border-radius: 7px;
+  outline: none;
+}
+.pick-search:focus { border-color: #6f9be0; box-shadow: 0 0 0 3px rgba(111, 155, 224, 0.16); }
+.pick-list {
+  overflow-y: auto;
+  padding: 0 8px 10px;
+}
+.pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 0;
+  background: none;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: #233348;
+  cursor: pointer;
+}
+.pick-row:hover { background: #eef3fb; }
+.pick-row.is-current { background: #e3edfc; font-weight: 600; }
+.pick-name { flex: 1 1 auto; }
+.pick-note { flex: 0 0 auto; font-size: 11px; color: #7b8798; }
+/* Образец цвета в списке выбора: в палитре сотни оттенков, название без
+   плашки ничего не говорит. */
+.pick-swatch {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid rgba(0, 0, 0, .18);
+  background: #fff;
+}
+.pick-empty { padding: 14px 10px; font-size: 12px; color: #7b8798; text-align: center; }
+/* Заголовок группы в списке выбора: в базе больше шестисот материалов, и без
+   разделителей профили терялись среди фурнитуры. */
+.pick-group {
+  padding: 10px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+  color: #7b8798;
+  position: sticky;
+  top: 0;
+  background: #fff;
+}
+/* Таблица спецификации в панели свойств */
+table.spec-edit { width: 100%; font-size: 11px; border-collapse: collapse; }
+table.spec-edit th, table.spec-edit td { padding: 2px 3px; border-bottom: 1px solid #e6e9ee; }
+table.spec-edit input { width: 64px; font-size: 11px; padding: 2px 3px; }
+/* ─── Цвета и текстуры слоёв (конструктив) ─── */
+.color-settings { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line, #d5dde6); }
+.color-group-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted, #8494a5);
+  margin: 8px 0 2px;
+}
+.color-pick { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.color-pick select {
+  width: 168px;
+  padding: 4px 6px;
+  border: 1px solid var(--line, #d5dde6);
+  border-radius: 5px;
+  font-size: 12px;
+  text-align: left;
+  background: #fff;
+  color: var(--ink, #233348);
+}
+.color-swatch {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+.color-swatch.empty { background-image: linear-gradient(45deg, #e6ebf1 25%, transparent 25%, transparent 75%, #e6ebf1 75%), linear-gradient(45deg, #e6ebf1 25%, transparent 25%, transparent 75%, #e6ebf1 75%); background-size: 8px 8px; background-position: 0 0, 4px 4px; }
+.color-preview { display: flex; gap: 6px; margin-top: 8px; }
+.color-chip {
+  position: relative;
+  flex: 1 1 0;
+  height: 34px;
+  border-radius: 5px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+}
+.color-chip em {
+  font-style: normal;
+  font-size: 9.5px;
+  padding: 1px 4px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #233348;
+  border-radius: 3px 3px 0 0;
+}
+
+/* ─── Ползунки объёма накладок ─── */
+.visual-settings { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line, #d5dde6); }
+.visual-row { gap: 6px; }
+.visual-row > span:first-child { flex: 0 0 auto; min-width: 0; }
+.visual-range {
+  flex: 1 1 auto;
+  min-width: 40px;
+  width: auto;
+  height: 16px;
+  accent-color: #1f6feb;
+  cursor: pointer;
+}
+.visual-value {
+  flex: 0 0 30px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--ink, #233348);
+}
+.visual-reset { margin-top: 4px; width: 100%; font-size: 11.5px; padding: 4px 8px; }
+
+/* ─── Правая панель: настройки прокручиваются, спецификация видна всегда ─── */
+/* Раньше крутилась вся панель целиком. Спецификация стоит последней, поэтому
+   она уезжала за нижний край: чтобы её увидеть, надо было прокрутить всю
+   колонку настроек до конца, а на экране высотой 945 px её не было видно
+   вообще (её top был 2777 px при высоте панели 773 px).
+   Теперь высота поделена: настройки занимают свободное место и прокручиваются
+   сами, спецификация закреплена внизу и не может уехать. */
+.builder-props {
+  overflow: hidden;
+  overflow-x: hidden;
+  scrollbar-width: none;        /* Firefox */
+  -ms-overflow-style: none;     /* старый Edge */
+  padding-right: 2px;
+}
+.builder-props::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
+/* Настройки: забирают всё свободное место и прокручиваются внутри себя.
+   min-height: 0 обязателен — без него flex-элемент не даёт себя сжать и
+   снова выталкивает спецификацию за край. */
+.props-body {
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1 1 auto;
+  min-height: 280px;
+  scrollbar-width: thin;
+}
+/* Блок «Конструктив, мм» — своя высота по содержимому, не тянется.
+   Так спецификация встаёт сразу под ним: свёрнутый конструктив — это одна
+   строка заголовка, и таблица поднимается наверх. Развернули — конструктив
+   вырос, и спецификация опустилась вниз следом за ним.
+   max-height делит панель: конструктиву не больше 60%, остальное таблице —
+   иначе он забирал под себя всё и в спецификации оставалось четыре строки.
+   flex-shrink: 1 и min-height: 0 нужны, чтобы длинный конструктив сжимался
+   и прокручивался внутри себя, а не выпихивал спецификацию за край. */
+.constructive-panel {
+  flex: 0 1 auto;
+  max-height: 60%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+/* Заголовок закреплён сверху: панель прокручивается, и без этого «Конструктив»
+   уезжал вверх — надпись словно проваливалась под спецификацию.
+   Фон обязателен, иначе под заголовком просвечивают поля. Тень отделяет
+   закреплённую строку от уезжающего под неё содержимого. */
+.constructive-panel summary {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+  box-shadow: 0 1px 0 var(--line), 0 3px 6px -4px rgba(29, 42, 56, .25);
+}
+.constructive-grid {
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+}
+/* Спецификация занимает весь остаток панели: её верхняя кромка всегда там,
+   где кончился конструктив. Своя прокрутка внутри таблицы.
+   min-height не даёт конструктиву задавить таблицу при длинных настройках. */
+.props-spec {
+  /* flex-basis: 0 — спецификация не заявляет свою высоту заранее, а забирает
+     ровно то, что осталось под конструктивом. С basis: auto её содержимое
+     складывалось с конструктивом, сумма выходила больше панели, и при
+     появившемся блоке ошибок конструктив сжимался сильнее нужного. */
+  flex: 1 1 0;
+  max-height: none;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+}
+.props-spec .spec-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* Раньше тут стоял жёсткий предел 300 px по id-селектору: из 41 строки было
+   видно шесть, и таблица выглядела обрезанной. Высоту задаёт сама панель. */
+#spec-table {
+  max-height: none;
+}
+
+/* ─── Правка размера прямо на эскизе ─── */
+.dim-readonly {
+  display: inline-block;
+  min-width: 62px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #f4f6f9;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.dim-editor {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  background: #fff;
+  border: 1px solid #1f6feb;
+  border-radius: 7px;
+  box-shadow: 0 3px 10px rgba(16, 36, 62, .22);
+}
+.dim-editor[hidden] { display: none; }
+
+.dim-editor-input {
+  width: 74px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--ink);
+}
+.dim-editor-input:focus { outline: 2px solid #bcd6ff; outline-offset: 0; }
+
+.dim-editor-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+/* Утвердить — зелёная галочка, отменить — красный крестик */
+.dim-editor-btn.ok { background: #e7f7ec; color: #1a7f3c; border-color: #b6e3c5; }
+.dim-editor-btn.ok:hover { background: #d3f0dd; }
+.dim-editor-btn.cancel { background: #fdecec; color: #b91c1c; border-color: #f6c9c9; }
+.dim-editor-btn.cancel:hover { background: #fbdada; }
+
+/* ─── Фурнитура: редактор состава ───────────────────────────────────────
+   Две колонки: слева узлы каталога, справа состав выбранного набора.
+   Список длинный (97 узлов), поэтому колонка прокручивается отдельно. */
+.furn-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) 1fr;
+  gap: 18px;
+  align-items: start;
+}
+.furn-side { position: sticky; top: 12px; }
+.furn-list {
+  max-height: 62vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px;
+  background: var(--panel);
+}
+.furn-stats { margin: 2px 4px 8px; font-size: 12px; }
+.furn-system {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--muted);
+  margin: 10px 4px 4px;
+}
+.furn-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.furn-node:hover { background: var(--hover, rgba(0,0,0,.05)); }
+.furn-node.active { background: var(--accent-weak, rgba(30,110,220,.12)); font-weight: 600; }
+.furn-node.preset { color: var(--muted); padding-left: 16px; font-size: 12px; }
+.furn-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: var(--accent-weak, rgba(30,110,220,.12));
+  color: var(--muted);
+  white-space: nowrap;
+}
+.furn-title { margin: 0 0 2px; font-size: 17px; }
+.furn-sub { margin: 18px 0 8px; font-size: 14px; }
+.furn-usage { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+.furn-usage.warn { color: #b06000; }
+
+/* Ссылка на узел каталога фурнитуры (набор или пресет): клик открывает его
+   состав. Подчёркивание постоянное — по ссылке видно, что она кликабельна,
+   даже когда на неё не наведён курсор. */
+.furn-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.furn-link:hover { text-decoration-thickness: 2px; }
+.furn-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.furn-table td { vertical-align: top; }
+.furn-table .muted.small { font-size: 11px; }
+
+/* ─── Состав, сгруппированный по местам ───
+   Место — узел установки: основная деталь и её спутники. Заголовок группы
+   отделяет одно место от другого, иначе таблица читается плоским списком. */
+.furn-places .furn-place-row td {
+  background: #f1f5f9;
+  border-top: 1px solid #dbe3ec;
+  padding: 6px 8px;
+}
+.furn-places .furn-place-row:first-child td { border-top: none; }
+.furn-place-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.furn-place-title { font-weight: 600; font-size: 13px; white-space: nowrap; }
+.furn-place-base {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 420px;
+}
+.furn-place-count {
+  font-size: 11px;
+  color: var(--muted);
+  background: #fff;
+  border: 1px solid #dbe3ec;
+  border-radius: 10px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+.furn-place-head .ghost { margin-left: auto; }
+.furn-place-head .ghost + .ghost { margin-left: 0; }
+.furn-places .furn-place-add td { background: #f8fafc; padding: 8px; }
+.furn-places .furn-place-add .furn-add { margin-top: 0; }
+
+/* Роль детали в месте: основная или спутник с номером добавки. */
+.furn-role { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.furn-base-row .furn-role { color: var(--ink, #233348); font-weight: 600; }
+.furn-dop-row td:first-child { padding-left: 14px; }
+/* Перенос строки в другое место: два узких поля вместо одного значения. */
+.furn-role-edit { display: flex; gap: 4px; }
+.furn-role-edit .furn-inp { max-width: 62px; padding: 2px 4px; }
+.furn-inp {
+  width: 100%;
+  max-width: 130px;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 13px;
+}
+.furn-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+.furn-add label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.furn-add-part { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.furn-add-part .furn-inp { max-width: 520px; }
+
+
+/* Длинные наименования переносятся, а не обрезаются: по хвосту названия
+   как раз и различаются варианты деталей. */
+table.spec td:first-child {
+  white-space: normal;
+  word-break: break-word;
+  min-width: 150px;
+}
+/* Строки фурнитуры в общем списке — с лёгкой отметкой, чтобы их было видно */
+table.spec td.spec-furn {
+  border-left: 2px solid var(--accent, #1e6edc);
+  padding-left: 6px;
+}
+
+/* ─── Условие по размеру в редакторе фурнитуры ──────────────────────────
+   В ячейке может быть несколько условий — по одному на сторону. Каждое
+   занимает свою строку, чтобы сторона и границы читались вместе. */
+.furn-cond { min-width: 210px; }
+.furn-cond-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 3px;
+}
+.furn-cond-row .furn-inp { min-width: 0; }
+.furn-cond-row input[type="number"] { width: 62px; }
+.furn-cond-row select { width: 108px; }
+.furn-cond-text { font-size: 11.5px; white-space: nowrap; }
+
+/* Спецификация фурнитуры в панели конструктора — только просмотр */
+table.furn-preview td:first-child { white-space: normal; word-break: break-word; }
+table.furn-preview { margin-top: 6px; }
+
+/* ─── Спецификация: больше места и разворот на всю панель ──────────────── */
+/* Высоту спецификации задаёт раскладка: она занимает весь остаток панели
+   под конструктивом (см. .props-spec выше). Потолок в процентах здесь стоял
+   от прежней схемы, где конструктив забирал всё свободное место, — с ним
+   свёрнутый конструктив оставлял под таблицей полпустой панели. */
+.props-spec .spec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.props-spec .spec-head h4 { margin: 0; }
+.props-spec .spec-head .spec-total { margin-left: auto; }
+.props-spec .spec-head .mini {
+  padding: 2px 7px;
+  font-size: 13px;
+  line-height: 1;
+}
+/* Развёрнутый режим: настройки убираются, спецификация занимает всё место.
+   Так видно сразу 25-30 строк вместо четырёх. */
+.builder-props.spec-expanded .props-body,
+.builder-props.spec-expanded .constructive-panel,
+.builder-props.spec-expanded .props-indicators {
+  display: none;
+}
+.builder-props.spec-expanded .props-spec {
+  max-height: none;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+/* ─── Таблица спецификации: плотнее, чтобы влезало больше строк ────────── */
+/* В колонке шириной ~300 px длинные наименования переносились на 2-3
+   строки, и строка вырастала до 45 px. Уменьшили шрифт и отступы, а
+   колонку «Цена» убрали совсем — она отнимала ширину у названия. */
+table.spec {
+  font-size: 11px;
+  table-layout: auto;
+  width: 100%;
+}
+table.spec th,
+table.spec td {
+  padding: 2px 4px;
+  line-height: 1.22;
+  vertical-align: top;
+}
+table.spec td:first-child {
+  min-width: 0;
+  word-break: break-word;
+}
+table.spec th.num,
+table.spec td.num {
+  white-space: nowrap;
+  width: 1%;
+}
+
+/* Артикул: узкая колонка моноширинными цифрами. Длинный код не переносим —
+   он и нужен целиком, поэтому обрезаем с многоточием, а полный текст лежит
+   в title ячейки. Ширину не задаём жёстко: панель теперь шире, и колонка
+   сама подстраивается под самый длинный артикул в списке. */
+table.spec th.art,
+table.spec td.art {
+  white-space: nowrap;
+  width: 1%;
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Заголовок «Артикул поставщика» длиннее самих значений: в одну строку он не
+   влезает в узкую панель и обрезался бы до «Артикул постав…». Шапке разрешаем
+   перенос, значениям — нет: они короткие и без пробелов. */
+table.spec th.art {
+  white-space: normal;
+  max-width: 108px;
+}
