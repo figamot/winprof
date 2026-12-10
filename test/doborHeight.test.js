@@ -10,6 +10,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+/** Текст миграции 012 — проверяем именно её, а не готовую базу. */
+const MIGRATION_012 = readFileSync(
+  join(__dirname, '..', 'src', 'store', 'migrations', '012_dobor_height.sql'), 'utf8');
 
 /** Тот же разбор, что в миграции 012: число перед «мм» из названия. */
 function heightFromName(name) {
@@ -39,24 +47,75 @@ test('высота: не добор — ноль, а не случайное ч�
 });
 
 test('высота: миграция заполняет все доборы', () => {
-  // Проверяем на настоящей базе: после миграции 012 у каждого добора есть
-  // высота, и она совпадает с числом в наименовании.
-  const db = new DatabaseSync('data/oknaprofi.db');
+  // Проверяем саму миграцию 012, а не рабочую базу: файла data/oknaprofi.db в
+  // репозитории нет (там реальные заказы), и тест на нём падал в CI. Здесь
+  // база своя, со схемой и позициями, которые нужны миграции.
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE mat_attrs (id TEXT PRIMARY KEY, code TEXT);
+    CREATE TABLE mat_groups (id TEXT PRIMARY KEY, code TEXT);
+    CREATE TABLE mat_items (id TEXT PRIMARY KEY, name TEXT, group_id TEXT);
+    CREATE TABLE mat_values (
+      item_id TEXT NOT NULL,
+      attr_id TEXT NOT NULL,
+      value_num REAL,
+      PRIMARY KEY (item_id, attr_id)
+    );
+    INSERT INTO mat_attrs VALUES ('attr-h', 'vysota');
+    INSERT INTO mat_groups VALUES ('grp-prof', 'profiles');
+    INSERT INTO mat_groups VALUES ('grp-other', 'hardware');
+  `);
+
+  // Доборы: у одного высота уже проставлена вручную (её трогать нельзя),
+  // у остальных её нет. Названия — как в справочнике: число вплотную к «мм».
+  // Вариант с пробелом («130 мм») миграция не разбирает — в каталоге таких
+  // названий нет, а разбор с пробелом живёт в heightFromName (см. тест выше).
+  const dobory = [
+    ['d-100', 'Доборный профиль 100мм'],
+    ['d-130', 'Доборный профиль 130мм'],
+    ['d-200', 'Доборный профиль 200мм'],
+  ];
+  const ins = db.prepare('INSERT INTO mat_items (id, name, group_id) VALUES (?, ?, ?)');
+  for (const [id, name] of dobory) ins.run(id, name, 'grp-prof');
+  // Не добор: миграция не должна его трогать
+  ins.run('other-1', 'Доборный профиль без числа', 'grp-prof');
+  ins.run('hw-1', 'Ручка 130мм', 'grp-other');
+  // Ручная высота, выверенная человеком — не перезаписывается
+  db.prepare('INSERT INTO mat_values VALUES (?, ?, ?)').run('d-100', 'attr-h', 999);
+
+  db.exec(MIGRATION_012);
+
   const rows = db.prepare(`
-    SELECT i.name, v.value_num AS h
+    SELECT i.id, i.name, v.value_num AS h
       FROM mat_items i
       JOIN mat_groups g ON g.id = i.group_id
       LEFT JOIN mat_values v ON v.item_id = i.id
         AND v.attr_id = (SELECT id FROM mat_attrs WHERE code = 'vysota')
      WHERE g.code = 'profiles' AND i.name LIKE 'Доборный профиль%'
      ORDER BY i.name`).all();
-  db.close();
 
-  assert.ok(rows.length >= 18, `доборов в базе: ${rows.length}`);
+  // Все доборы с числом в названии получили высоту. Позицию с ручным
+  // значением пропускаем: её проверяем отдельно ниже.
   for (const r of rows) {
-    assert.ok(r.h > 0, `${r.name}: высота заполнена`);
-    assert.equal(r.h, heightFromName(r.name), `${r.name}: высота совпадает с наименованием`);
+    if (r.id === 'd-100') continue;
+    const expected = heightFromName(r.name);
+    if (expected > 0) {
+      assert.equal(r.h, expected, `${r.name}: высота из названия`);
+    }
   }
+  // Уже проставленное значение не перезаписано (INSERT OR IGNORE)
+  assert.equal(
+    db.prepare("SELECT value_num FROM mat_values WHERE item_id = 'd-100'").get().value_num,
+    999, 'ручная высота сохранена');
+  // Без «мм» в названии высоты нет
+  assert.equal(
+    db.prepare("SELECT value_num FROM mat_values WHERE item_id = 'other-1'").get(),
+    undefined, 'добор без числа остаётся без высоты');
+  // Другая группа не затронута
+  assert.equal(
+    db.prepare("SELECT value_num FROM mat_values WHERE item_id = 'hw-1'").get(),
+    undefined, 'фурнитуру миграция не трогает');
+  db.close();
 });
 
 test('высота: миграция идемпотентна', () => {
