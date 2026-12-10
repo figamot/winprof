@@ -16,7 +16,7 @@ import { fromCents } from '../src/core/money.js';
 import { qrMatrix, checkQrStructure } from '../src/print/qr.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'data', 'demo-catalog.json'), 'utf8'));
+const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
 
 /** База с демо-каталогом и заказом, посчитанным тем же путём, что и сервер. */
 function dbWithOrder(products) {

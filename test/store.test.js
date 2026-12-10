@@ -9,7 +9,7 @@ import { computeGeometry } from '../src/core/geometry.js';
 import { buildSpecification } from '../src/core/specification.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'data', 'demo-catalog.json'), 'utf8'));
+const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
 
 function freshDb() {
   const db = openDatabase(':memory:');

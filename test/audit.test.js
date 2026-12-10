@@ -8,7 +8,7 @@ import { createUser } from '../src/auth/auth.js';
 import { createServer } from '../src/app/server.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'data', 'demo-catalog.json'), 'utf8'));
+const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
 
 const PRODUCT = {
   id: 'win-1', name: 'Одностворчатое', system: 'pvx-70', width: 1400, height: 1400,

@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "profileSystems": {
+    "pvx-70": {
+      "id": "pvx-70",
+      "name": "ПВХ 70 мм, двухкамерный",
+      "frameWidth": 70,
+      "sashWidth": 70,
+      "mullionWidth": 82,
+      "beadWidth": 20,
+      "frameRebate": 20,
+      "sashRebate": 20,
+      "gap": 2,
+      "minWidth": 400,
+      "minHeight": 400,
+      "maxSashWeight": 130
+    }
+  },
+  "profiles": {
+    "frame": {
+      "id": "frame",
+      "name": "Профиль рамы 70 мм",
+      "article": "P-FRAME-70",
+      "pricePerMeter": 45000,
+      "weightPerMeter": 1.4
+    },
+    "sash": {
+      "id": "sash",
+      "name": "Профиль створки 70 мм",
+      "article": "P-SASH-70",
+      "pricePerMeter": 52000,
+      "weightPerMeter": 1.5
+    },
+    "mullion": {
+      "id": "mullion",
+      "name": "Импост 82 мм",
+      "article": "P-MULL-82",
+      "pricePerMeter": 58000,
+      "weightPerMeter": 1.7
+    },
+    "bead": {
+      "id": "bead",
+      "name": "Штапик 20 мм",
+      "article": "P-BEAD-20",
+      "pricePerMeter": 22000,
+      "weightPerMeter": 0.6
+    }
+  },
+  "hardware": {
+    "std": {
+      "id": "std",
+      "name": "Комплект фурнитуры стандарт",
+      "article": "H-STD",
+      "pricePerItem": 180000,
+      "maxSashWidth": 900,
+      "maxSashHeight": 1400,
+      "maxSashWeight": 80
+    },
+    "big": {
+      "id": "big",
+      "name": "Комплект фурнитуры усиленный",
+      "article": "H-BIG",
+      "pricePerItem": 290000,
+      "maxSashWidth": 1200,
+      "maxSashHeight": 2200,
+      "maxSashWeight": 130
+    },
+    "xl": {
+      "id": "xl",
+      "name": "Комплект фурнитуры широкий",
+      "article": "H-XL",
+      "pricePerItem": 340000,
+      "maxSashWidth": 1400,
+      "maxSashHeight": 2400,
+      "maxSashWeight": 140
+    }
+  },
+  "glazing": {
+    "std-2": {
+      "id": "std-2",
+      "name": "Стеклопакет 4-16-4",
+      "article": "G-2",
+      "pricePerM2": 320000,
+      "weightPerM2": 20
+    },
+    "energy": {
+      "id": "energy",
+      "name": "Стеклопакет энергосберегающий 4-16-Ar-4",
+      "article": "G-E",
+      "pricePerM2": 480000,
+      "weightPerM2": 24
+    },
+    "quiet": {
+      "id": "quiet",
+      "name": "Стеклопакет шумозащитный 6-12-4-12-4",
+      "article": "G-Q",
+      "pricePerM2": 720000,
+      "weightPerM2": 32
+    },
+    "panel": {
+      "id": "panel",
+      "name": "Панель сэндвич 24 мм",
+      "article": "G-P",
+      "pricePerM2": 260000,
+      "weightPerM2": 11
+    }
+  },
+  "products": [
+    {
+      "id": "win-1",
+      "name": "Окно одностворчатое",
+      "system": "pvx-70",
+      "width": 1400,
+      "height": 1400,
+      "panels": [{ "id": "p1", "row": 1, "col": 1, "kind": "sash", "hinge": "left", "opening": "casement" }],
+      "glazing": { "p1": "energy" }
+    },
+    {
+      "id": "win-2",
+      "name": "Окно двустворчатое (створка + глухая)",
+      "system": "pvx-70",
+      "width": 2000,
+      "height": 1400,
+      "panels": [
+        { "id": "left", "row": 1, "col": 1, "kind": "sash", "hinge": "left", "opening": "tilt-turn" },
+        { "id": "right", "row": 1, "col": 2, "kind": "fixed" }
+      ],
+      "glazing": { "left": "energy", "right": "energy" }
+    },
+    {
+      "id": "win-3",
+      "name": "Витраж 2×2 с двумя створками",
+      "system": "pvx-70",
+      "width": 2400,
+      "height": 2000,
+      "panels": [
+        { "id": "a", "row": 1, "col": 1, "kind": "sash", "hinge": "left", "opening": "casement" },
+        { "id": "b", "row": 1, "col": 2, "kind": "fixed" },
+        { "id": "c", "row": 2, "col": 1, "kind": "fixed" },
+        { "id": "d", "row": 2, "col": 2, "kind": "sash", "hinge": "right", "opening": "casement" }
+      ],
+      "glazing": { "a": "quiet", "b": "quiet", "c": "quiet", "d": "quiet" }
+    }
+  ],
+  "pricing": {
+    "discountPercent": 0,
+    "markupPercent": 0,
+    "priceGroupMultiplier": 1,
+    "roundingStepCents": 100
+  }
+}

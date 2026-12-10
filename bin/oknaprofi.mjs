@@ -17,7 +17,7 @@ import { fromCents, sumCents } from '../src/core/money.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
-const CATALOG_PATH = join(ROOT, 'data', 'demo-catalog.json');
+const CATALOG_PATH = join(ROOT, 'seed', 'demo-catalog.json');
 
 const CATALOG = JSON.parse(readFileSync(CATALOG_PATH, 'utf8'));
 

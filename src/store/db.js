@@ -6,7 +6,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -97,9 +97,21 @@ export function setOrderStatus(db, orderId, status) {
 
 /**
  * Открыть базу и применить миграции.
+ *
+ * Каталог для файла создаётся сам: в репозитории его нет (база и кэш не
+ * хранятся в git), поэтому после `git clone` папки `data/` не существует.
+ * Без этого SQLite падал с «unable to open database file», и приложение
+ * не запускалось у нового пользователя.
+ *
  * @param {string} path — путь к файлу или ":memory:"
  */
 export function openDatabase(path) {
+  // ":memory:" и file:-URI каталога не требуют; для обычного пути создаём.
+  if (path !== ':memory:' && !path.startsWith('file:')) {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+    } catch { /* каталог уже есть или создать нельзя — пусть скажет SQLite */ }
+  }
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(`CREATE TABLE IF NOT EXISTS constructive_settings (

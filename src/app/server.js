@@ -3,7 +3,7 @@
  *
  *   GET  /api/health
  *   GET  /api/catalog                      -> { profileSystems, profiles, hardware, glazing }
- *   POST /api/catalog/import               <- демо-каталог (тело как data/demo-catalog.json)
+ *   POST /api/catalog/import               <- демо-каталог (тело как seed/demo-catalog.json)
  *   GET  /api/orders
  *   POST /api/orders                       <- { customer, note, items: [{ productId|def, quantity }] }
  *   GET  /api/orders/:number

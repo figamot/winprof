@@ -16,7 +16,7 @@ import { renderSpecificationPdf, specificationRows, summaryRows } from '../src/p
 import { aggregateOrderSpec } from '../src/core/specAggregate.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'data', 'demo-catalog.json'), 'utf8'));
+const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
 const MIGRATIONS = join(__dirname, '..', 'src', 'store', 'migrations');
 
 // ─── Код и артикул поставщика ─────────────────────────────────────────

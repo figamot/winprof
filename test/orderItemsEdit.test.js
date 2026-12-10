@@ -20,7 +20,7 @@ import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'data', 'demo-catalog.json'), 'utf8'));
+const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
 const ADMIN = { login: 'admin', password: 'secret123' };
 
 function seed(db) {

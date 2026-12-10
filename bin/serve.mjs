@@ -25,7 +25,12 @@ const seed = process.argv.includes('--seed');
 const db = openDatabase(DB_PATH);
 
 if (seed) {
-  const catalog = JSON.parse(readFileSync(join(ROOT, 'data', 'demo-catalog.json'), 'utf8'));
+  // Демо-каталог лежит в seed/, а не в data/: папка data/ в репозиторий не
+  // входит (там рабочая база и кэш), поэтому после `git clone` её нет.
+  // Каталог нужен, чтобы свежий клон сразу запускался с рабочими
+  // справочниками, а не с пустыми таблицами.
+  const catalogPath = join(ROOT, 'seed', 'demo-catalog.json');
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
   tx(db, () => {
     for (const ps of Object.values(catalog.profileSystems ?? {})) upsertProfileSystem(db, ps);
     for (const p of Object.values(catalog.profiles ?? {})) upsertCatalogItem(db, 'profile', p);

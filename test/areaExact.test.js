@@ -24,7 +24,7 @@ import { createUser } from '../src/auth/auth.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
 const SPEC = readFileSync(join(__dirname, '..', 'src', 'core', 'specification.js'), 'utf8');
-const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'data', 'demo-catalog.json'), 'utf8'));
+const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
 const ADMIN = { login: 'admin', password: 'secret123' };
 
 // ─── Копии функций из app.js (нужен DOM, поэтому проверяем арифметику) ───
