@@ -33,17 +33,23 @@ npm test                       # весь набор тестов
 ## Деплой
 
 Приложение — Node-сервер с SQLite, поэтому GitHub Pages не подойдёт: нужен
-процесс и файловое хранилище. В репозитории готово всё для запуска в
-контейнере: `Dockerfile`, `.dockerignore`, `render.yaml` (Blueprint для
-Render) и CI на GitHub Actions.
+процесс и файловое хранилище. Основной вариант — свой VPS с Ubuntu:
+systemd держит процесс, nginx принимает HTTPS и проксирует на порт 3000.
 
 ```bash
-docker build -t oknaprofi .
-docker run -d -p 3000:3000 -v oknaprofi-data:/app/data oknaprofi
+# на сервере, один раз
+sudo -u oknaprofi git clone https://github.com/figamot/winprof.git /opt/oknaprofi
+sudo cp /opt/oknaprofi/deploy/oknaprofi.service /etc/systemd/system/
+sudo systemctl enable --now oknaprofi
 ```
 
-Подробности, переменные окружения и варианты хостинга — в
-[docs/deploy.md](docs/deploy.md).
+Готовые файлы лежат в `deploy/`: юнит systemd, конфиг nginx, шаблон файла с
+паролем администратора и скрипт обновления (`git pull` → тесты → бэкап базы
+→ перезапуск с проверкой `/api/health`).
+
+Есть и другие варианты: Docker (`Dockerfile` + `docker run` с томом) и
+Render (`render.yaml`). Пошагово, с переменными окружения и разбором частых
+ошибок — в [docs/deploy.md](docs/deploy.md).
 
 ## Роли
 

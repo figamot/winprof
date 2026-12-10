@@ -1,0 +1,52 @@
+[Unit]
+Description=ОкнаПрофи — расчёт и заказ оконных изделий
+Documentation=https://github.com/figamot/winprof
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oknaprofi
+Group=oknaprofi
+
+# Каталог с кодом (git clone). База лежит рядом в data/.
+WorkingDirectory=/opt/oknaprofi
+
+# Переменные окружения. Секреты — отдельным файлом, чтобы не было видно в
+# `systemctl show` и в истории git.
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=DB=/opt/oknaprofi/data/oknaprofi.db
+EnvironmentFile=-/etc/oknaprofi.env
+
+# Путь к node через env, а не /usr/bin/node: на разных VPS Node стоит либо в
+# /usr/bin (пакет из репозитория), либо в /usr/local/bin (nodesource, nvm).
+# Проверить свой путь: which node
+#
+# --seed загружает демо-каталог при первом старте. На существующую базу он не
+# влияет (INSERT OR IGNORE), поэтому команду можно не менять после обновлений.
+ExecStart=/usr/bin/env node /opt/oknaprofi/bin/serve.mjs --seed
+
+# Перезапуск при падении: приложение не должно лежать, если упало.
+Restart=always
+RestartSec=5
+
+# Логи — в journald (journalctl -u oknaprofi).
+StandardOutput=journal
+StandardError=journal
+
+# ─── Ограничение прав ───
+# Процессу нужен только свой каталог: остальное системе не трогаем.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# Единственное место, куда можно писать, — каталог базы.
+ReadWritePaths=/opt/oknaprofi/data
+
+# Мягкая остановка: node закрывает сервер и базу по SIGTERM.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

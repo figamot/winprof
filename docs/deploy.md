@@ -12,24 +12,161 @@
 | `.dockerignore` | не тащит в образ `data/`, тесты и документацию |
 | `render.yaml` | Blueprint для Render: сервис + постоянный диск |
 | `.github/workflows/ci.yml` | тесты на каждый push и pull request |
+| `deploy/oknaprofi.service` | systemd-юнит: автозапуск, изоляция, перезапуск |
+| `deploy/nginx-oknaprofi.conf` | nginx: HTTPS и проксирование на 127.0.0.1:3000 |
+| `deploy/oknaprofi.env.example` | шаблон файла с паролем администратора |
+| `deploy/update.sh` | обновление: pull, тесты, бэкап базы, перезапуск |
 
-## Вариант 1. Render (рекомендуется)
+## Вариант 1. Свой сервер (VPS) — выбран для боевого запуска
 
-Разворачивается из GitHub без ручной сборки: Render сам соберёт `Dockerfile`.
+Ниже — полная последовательность для чистого Ubuntu 22.04/24.04. Всё, что
+разложено по серверу, лежит в `deploy/`.
 
-1. В [Render](https://render.com) → **New** → **Blueprint**.
-2. Выбрать репозиторий `figamot/winprof` — Render прочитает `render.yaml`.
-3. Подтвердить создание. Через несколько минут сервис будет доступен по
-   адресу вида `https://oknaprofi.onrender.com`.
+### Что нужно
 
-Пароль администратора Render сгенерирует сам (`generateValue`) и покажет в
-разделе **Environment**. Логин — `admin`.
+- VPS с Ubuntu и root-доступом, 1 ГБ RAM хватает;
+- домен, направленный A-записью на IP сервера (для HTTPS);
+- Node.js **24** — в 22.5 встроенный `node:sqlite` работает только с флагом
+  `--experimental-sqlite`, поэтому 24 предпочтительнее.
 
-**Про тариф.** В `render.yaml` стоит `plan: starter`, потому что приложению
-нужен постоянный диск: заказы лежат в SQLite-файле. На бесплатном тарифе диск
-не поддерживается, база будет обнуляться при каждой пересборке. Если нужна
-только демонстрация без сохранения данных — можно поставить `plan: free` и
-убрать блок `disk`.
+### 1. Пользователь и Node.js
+
+Приложение не должно работать под root: у него есть доступ к базе заказов.
+
+```bash
+# Отдельный пользователь без права входа в систему
+sudo useradd --system --create-home --shell /usr/sbin/nologin oknaprofi
+
+# Node.js 24 из nodesource
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt-get install -y nodejs git
+
+node --version   # должно быть v24.x
+which node       # запомните путь, если он не /usr/bin/node
+```
+
+### 2. Код и база
+
+```bash
+sudo -u oknaprofi git clone https://github.com/figamot/winprof.git /opt/oknaprofi
+cd /opt/oknaprofi
+sudo -u oknaprofi mkdir -p data backups
+```
+
+Каталог `data/` создастся сам при первом запуске, но права должны быть у
+пользователя сервиса — поэтому создаём заранее.
+
+### 3. Пароль администратора
+
+```bash
+sudo install -m 600 -o root -g root deploy/oknaprofi.env.example /etc/oknaprofi.env
+sudo nano /etc/oknaprofi.env     # заменить OKNAPROFI_ADMIN_PASSWORD
+```
+
+Пароль действует только при создании администратора на пустой базе. Дальше
+он хранится в базе хешем scrypt, и файл можно оставить как есть.
+
+### 4. systemd
+
+```bash
+sudo cp deploy/oknaprofi.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now oknaprofi
+sudo systemctl status oknaprofi        # должно быть active (running)
+journalctl -u oknaprofi -n 30 --no-pager
+```
+
+В юните уже учтено:
+
+| Настройка | Зачем |
+|---|---|
+| `Restart=always` | приложение поднимется после падения |
+| `ProtectSystem=strict` + `ReadWritePaths=data` | процесс может писать только в каталог базы |
+| `PrivateTmp`, `ProtectHome`, `NoNewPrivileges` | изоляция от остальной системы |
+| `KillSignal=SIGTERM`, `TimeoutStopSec=15` | мягкая остановка: сервер закрывает базу |
+
+Проверка, что приложение живо локально:
+
+```bash
+curl http://127.0.0.1:3000/api/health
+# {"ok":true,"service":"oknaprofi",...}
+```
+
+### 5. nginx и HTTPS
+
+Порт 3000 наружу не открываем — снаружи только nginx.
+
+```bash
+sudo apt-get install -y nginx certbot python3-certbot-nginx
+
+sudo cp deploy/nginx-oknaprofi.conf /etc/nginx/sites-available/oknaprofi
+sudo nano /etc/nginx/sites-available/oknaprofi   # заменить домен
+sudo ln -s /etc/nginx/sites-available/oknaprofi /etc/nginx/sites-enabled/
+sudo rm -f /etc/nginx/sites-enabled/default
+
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Пока сертификата нет, в конфиге закомментируйте `ssl_certificate`,
+`ssl_certificate_key` и блок `listen 443` — иначе `nginx -t` не пройдёт.
+Затем выпустите сертификат, он сам допишет SSL-блок:
+
+```bash
+sudo certbot --nginx -d ваш-домен.рф
+```
+
+В конфиге nginx уже настроено: `client_max_body_size 6m` (сервер принимает
+тело до 5 МБ — без этого импорт прайса получит 413), `gzip` для `app.js`,
+таймауты 120 с на генерацию PDF и заголовки `X-Forwarded-Proto`, чтобы флаг
+`Secure` у cookie сессии ставился правильно.
+
+Если сервер за фаерволом:
+
+```bash
+sudo ufw allow 22,80,443/tcp
+```
+
+### 6. Обновление
+
+```bash
+sudo -u oknaprofi /opt/oknaprofi/deploy/update.sh
+```
+
+Скрипт делает четыре шага: `git pull`, прогон тестов, резервная копия базы
+через `VACUUM INTO` (согласованная копия даже во время записи), перезапуск с
+проверкой `/api/health`. Если тесты упали — перезапуск отменяется, рабочая
+версия остаётся на месте.
+
+Чтобы не вводить пароль sudo:
+
+```bash
+echo 'oknaprofi ALL=(root) NOPASSWD: /bin/systemctl restart oknaprofi' \
+  | sudo tee /etc/sudoers.d/oknaprofi
+```
+
+### 7. Резервные копии
+
+Копии складываются в `backups/`, хранятся последние 10. Восстановление:
+
+```bash
+sudo systemctl stop oknaprofi
+sudo -u oknaprofi cp backups/oknaprofi-2026-12-10-120000.db data/oknaprofi.db
+sudo systemctl start oknaprofi
+```
+
+Для надёжности стоит выносить копии с сервера (rsync, rclone, бэкап у
+хостера): диск VPS не защищает от потери машины.
+
+### Если что-то не работает
+
+| Симптом | Причина и что делать |
+|---|---|
+| `unable to open database file` | нет прав на `data/`: `sudo chown -R oknaprofi:oknaprofi /opt/oknaprofi` |
+| `ERR_UNKNOWN_BUILTIN_MODULE: node:sqlite` | Node старше 22.5 или 22.x без флага — поставить 24 |
+| 502 от nginx | приложение не поднялось: `journalctl -u oknaprofi -n 50` |
+| 413 при импорте прайса | в nginx не применён `client_max_body_size` |
+| пароль админа не подходит | пользователь уже создан раньше; смотреть `journalctl` при первом старте |
+| `EACCES` при `git pull` | каталог принадлежит root — `chown -R oknaprofi:oknaprofi /opt/oknaprofi` |
 
 ## Вариант 2. Любой хостинг с Docker
 
@@ -54,19 +191,23 @@ docker run -d -p 3000:3000 \
 Том обязателен: `-v` монтирует каталог базы, без него данные пропадут вместе
 с контейнером.
 
-## Вариант 3. Свой сервер (VPS)
+## Вариант 3. Render
 
-```bash
-git clone https://github.com/figamot/winprof.git
-cd winprof
-npm start          # node bin/serve.mjs --seed
-```
+Разворачивается из GitHub без ручной сборки: Render сам соберёт `Dockerfile`.
 
-Нужен Node.js 24 (в 22.5 встроенный `node:sqlite` работает только с флагом
-`--experimental-sqlite`). База создаётся в `data/oknaprofi.db`.
+1. В [Render](https://render.com) → **New** → **Blueprint**.
+2. Выбрать репозиторий `figamot/winprof` — Render прочитает `render.yaml`.
+3. Подтвердить создание. Через несколько минут сервис будет доступен по
+   адресу вида `https://oknaprofi.onrender.com`.
 
-Для продакшена процесс стоит держать под systemd или pm2 и поставить
-nginx с HTTPS перед портом 3000.
+Пароль администратора Render сгенерирует сам (`generateValue`) и покажет в
+разделе **Environment**. Логин — `admin`.
+
+**Про тариф.** В `render.yaml` стоит `plan: starter`, потому что приложению
+нужен постоянный диск: заказы лежат в SQLite-файле. На бесплатном тарифе диск
+не поддерживается, база будет обнуляться при каждой пересборке. Если нужна
+только демонстрация без сохранения данных — можно поставить `plan: free` и
+убрать блок `disk`.
 
 ## Что проверить после деплоя
 
