@@ -1,0 +1,35 @@
+# Render Blueprint: развёртывание «ОкнаПрофи» из репозитория GitHub.
+#
+# Как включить: в Render → New → Blueprint → выбрать репозиторий. Render
+# прочитает этот файл и создаст сервис с постоянным диском.
+#
+# Почему нужен диск: приложение хранит заказы в SQLite-файле. Без диска
+# (например, на бесплатном тарифе) база живёт в контейнере и обнуляется при
+# каждой пересборке — заказы пропадут. Поэтому здесь платный план starter
+# с диском 1 ГБ.
+services:
+  - type: web
+    name: oknaprofi
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    region: frankfurt
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: 3000
+      # Путь внутри контейнера; должен совпадать с mountPath диска ниже.
+      - key: DB
+        value: /app/data/oknaprofi.db
+      # Пароль администратора Render сгенерирует сам и покажет в панели.
+      # Задать свой можно здесь же, но тогда он будет виден в репозитории —
+      # лучше оставить generateValue.
+      - key: OKNAPROFI_ADMIN_PASSWORD
+        generateValue: true
+      - key: NODE_ENV
+        value: production
+    disk:
+      name: data
+      mountPath: /app/data
+      sizeGB: 1

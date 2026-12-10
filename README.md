@@ -30,6 +30,21 @@ npm test                       # весь набор тестов
 
 ![Конструктор: чертёж изделия и спецификация заказа](docs/screenshot-builder.png)
 
+## Деплой
+
+Приложение — Node-сервер с SQLite, поэтому GitHub Pages не подойдёт: нужен
+процесс и файловое хранилище. В репозитории готово всё для запуска в
+контейнере: `Dockerfile`, `.dockerignore`, `render.yaml` (Blueprint для
+Render) и CI на GitHub Actions.
+
+```bash
+docker build -t oknaprofi .
+docker run -d -p 3000:3000 -v oknaprofi-data:/app/data oknaprofi
+```
+
+Подробности, переменные окружения и варианты хостинга — в
+[docs/deploy.md](docs/deploy.md).
+
 ## Роли
 
 | Роль | Права |

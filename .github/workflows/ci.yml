@@ -1,0 +1,37 @@
+# Непрерывная интеграция: тесты на каждый push и pull request.
+#
+# Зависимостей у проекта нет, поэтому шаг установки пакетов отсутствует —
+# только Node и прогон встроенного node:test.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Тесты
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Забрать код
+        uses: actions/checkout@v4
+
+      - name: Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # Версия важна: встроенный node:sqlite в Node 22.5 требует флаг
+      # --experimental-sqlite, а с 24 работает без него. Если когда-нибудь
+      # понадобится 22, в команду прогона надо добавить этот флаг.
+      - name: Версия Node и SQLite
+        run: |
+          node --version
+          node -e "const {DatabaseSync}=require('node:sqlite'); const d=new DatabaseSync(':memory:'); console.log('node:sqlite работает'); d.close()"
+
+      - name: Прогон тестов
+        run: npm test
