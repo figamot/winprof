@@ -343,20 +343,23 @@ export class CanvasRecorder {
     });
   }
 
+  /**
+   * Очистка области.
+   *
+   * Отдельная команда `clear`, а не белая заливка: на экране clearRect
+   * стирает холст до прозрачного, и то, что под ним, остаётся видимым. В КП
+   * эскиз лежит на подложке карточки, и белый прямоугольник рисовал бы поверх
+   * неё пятно — именно так и было. Бэкенды решают сами: PDF игнорирует
+   * (страница и так белая), SVG заливает белым.
+   */
   clearRect(x, y, w, h) {
-    // Прозрачность в PDF не нужна: холст эскиза всё равно на белой бумаге.
     const pts = [
       apply(this._m, x, y),
       apply(this._m, x + w, y),
       apply(this._m, x + w, y + h),
       apply(this._m, x, y + h),
     ];
-    this.commands.push({
-      t: 'fill',
-      path: [{ pts, closed: true }],
-      style: { kind: 'solid', color: { r: 255, g: 255, b: 255, a: 1 } },
-      alpha: 1,
-    });
+    this.commands.push({ t: 'clear', path: [{ pts, closed: true }] });
   }
 
   measureText(text) {

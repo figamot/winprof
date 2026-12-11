@@ -64,6 +64,24 @@ const SKETCH_W = 380;
 const SKETCH_H = 380;
 
 /**
+ * Высота шрифта размерных подписей на эскизе, px холста.
+ *
+ * На экране конструктора размеры рисуются 11 px — там холст крупный и всё
+ * читается. На A4 эскиз ужимается примерно до 240 pt, и те же 11 px
+ * превращались в подпись крупнее самого чертежа. 8 px даёт на печати
+ * ~5 pt: размер читается, но не спорит с геометрией.
+ */
+const SKETCH_DIM_FONT = 8;
+
+/**
+ * Показывать ли размер заполнения в центре полости.
+ *
+ * В КП он дублирует строку «Заполнения» в описании позиции и забивает
+ * чертёж — на печати оставляем только размерные линии.
+ */
+const SKETCH_SHOW_FILL_SIZES = false;
+
+/**
  * Подготовить схему позиции к отрисовке.
  *
  * Повторяет то, что делает клиент перед показом эскиза: пересобирает размеры
@@ -184,6 +202,8 @@ export function recordItemSketch(item, view, measure) {
   try {
     drawSchema(rec, SKETCH_W, SKETCH_H, schema, {
       showDims: true,
+      showFillSizes: SKETCH_SHOW_FILL_SIZES,
+      dimFont: SKETCH_DIM_FONT,
       margin: 30,
       view,
       palette: itemPalette(item),
@@ -238,6 +258,10 @@ export function sketchBounds(commands) {
     if (y > maxY) maxY = y;
   };
   for (const c of commands) {
+    // clearRect покрывает весь холст — его границы не должны попадать в
+    // расчёт: иначе рамка вписывания всегда равна холсту, и маленькое
+    // изделие рисовалось бы в углу крошечным.
+    if (c.t === 'clear') continue;
     if (c.path) for (const sp of c.path) for (const [x, y] of sp.pts) acc(x, y);
     if (c.t === 'text') acc(c.x, c.y);
   }
@@ -293,7 +317,7 @@ export function drawItemSketches(page, item, box) {
       x, yTop, scale, heightPx: artH, widthPx: artW, bounds: { minX, minY, maxX, maxY },
     });
     page.text(colX + eachW / 2, yTop - drawH - 6, 7.5,
-      v.view === 'inside' ? 'Вид изнутри' : 'Вид снаружи', 'center');
+      v.view === 'inside' ? 'Вид изнутри' : 'Вид снаружи', 'center', '#6b7c90');
     drawn = true;
   });
 
@@ -342,6 +366,8 @@ export function itemDescription(item, index, furnNames = null) {
     return c?.name || (c?.ref ? 'выбран' : 'не задан');
   };
   const furn = furnitureNames(item, furnNames);
+  const area = itemAreaM2(item);
+  const price = Number(item?.unitPrice) || 0;
   return {
     index: index + 1,
     name: item?.name || '',
@@ -350,10 +376,18 @@ export function itemDescription(item, index, furnNames = null) {
     furniture: furn.length ? furn.join('; ') : 'не задана',
     size: `${item?.width ?? 0}×${item?.height ?? 0}`,
     fillings: fillingNames(item),
-    area: itemAreaM2(item),
+    area,
     quantity: Number(item?.quantity) || 0,
-    price: Number(item?.unitPrice) || 0,
+    price,
     sum: Number(item?.total) || 0,
+    /**
+     * Стоимость 1 м² по этой позиции, коп.
+     *
+     * Цена изделия делится на его площадь по габариту — той же, что стоит
+     * строкой «Габарит». Считать от суммы нельзя: в неё уже входит
+     * количество, и «цена метра» менялась бы от числа штук.
+     */
+    pricePerM2: area > 0 ? Math.round(price / area) : 0,
   };
 }
 

@@ -69,6 +69,13 @@ export function sketchToSvg(commands, opts = {}) {
       continue;
     }
 
+    // clearRect в SVG — заливка области белым: холст там прозрачный,
+    // и без этого фон был бы прозрачным (в браузере — тёмным).
+    if (cmd.t === 'clear') {
+      body.push(`<path d="${pathData(cmd.path)}" fill="#ffffff"/>`);
+      continue;
+    }
+
     if (cmd.t === 'clip') {
       clipId += 1;
       const id = `c${clipId}`;

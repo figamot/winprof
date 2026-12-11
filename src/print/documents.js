@@ -12,9 +12,9 @@
 import { fromCents } from '../core/money.js';
 import { aggregateOrderSpec } from '../core/specAggregate.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
-import { PdfDocument, MARGIN, PAGE_H, PAGE_W, tableLayout, fitText } from './pdfCore.js';
+import { PdfDocument, INK, MARGIN, PAGE_H, PAGE_W, tableLayout, fitText } from './pdfCore.js';
 import { qrMatrix } from './qr.js';
-import { drawItemSketches, enrichOrderColors, itemDescription, PRINT_ENGINE } from './sketches.js';
+import { drawItemSketches, enrichOrderColors, itemAreaM2, itemDescription, PRINT_ENGINE } from './sketches.js';
 
 const TABLE_TOP_GAP = 14;
 const ROW_H = 15;
@@ -41,27 +41,63 @@ export function renderTableDocument(d) {
   const cols = tableLayout(d.columns);
   const qr = d.qrText ? qrMatrix(d.qrText, 'M') : null;
   const qrSize = 78;
+  const left = MARGIN;
+  const width = PAGE_W - 2 * MARGIN;
 
+  /**
+   * Шапка страницы: название, реквизиты и акцентная линия под ними.
+   *
+   * Реквизиты идут в две колонки, а не столбиком: столбик из трёх строк
+   * отъедал у таблицы 40 pt на каждой странице.
+   */
   const pageHeader = (page, cont) => {
     let y = PAGE_H - MARGIN;
-    page.text(MARGIN, y, 16, d.title + (cont ? ' (продолжение)' : ''));
-    y -= 20;
-    for (const [k, v] of d.meta ?? []) {
-      page.text(MARGIN, y, 9.5, `${k}: ${v}`);
-      y -= 13;
-    }
+    // Заголовок документа и, справа, название компании-исполнителя.
+    page.text(left, y, 17, d.title + (cont ? ' (продолжение)' : ''), 'left', INK.ink);
+    y -= 8;
+    // Акцентная линия под заголовком.
+    page.line(left, y, left + width, y, 1.4, 0, INK.accent);
+
+    // Реквизиты в две колонки.
+    const meta = d.meta ?? [];
+    y -= 16;
+    const half = Math.ceil(meta.length / 2);
+    const colX = [left, left + width / 2];
+    meta.forEach(([k, v], i) => {
+      const cx = colX[i < half ? 0 : 1];
+      const cy = y - (i % half) * 12;
+      page.text(cx, cy, 8, `${k}:`, 'left', INK.muted);
+      page.text(cx + page.width(`${k}: `, 8), cy, 9, String(v), 'left', INK.ink);
+    });
+    y -= half * 12;
     return y - 6;
   };
 
+  /**
+   * Шапка таблицы: подложка, подписи, линия.
+   *
+   * Подложка отделяет шапку от строк — без неё таблица выглядела как список
+   * текста. Повторяется на каждой странице, как и положено.
+   *
+   * Подписи печатаются в верхнем регистре и мельче строк: «АРТИКУЛ
+   * ПОСТАВЩИКА» при кегле строк не влезал в свою колонку и наезжал на
+   * соседнюю «ЕД.». Кегль подписи подбирается под ширину колонки.
+   */
   const tableHeader = (page, y) => {
+    const headH = 16;
+    page.fillRect(left, y - headH + 4, width, headH, 0, INK.surface);
     for (const c of cols) {
       const align = c.align ?? 'left';
-      const x = align === 'right' ? c.x + c.w : align === 'center' ? c.x + c.w / 2 : c.x + 2;
-      page.text(x, y, 8, c.label, align);
+      const x = align === 'right' ? c.x + c.w - 2 : align === 'center' ? c.x + c.w / 2 : c.x + 2;
+      const label = c.label.toUpperCase();
+      // Подбираем кегль: от 7.5 вниз до 6, лишь бы влезло в колонку.
+      let size = 7.5;
+      while (size > 6 && page.width(label, size) > c.w - 3) size -= 0.5;
+      page.text(x, y - 7, size, label, align, INK.muted);
     }
-    y -= 5;
-    page.line(MARGIN, y, PAGE_W - MARGIN, y, 0.8, 0.2);
-    return y - 11;
+    y -= headH;
+    page.line(left, y + 4, left + width, y + 4, 0.8, 0, INK.accentLine);
+    return y - 4;
   };
 
   let page = doc.page();
@@ -71,7 +107,7 @@ export function renderTableDocument(d) {
     // справа: иначе он наезжает на заголовки колонок «Цена, ₽» и «Сумма, ₽»,
     // когда таблица начинается высоко (в заказе одна позиция).
     page.qr(PAGE_W - MARGIN - qrSize, PAGE_H - MARGIN - qrSize + 4, qrSize, qr.modules);
-    page.text(PAGE_W - MARGIN - qrSize / 2, PAGE_H - MARGIN - qrSize - 6, 7, 'QR заказа', 'center');
+    page.text(PAGE_W - MARGIN - qrSize / 2, PAGE_H - MARGIN - qrSize - 6, 7, 'QR заказа', 'center', INK.muted);
   }
   y -= TABLE_TOP_GAP;
   // Заголовок таблицы начинаем ниже QR, если тот занимает верхнюю полосу:
@@ -80,31 +116,60 @@ export function renderTableDocument(d) {
   y = tableHeader(page, tableTop);
 
   const footerReserve = (d.totals?.length ?? 0) * 14 + 40;
+  let rowIndex = 0;
   for (const row of d.rows) {
     if (y < MARGIN + footerReserve) {
       page = doc.page();
       y = tableHeader(page, pageHeader(page, true));
     }
+    // Полосатая подложка строк: читать длинную таблицу так легче.
+    if (rowIndex % 2 === 1) page.fillRect(left, y - 4, width, ROW_H - 2, 0, INK.surface);
     for (const c of cols) {
       const align = c.align ?? 'left';
       const size = c.size ?? 9;
       const raw = row[c.key] ?? '';
       const txt = fitText(page, String(raw), size, c.w - 4);
       const x = align === 'right' ? c.x + c.w - 2 : align === 'center' ? c.x + c.w / 2 : c.x + 2;
-      page.text(x, y, size, txt, align);
+      page.text(x, y, size, txt, align, INK.ink);
     }
     y -= ROW_H;
+    rowIndex += 1;
   }
 
   if (d.totals?.length) {
     y -= 4;
-    page.line(MARGIN, y + 6, PAGE_W - MARGIN, y + 6, 0.8, 0.2);
+    page.line(left, y + 6, left + width, y + 6, 0.8, 0, INK.accentLine);
     y -= 10;
     for (const [label, value] of d.totals) {
-      page.text(PAGE_W - MARGIN - 110, y, 10.5, label, 'right');
-      page.text(PAGE_W - MARGIN, y, 10.5, value, 'right');
-      y -= 14;
+      // Итоговая строка — на акцентной подложке: главная цифра документа.
+      const boxH = 20;
+      page.roundRect(left + width - 250, y - 6, 250, boxH, 5, { fill: INK.accentSoft });
+      page.text(left + width - 240, y, 10, label, 'left', INK.muted);
+      page.text(left + width - 12, y, 13, value, 'right', INK.accent);
+      y -= boxH + 4;
     }
+  }
+
+  // ─── Сводные карточки ───
+  // Короткие величины заказа в ряд — как карточки в интерфейсе. Заполняют
+  // низ страницы и дают цифры, которые обычно спрашивают по телефону:
+  // сколько позиций, сколько окон, какая площадь и цена метра.
+  if (d.cards?.length) {
+    const gap = 10;
+    const n = d.cards.length;
+    const cardW = (width - gap * (n - 1)) / n;
+    const cardH = 44;
+    y -= 18;
+    d.cards.forEach((card, i) => {
+      const cx = left + i * (cardW + gap);
+      page.roundRect(cx, y - cardH, cardW, cardH, 5, { fill: INK.surface, stroke: INK.line, width: 0.5 });
+      page.text(cx + 10, y - 14, 7, card.label.toUpperCase(), 'left', INK.muted);
+      // Значение: число крупно, единица мельче — так читается как показатель.
+      const val = String(card.value);
+      page.text(cx + 10, y - 32, 13, val, 'left', card.accent ? INK.accent : INK.ink);
+      if (card.note) page.text(cx + cardW - 10, y - 32, 7.5, card.note, 'right', INK.muted);
+    });
+    y -= cardH + 8;
   }
 
   // Дополнительный блок таблицы на той же странице: сводка по заказу после
@@ -113,44 +178,67 @@ export function renderTableDocument(d) {
     const bcols = tableLayout(block.columns);
     const rows = block.rows ?? [];
     if (!rows.length) continue;
+
+    /**
+     * Заголовок блока: акцентная полоска, название и подписи колонок.
+     *
+     * Вынесен в функцию, потому что повторяется на каждой странице, куда
+     * перетекает блок. Без повтора страница-продолжение оставалась без
+     * подписей колонок — столбцы шли голыми числами, и было непонятно,
+     * где количество, а где цена.
+     */
+    const blockHeader = (p, top, cont) => {
+      let yy = top;
+      p.fillRect(left, yy - 2, 2.5, 10, 0, INK.accent);
+      p.text(left + 8, yy, 11, block.title + (cont ? ' (продолжение)' : ''), 'left', INK.ink);
+      yy -= 16;
+      p.fillRect(left, yy - 8, width, 16, 0, INK.surface);
+      for (const c of bcols) {
+        const align = c.align ?? 'left';
+        const x = align === 'right' ? c.x + c.w : align === 'center' ? c.x + c.w / 2 : c.x + 2;
+        const label = c.label.toUpperCase();
+        let size = 7.5;
+        while (size > 6 && p.width(label, size) > c.w - 3) size -= 0.5;
+        p.text(x, yy - 4, size, label, align, INK.muted);
+      }
+      yy -= 16;
+      p.line(left, yy + 4, left + width, yy + 4, 0.8, 0, INK.accentLine);
+      return yy - 4;
+    };
+
     // Блок начинаем с новой страницы, если не помещается хотя бы частично
     if (y < MARGIN + 120) {
       page = doc.page();
-      y = pageHeader(page, true);
+      y = blockHeader(page, pageHeader(page, true), false);
     } else {
-      y -= 18;
+      y = blockHeader(page, y - 18, false);
     }
-    page.text(MARGIN, y, 11, block.title);
-    y -= 16;
-    for (const c of bcols) {
-      const align = c.align ?? 'left';
-      const x = align === 'right' ? c.x + c.w : align === 'center' ? c.x + c.w / 2 : c.x + 2;
-      page.text(x, y, 8, c.label, align);
-    }
-    y -= 5;
-    page.line(MARGIN, y, PAGE_W - MARGIN, y, 0.8, 0.2);
-    y -= 11;
+
+    let bi = 0;
     for (const row of rows) {
       if (y < MARGIN + 40) {
         page = doc.page();
-        y = pageHeader(page, true);
+        y = blockHeader(page, pageHeader(page, true), true);
       }
+      if (bi % 2 === 1) page.fillRect(left, y - 4, width, ROW_H - 2, 0, INK.surface);
       for (const c of bcols) {
         const align = c.align ?? 'left';
         const size = c.size ?? 9;
         const txt = fitText(page, String(row[c.key] ?? ''), size, c.w - 4);
         const x = align === 'right' ? c.x + c.w - 2 : align === 'center' ? c.x + c.w / 2 : c.x + 2;
-        page.text(x, y, size, txt, align);
+        page.text(x, y, size, txt, align, INK.ink);
       }
       y -= ROW_H;
+      bi += 1;
     }
     for (const [label, value] of block.totals ?? []) {
       y -= 4;
-      page.line(MARGIN, y + 6, PAGE_W - MARGIN, y + 6, 0.8, 0.2);
+      page.line(left, y + 6, left + width, y + 6, 0.8, 0, INK.accentLine);
       y -= 10;
-      page.text(PAGE_W - MARGIN - 110, y, 10.5, label, 'right');
-      page.text(PAGE_W - MARGIN, y, 10.5, value, 'right');
-      y -= 14;
+      page.roundRect(left + width - 250, y - 6, 250, 20, 5, { fill: INK.accentSoft });
+      page.text(left + width - 240, y, 10, label, 'left', INK.muted);
+      page.text(left + width - 12, y, 13, value, 'right', INK.accent);
+      y -= 24;
     }
   }
 
@@ -164,8 +252,10 @@ export function renderTableDocument(d) {
   // Нижние колонтитулы с номерами страниц
   const total = doc.pages.length;
   doc.pages.forEach((p, i) => {
-    p.text(MARGIN, FOOTER_Y, 7.5, d.footer ?? 'Сформировано в ОкнаПрофи');
-    p.text(PAGE_W - MARGIN, FOOTER_Y, 7.5, `Стр. ${i + 1} из ${total}`, 'right');
+    // Тонкая линия над колонтитулом отделяет его от содержимого.
+    p.line(left, FOOTER_Y + 9, left + width, FOOTER_Y + 9, 0.5, 0, INK.line);
+    p.text(left, FOOTER_Y, 7.5, d.footer ?? 'Сформировано в ОкнаПрофи', 'left', INK.muted);
+    p.text(PAGE_W - MARGIN, FOOTER_Y, 7.5, `Стр. ${i + 1} из ${total}`, 'right', INK.muted);
   });
 
   // ops — операторы страниц: для проверок (QR, повтор шапки) без разбора сжатого потока
@@ -193,15 +283,16 @@ const SKETCH_BLOCK_H = 352;
 /** Отступ между блоками изделий, pt. */
 const SKETCH_BLOCK_GAP = 8;
 /** Резерв под заголовок позиции, pt. */
-const SKETCH_TITLE_H = 17;
+const SKETCH_TITLE_H = 20;
 /**
  * Резерв под описание, pt.
  *
- * Пять строк «подпись — значение» (цвет одной строкой, фурнитура, габарит,
- * заполнения, итоги) плюс запас на перенос длинной фурнитуры. Если занизить,
- * эскиз рисуется слишком высоким и описание наезжает на размерные линии.
+ * Четыре строки «подпись — значение» (цвет одной строкой, фурнитура, габарит,
+ * заполнения) плюс итоговая полоса и запас на перенос длинной фурнитуры.
+ * Если занизить, эскиз рисуется слишком высоким и описание наезжает на
+ * размерные линии.
  */
-const SKETCH_DESC_H = 72;
+const SKETCH_DESC_H = 88;
 /**
  * Зазор между подписями вида и описанием, pt.
  *
@@ -212,11 +303,12 @@ const SKETCH_DESC_H = 72;
 const SKETCH_LABEL_GAP = 10;
 
 /**
- * Нарисовать блок одного изделия: заголовок, два эскиза, описание.
+ * Нарисовать блок одного изделия: карточка с заголовком, двумя эскизами,
+ * описанием и итоговой полосой.
  *
  * Высоты считаются явно, а не «сколько осталось»: иначе эскиз второго изделия
  * наезжал на описание первого. Порядок блоков сверху вниз:
- *   заголовок → эскизы с подписями → описание.
+ *   карточка → заголовок → эскизы с подписями → описание → итоги.
  *
  * @returns {number} y нижней границы блока
  */
@@ -225,34 +317,52 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes) {
   const width = PAGE_W - 2 * MARGIN;
   const bottom = yTop - SKETCH_BLOCK_H;
 
-  // Заголовок позиции
-  page.text(left, yTop - 11, 10.5, `Позиция ${desc.index}. ${desc.name}`);
-  const sketchTop = yTop - SKETCH_TITLE_H;
+  // Карточка позиции: светлая подложка и тонкая рамка. Отделяет позиции друг
+  // от друга лучше, чем линия-разделитель: у каждой свой визуальный блок.
+  page.roundRect(left, bottom, width, SKETCH_BLOCK_H, 6,
+    { fill: INK.surface, stroke: INK.line, width: 0.6 });
 
-  // Эскизы занимают всё, что осталось между заголовком и описанием.
-  const sketchH = SKETCH_BLOCK_H - SKETCH_TITLE_H - SKETCH_DESC_H;
+  const pad = 12;
+  const inner = left + pad;
+  const innerW = width - pad * 2;
+
+  // ─── Заголовок позиции ───
+  // Номер — акцентным цветом и крупнее: по нему позиции ищут в документе.
+  // Размер изделия здесь не дублируем: он в строке «Габарит» описания, а
+  // справа заголовка его перекрывал бы вертикальный размерный размер эскиза.
+  const titleY = yTop - 16;
+  const num = `№ ${desc.index}`;
+  page.text(inner, titleY, 11, num, 'left', INK.accent);
+  const numW = page.width(num, 11);
+  page.text(inner + numW + 7, titleY, 11, desc.name);
+
+  // Полоса под заголовком — тонкая акцентная.
+  page.line(inner, titleY - 6, inner + innerW, titleY - 6, 0.7, 0, INK.accentLine);
+
+  const sketchTop = yTop - SKETCH_TITLE_H;
+  const sketchH = SKETCH_BLOCK_H - SKETCH_TITLE_H - SKETCH_DESC_H - pad;
 
   const drew = drawItemSketches(page, item, {
-    x: left, yTop: sketchTop, w: width, h: sketchH, furnTypes,
+    x: inner, yTop: sketchTop, w: innerW, h: sketchH, furnTypes,
   });
 
   // Описание начинается от нижней границы блока и растёт вниз от своего верха.
-  let y = bottom + SKETCH_DESC_H - SKETCH_LABEL_GAP;
+  let y = bottom + SKETCH_DESC_H + pad - SKETCH_LABEL_GAP;
   if (!drew) {
-    page.text(left, sketchTop - 14, 9, 'Эскиз недоступен: у позиции нет сохранённой схемы изделия.');
+    page.text(inner, sketchTop - 14, 9, 'Эскиз недоступен: у позиции нет сохранённой схемы изделия.');
   }
 
   // ─── Описание ───
   // Строки «подпись — значение»; длинные значения переносятся по ширине,
   // а не обрезаются: название фурнитуры и перечень заполнений длинные.
+  const labelW = 74;
   const line = (label, value, size = 8.5) => {
-    const labelW = 86;
-    page.text(left, y, size, label, 'left');
-    const parts = wrapText(page, value, size, width - labelW - 6);
+    page.text(inner, y, size, label, 'left', INK.muted);
+    const parts = wrapText(page, value, size, innerW - labelW - 6);
     for (let i = 0; i < parts.length; i += 1) {
-      page.text(left + labelW, y - i * (size + 1.6), size, parts[i]);
+      page.text(inner + labelW, y - i * (size + 1.6), size, parts[i], 'left', INK.ink);
     }
-    y -= parts.length * (size + 1.6) + 1.4;
+    y -= parts.length * (size + 1.6) + 1.2;
   };
 
   const money2 = (v) => `${fromCents(v)} ₽`;
@@ -263,22 +373,31 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes) {
   line('Габарит:', `${desc.size} мм · площадь ${desc.area.toFixed(3)} м²`);
   line('Заполнения:', desc.fillings.length ? desc.fillings.join('; ') : 'не заданы');
 
-  // Итоговые величины — в ряд: они короткие и удобны для сравнения позиций.
-  const totals = [
-    ['Кол-во:', `${desc.quantity} шт.`],
-    ['Цена:', money2(desc.price)],
-    ['Сумма:', money2(desc.sum)],
-  ];
-  const colW = width / totals.length;
-  totals.forEach(([label, value], i) => {
-    const tx = left + i * colW;
-    page.text(tx, y, 9, label);
-    page.text(tx + page.width(label, 9) + 3, y, 9, value);
-  });
-  y -= 8;
+  // ─── Итоговая полоса ───
+  // Отделена сплошной линией, под ней пропускаем две строки, затем величины.
+  // Так цена не «прилипает» к описанию и блок читается как карточка товара.
+  y -= 4;
+  page.line(inner, y, inner + innerW, y, 0.9, 0, INK.line);
+  y -= 20;
 
-  // Разделитель между позициями
-  page.line(left, bottom, left + width, bottom, 0.4, 0.82);
+  const totals = [
+    ['Кол-во', `${desc.quantity} шт.`, 'left'],
+    ['Цена', money2(desc.price), 'left'],
+    ['Стоимость 1 м²', money2(desc.pricePerM2), 'left'],
+    ['Сумма', money2(desc.sum), 'right'],
+  ];
+  // Ширины колонок: три первые равные, «Сумма» прижата к правому краю.
+  const colW = (innerW - 90) / 3;
+  totals.forEach(([label, value, align], i) => {
+    const tx = align === 'right' ? inner + innerW : inner + i * colW;
+    const a = align === 'right' ? 'right' : 'left';
+    // Подпись — мелкая и серая, значение — под ней. Отступ 13 pt: при 10 pt
+    // крупная «Сумма» наезжала верхом на свою же подпись.
+    page.text(tx, y, 6.5, label.toUpperCase(), a, INK.muted);
+    const isSum = label === 'Сумма';
+    page.text(tx, y - 13, isSum ? 11 : 9.5, value, a, isSum ? INK.accent : INK.ink);
+  });
+
   return bottom;
 }
 
@@ -296,11 +415,22 @@ function sketchPages(order, furnTypes, furnNames) {
   for (let start = 0; start < items.length; start += perPage) {
     const chunk = items.slice(start, start + perPage);
     pages.push((page) => {
+      const left = MARGIN;
+      const width = PAGE_W - 2 * MARGIN;
       let y = PAGE_H - MARGIN;
-      page.text(MARGIN, y, 14, 'Эскизы изделий');
-      y -= 13;
-      page.text(MARGIN, y, 8.5, `Заказ ${order.number}${order.customer ? ` · ${order.customer}` : ''}`);
-      y -= 18;
+
+      // Шапка страницы: акцентная плашка с названием раздела. Тот же приём,
+      // что в интерфейсе — заголовок на цветной подложке, а не голый текст.
+      const headH = 34;
+      page.roundRect(left, y - headH, width, headH, 6, { fill: INK.accentSoft });
+      // Левая акцентная полоса — визуальный якорь шапки.
+      page.fillRect(left, y - headH, 3, headH, 0, INK.accent);
+      page.text(left + 12, y - 15, 13, 'Эскизы изделий', 'left', INK.ink);
+      page.text(left + 12, y - 27, 8, `Заказ ${order.number}${order.customer ? ` · ${order.customer}` : ''}`,
+        'left', INK.muted);
+      // Номер страницы раздела — справа в шапке.
+      page.text(left + width - 12, y - 15, 8, `${chunk.length} поз.`, 'right', INK.muted);
+      y -= headH + 12;
 
       for (let i = 0; i < chunk.length; i += 1) {
         const idx = start + i;
@@ -345,6 +475,22 @@ export function renderProposalPdf(order, opts = {}) {
     sum: fromCents(it.total),
   }));
   const withSketches = opts.sketches !== false;
+  // Сводные величины заказа: те же, что показывает карточка в интерфейсе.
+  // Считаем по позициям, а не по строкам спецификации: это характеристики
+  // изделий, а не материалов.
+  const items = enriched.items ?? [];
+  const qty = items.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+  const areaM2 = items.reduce((s, it) => s + itemAreaM2(it) * (Number(it.quantity) || 0), 0);
+  const total = Number(order.total) || 0;
+  const cards = [
+    { label: 'Позиций', value: String(items.length) },
+    { label: 'Изделий', value: `${qty} шт.` },
+    { label: 'Площадь', value: `${areaM2.toFixed(2)} м²` },
+    {
+      label: 'Средняя цена м²',
+      value: areaM2 > 0 ? `${fromCents(Math.round(total / areaM2))} ₽` : '—',
+    },
+  ];
   return renderTableDocument({
     title: 'Коммерческое предложение',
     meta: [
@@ -361,6 +507,7 @@ export function renderProposalPdf(order, opts = {}) {
       { key: 'sum', label: 'Сумма, ₽', width: 13, align: 'right' },
     ],
     rows,
+    cards,
     totals: [['ИТОГО:', `${fromCents(order.total)} руб.`]],
     extraPages: withSketches ? sketchPages(enriched, opts.furnTypes ?? null, opts.furnNames ?? null) : [],
     qrText: orderQrPayload(order),
@@ -442,14 +589,16 @@ export function renderSpecificationPdf(order, opts = {}) {
     ],
     columns: [
       { key: 'pos', label: 'Поз.', width: 5, align: 'center' },
-      { key: 'name', label: 'Наименование', width: 28 },
+      { key: 'name', label: 'Наименование', width: 26 },
       // Код и артикул — кеглем мельче: коды номенклатуры это 11–12 знаков
       // без пробелов, и при общем кегле они не влезали в колонку целиком
       // («PRDR00000…» вместо «PRDR0000022»). Обрезанный код бесполезен:
       // по нему ищут позицию.
       { key: 'article', label: 'Код', width: 12, size: 8 },
       { key: 'articleSupplier', label: 'Артикул поставщика', width: 16, size: 8 },
-      { key: 'unit', label: 'Ед.', width: 5, align: 'center' },
+      // «Ед.» шире прочих узких колонок: единица бывает «компл», и при
+      // ширине 5 pt она обрезалась в «ко…» — единица измерения терялась.
+      { key: 'unit', label: 'Ед.', width: 7, align: 'center' },
       { key: 'qty', label: 'Кол-во', width: 9, align: 'right' },
       { key: 'price', label: 'Цена, ₽', width: 11, align: 'right' },
       { key: 'sum', label: 'Сумма, ₽', width: 12, align: 'right' },

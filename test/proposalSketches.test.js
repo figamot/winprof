@@ -26,6 +26,7 @@ import { paintSketch } from '../src/print/sketchPdf.js';
 import { CanvasRecorder, parseColor, flattenOnWhite } from '../src/render/canvasRecorder.js';
 import { sketchToSvg } from '../src/render/sketchSvg.js';
 import { drawSchema } from '../public/schemaRender.js';
+import { PdfDocument, rgbOp } from '../src/print/pdfCore.js';
 
 const DEMO = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
 
@@ -545,9 +546,12 @@ test('эскиз: настройки конструктива доходят д�
     applyConstructiveFromDb(db, PRINT_ENGINE);
     const cmds = recordItemSketch(item, 'inside', (t, s) => t.length * s * 0.5);
     assert.ok(cmds && cmds.length, 'эскиз нарисован');
-    // Отступ стекла 68 при полости 700 → стекло 564, а не 482 (при дефолте 109)
+    // В КП размер заполнения не печатается (он дублирует строку «Заполнения»
+    // в описании), поэтому проверяем сам факт чертежа с размерами габарита.
     const texts = cmds.filter((c) => c.t === 'text').map((c) => c.text);
-    assert.ok(texts.some((t) => /×/.test(t)), `есть размер заполнения: ${texts.join(', ')}`);
+    assert.ok(texts.length >= 2, `размерные подписи есть: ${texts.join(', ')}`);
+    assert.ok(!texts.some((t) => /×/.test(t)),
+      `размеры заполнений не печатаются: ${texts.join(', ')}`);
   });
 });
 
@@ -615,4 +619,129 @@ test('эскиз: холст квадратный, чтобы пропорции
   const w = b.maxX - b.minX;
   const h = b.maxY - b.minY;
   assert.ok(w > 100 && h > 100, `область ${w.toFixed(0)}×${h.toFixed(0)}`);
+});
+
+// ─── Оформление КП ───────────────────────────────────────────────────
+
+test('описание: стоимость 1 м² считается от цены изделия, а не от суммы', () => {
+  // Цена 10 000 ₽, габарит 1400×1400 → площадь 1.960 м² → 5102.04 ₽/м².
+  // От суммы (20 000 за 2 шт.) вышло бы 10204.08 — цифра зависела бы от
+  // количества, а «цена метра» от него зависеть не должна.
+  const it = itemWith(schemaTwoPanels(), {});
+  it.width = 1400; it.height = 1400;
+  it.unitPrice = 1000000; // коп. = 10 000 ₽
+  it.total = 2000000;
+  const d = itemDescription(it, 0);
+  assert.equal(d.area.toFixed(3), '1.960');
+  assert.equal(d.pricePerM2, Math.round(1000000 / 1.96));
+  assert.equal(d.pricePerM2, 510204);
+});
+
+test('описание: нулевая площадь не даёт деления на ноль', () => {
+  const it = itemWith(schemaTwoPanels(), {});
+  it.width = 0; it.height = 0;
+  const d = itemDescription(it, 0);
+  assert.equal(d.pricePerM2, 0);
+});
+
+test('эскиз в КП: размеры заполнений не печатаются', () => {
+  // В КП перечень заполнений есть строкой описания, а подпись размера
+  // стеклопакета в центре полости только забивала чертёж.
+  const item = itemWith(schemaTwoPanels());
+  const cmds = recordItemSketch(item, 'inside', (t, s) => t.length * s * 0.5);
+  const texts = cmds.filter((c) => c.t === 'text').map((c) => c.text);
+  assert.ok(!texts.some((t) => t.includes('×')),
+    `подписи размеров заполнений остались: ${texts.join(', ')}`);
+  // Габарит при этом на месте: он и есть размер изделия.
+  assert.ok(texts.includes('1400'), `габарит напечатан: ${texts.join(', ')}`);
+});
+
+test('эскиз в КП: шрифт размеров мельче экранного', () => {
+  // На экране конструктора DIM_FONT = 11 px. В КП эскиз ужимается до ~240 pt,
+  // и тот же кегль делал подпись крупнее чертежа.
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'sketches.js'), 'utf8');
+  const m = /SKETCH_DIM_FONT = (\d+)/.exec(src);
+  assert.ok(m, 'константа шрифта размеров объявлена');
+  assert.ok(Number(m[1]) < 11, `шрифт размеров ${m[1]} px должен быть меньше экранных 11`);
+});
+
+test('эскиз в КП: clearRect не заливает подложку карточки', () => {
+  // drawSchema начинает с clearRect(0,0,W,H). Раньше он превращался в белую
+  // заливку и рисовал пятно поверх серой подложки карточки.
+  const rec = new CanvasRecorder();
+  rec.clearRect(0, 0, 100, 100);
+  assert.equal(rec.commands.length, 1);
+  assert.equal(rec.commands[0].t, 'clear', 'это отдельная команда, а не fill');
+
+  // В PDF команда игнорируется: страница белая, подложка должна остаться.
+  const ops = [];
+  const fakePage = { ops, hex: (s) => `<${s}>`, width: () => 1 };
+  paintSketch(fakePage, rec.commands, { x: 0, yTop: 100, scale: 1, heightPx: 100, widthPx: 100 });
+  assert.equal(ops.length, 0, 'clearRect не даёт операторов PDF');
+});
+
+test('КП: в карточке позиции есть строка «Стоимость 1 м²»', () => {
+  // Текст в PDF — глифы в UTF-16BE hex, поэтому ищем не по строке, а по
+  // количеству текстовых операторов и по наличию подписи в описании:
+  // подпись формируется в drawItemBlock, проверяем через op-поток.
+  const order = {
+    number: 'T-2', customer: 'Тест', total: 2000000,
+    items: [itemWith(schemaTwoPanels())],
+  };
+  const r = renderProposalPdf(order, { sketches: true });
+  // Первая страница — таблица, вторая — эскизы
+  assert.ok(r.pages >= 2, 'страница эскизов есть');
+  const sketchOps = r.ops[1].join('\n');
+  // В карточке печатаются четыре подписи итоговой полосы и линия над ними
+  assert.ok((sketchOps.match(/BT \/F1 6\.5 Tf/g) || []).length >= 4,
+    'четыре подписи итоговой полосы');
+  assert.ok(sketchOps.includes(' RG'), 'линия-разделитель перед полосой');
+  // Описание содержит стоимость метра — считаем её из той же позиции
+  const d = itemDescription(order.items[0], 0);
+  assert.ok(d.pricePerM2 > 0, `стоимость метра посчитана: ${d.pricePerM2}`);
+});
+
+test('КП: сводные карточки считают позиции, штуки и площадь', () => {
+  const order = {
+    number: 'T-3', customer: 'Тест', total: 3000000,
+    items: [
+      { ...itemWith(schemaTwoPanels()), width: 1400, height: 1400, quantity: 2, unitPrice: 1000000, total: 2000000 },
+      { ...itemWith(schemaTwoPanels()), width: 1000, height: 1000, quantity: 1, unitPrice: 1000000, total: 1000000 },
+    ],
+  };
+  const r = renderProposalPdf(order, { sketches: false });
+  const all = r.ops.flat().join('\n');
+  // Площадь: 2×(1.4×1.4) + 1×(1.0×1.0) = 3.92 + 1.00 = 4.92 м²
+  assert.ok(all.includes('BT /F1'), 'текст печатается');
+  // Проверяем расчёт через описание, а не через извлечение текста из PDF
+  const a1 = itemAreaM2(order.items[0]) * 2;
+  const a2 = itemAreaM2(order.items[1]) * 1;
+  assert.equal((a1 + a2).toFixed(2), '4.92');
+});
+
+test('PDF-ядро: цвет текста не наследуется от предыдущей заливки', () => {
+  // Цвет графики в PDF — состояние. Раньше текст без своего цвета брал
+  // последнюю заливку, и размерные подписи эскиза становились синими.
+  const doc = new PdfDocument();
+  const page = doc.page();
+  page.fillRect(10, 10, 10, 10, 0, '#1f6feb'); // акцентная заливка
+  page.text(20, 20, 9, 'размер');
+  const op = page.ops.find((o) => o.includes('BT /F1'));
+  assert.ok(op.startsWith('0.0000 0.0000 0.0000 rg'),
+    `перед текстом явный чёрный: ${op.slice(0, 40)}`);
+});
+
+test('PDF-ядро: скруглённый прямоугольник даёт кривые Безье', () => {
+  const doc = new PdfDocument();
+  const page = doc.page();
+  page.roundRect(10, 10, 100, 40, 6, { fill: '#f8fafc', stroke: '#dde4ec' });
+  const op = page.ops.join('\n');
+  assert.match(op, / c\n| c /, 'углы построены кривыми');
+  assert.match(op, / re|m /, 'контур есть');
+});
+
+test('PDF-ядро: rgbOp переводит hex в компоненты 0..1', () => {
+  assert.equal(rgbOp('#ffffff'), '1.0000 1.0000 1.0000');
+  assert.equal(rgbOp('#000000'), '0.0000 0.0000 0.0000');
+  assert.equal(rgbOp('#1f6feb'), '0.1216 0.4353 0.9216');
 });

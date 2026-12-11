@@ -17,6 +17,43 @@ export const PAGE_W = 595.28; // A4, pt
 export const PAGE_H = 841.89;
 export const MARGIN = 40;
 
+/**
+ * Фирменные цвета печатных форм.
+ *
+ * Те же, что в интерфейсе (public/style.css): документ и приложение должны
+ * выглядеть одной системой. Держим их здесь, чтобы формы не заводили свои
+ * оттенки.
+ */
+export const INK = {
+  accent: '#1f6feb',      // основной акцент
+  accentSoft: '#eef4ff',  // подложка акцентных блоков
+  accentLine: '#cddffb',  // граница акцентных блоков
+  ink: '#1d2a38',         // основной текст
+  muted: '#6b7c90',       // подписи
+  line: '#dde4ec',        // тонкие линии
+  surface: '#f8fafc',     // подложка карточек и полос таблицы
+};
+
+/**
+ * Компоненты цвета PDF из hex-строки: '0.1216 0.4353 0.9216'.
+ *
+ * Возвращаются ТОЛЬКО числа: вызывающий сам решает, заливка это (`rg`) или
+ * обводка (`RG`). PDF принимает компоненты 0..1; альфа не поддерживается —
+ * прозрачные цвета печатаются как есть (документ всегда на белой бумаге).
+ *
+ * @param {string} hex — '#1f6feb'
+ * @returns {string} три компонента через пробел
+ */
+export function rgbOp(hex) {
+  const h = String(hex ?? '').replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h.padEnd(6, '0');
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  const f = (v) => (Number.isFinite(v) ? v : 0).toFixed(4);
+  return `${f(r)} ${f(g)} ${f(b)}`;
+}
+
 const FONT_CANDIDATES = [
   'C:\\Windows\\Fonts\\arial.ttf',
   'C:\\Windows\\Fonts\\segoeui.ttf',
@@ -102,12 +139,22 @@ export class PageCanvas {
     return w;
   }
 
-  /** Текст. align: left | right | center. */
-  text(x, y, size, str, align = 'left') {
+  /**
+   * Текст. align: left | right | center.
+   *
+   * @param {string} [rgb] — цвет вида '#1f6feb'; без него текст чёрный.
+   *   Цвет задаётся оператором `rg` (non-stroking) прямо перед BT.
+   *
+   *   Чёрный подставляется ЯВНО, а не «по умолчанию в PDF»: цвет графики в
+   *   PDF — состояние, и текст без своего цвета наследовал последнюю заливку.
+   *   Из-за этого размерные подписи эскиза оказывались синими: перед ними
+   *   рисовался акцентный заголовок позиции.
+   */
+  text(x, y, size, str, align = 'left', rgb = null) {
     let xx = x;
     if (align === 'right') xx = x - this.width(str, size);
     else if (align === 'center') xx = x - this.width(str, size) / 2;
-    this.ops.push(`BT /F1 ${size} Tf ${xx.toFixed(2)} ${y.toFixed(2)} Td ${this.hex(str)} Tj ET`);
+    this.ops.push(`${rgbOp(rgb ?? '#000000')} rg BT /F1 ${size} Tf ${xx.toFixed(2)} ${y.toFixed(2)} Td ${this.hex(str)} Tj ET`);
   }
 
   hex(str) {
@@ -121,14 +168,68 @@ export class PageCanvas {
     return `<${out}>`;
   }
 
-  /** Горизонтальная линия. */
-  line(x1, y1, x2, y2, width = 0.5, gray = 0.55) {
-    this.ops.push(`${width} w ${gray} ${gray} ${gray} RG ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S`);
+  /**
+   * Линия.
+   *
+   * @param {number} [gray] — серый 0..1, если цвет не задан
+   * @param {string} [rgb] — цвет вида '#dde4ec'
+   */
+  line(x1, y1, x2, y2, width = 0.5, gray = 0.55, rgb = null) {
+    const stroke = rgb ? rgbOp(rgb) : `${gray} ${gray} ${gray}`;
+    this.ops.push(`${width} w ${stroke} RG ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S`);
   }
 
-  /** Заливка прямоугольника (gray 0..1 или null). */
-  fillRect(x, y, w, h, gray = 0) {
-    this.ops.push(`${gray} g ${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re f`);
+  /**
+   * Заливка прямоугольника.
+   *
+   * @param {number} [gray] — серый 0..1
+   * @param {string} [rgb] — цвет вида '#f8fafc'
+   */
+  fillRect(x, y, w, h, gray = 0, rgb = null) {
+    const fill = rgb ? `${rgbOp(rgb)} rg` : `${gray} g`;
+    this.ops.push(`${fill} ${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re f`);
+  }
+
+  /** Рамка прямоугольника (без заливки). */
+  strokeRect(x, y, w, h, width = 0.6, rgb = '#dde4ec') {
+    this.ops.push(`${width} w ${rgbOp(rgb)} RG ${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re S`);
+  }
+
+  /**
+   * Прямоугольник со скруглёнными углами.
+   *
+   * PDF не умеет радиусы, поэтому углы строятся четырьмя кубическими
+   * кривыми Безье. Коэффициент 0.5523 — стандартное приближение четверти
+   * окружности, при радиусах 3–8 pt отличий от настоящей дуги не видно.
+   *
+   * @param {object} [style]
+   * @param {string} [style.fill] — цвет заливки
+   * @param {string} [style.stroke] — цвет обводки
+   * @param {number} [style.width] — толщина обводки
+   */
+  roundRect(x, y, w, h, r = 4, style = {}) {
+    const k = 0.5522847498;
+    const rr = Math.min(r, w / 2, h / 2);
+    const x1 = x; const y1 = y; const x2 = x + w; const y2 = y + h;
+    const ops = [];
+    ops.push(`${(x1 + rr).toFixed(2)} ${y1.toFixed(2)} m`);
+    ops.push(`${(x2 - rr).toFixed(2)} ${y1.toFixed(2)} l`);
+    ops.push(`${(x2 - rr + rr * k).toFixed(2)} ${y1.toFixed(2)} ${x2.toFixed(2)} ${(y1 + rr - rr * k).toFixed(2)} ${x2.toFixed(2)} ${(y1 + rr).toFixed(2)} c`);
+    ops.push(`${x2.toFixed(2)} ${(y2 - rr).toFixed(2)} l`);
+    ops.push(`${x2.toFixed(2)} ${(y2 - rr + rr * k).toFixed(2)} ${(x2 - rr + rr * k).toFixed(2)} ${y2.toFixed(2)} ${(x2 - rr).toFixed(2)} ${y2.toFixed(2)} c`);
+    ops.push(`${(x1 + rr).toFixed(2)} ${y2.toFixed(2)} l`);
+    ops.push(`${(x1 + rr - rr * k).toFixed(2)} ${y2.toFixed(2)} ${x1.toFixed(2)} ${(y2 - rr + rr * k).toFixed(2)} ${x1.toFixed(2)} ${(y2 - rr).toFixed(2)} c`);
+    ops.push(`${x1.toFixed(2)} ${(y1 + rr).toFixed(2)} l`);
+    ops.push(`${x1.toFixed(2)} ${(y1 + rr - rr * k).toFixed(2)} ${(x1 + rr - rr * k).toFixed(2)} ${y1.toFixed(2)} ${(x1 + rr).toFixed(2)} ${y1.toFixed(2)} c`);
+    ops.push('h');
+    if (style.fill) {
+      const save = style.stroke ? 'q ' : '';
+      const restore = style.stroke ? ' Q' : '';
+      this.ops.push(`${save}${rgbOp(style.fill)} rg ${ops.join(' ')} f${restore}`);
+    }
+    if (style.stroke) {
+      this.ops.push(`${style.width ?? 0.6} w ${rgbOp(style.stroke)} RG ${ops.join(' ')} S`);
+    }
   }
 
   /**

@@ -88,6 +88,12 @@ export function paintSketch(page, commands, box) {
       continue;
     }
 
+    // clearRect — очистка холста. В PDF страница и так белая, а эскиз лежит
+    // на подложке карточки: заливать её белым нельзя, иначе получится пятно.
+    if (cmd.t === 'clear') {
+      continue;
+    }
+
     if (cmd.t === 'clip') {
       out.push(...pathOps(cmd.path, map));
       out.push('W n');

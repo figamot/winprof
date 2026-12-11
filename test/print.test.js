@@ -196,7 +196,7 @@ test('КП: по умолчанию печатает эскизы изделий
   const count = (op) => ops.filter((o) => o === op).length;
   assert.ok(count('f') >= 5, `заливки эскиза: ${count('f')}`);
   assert.ok(count('S') >= 3, `обводки эскиза: ${count('S')}`);
-  assert.ok(ops.some((o) => o.startsWith('BT')), 'подписи и размеры');
+  assert.ok(ops.some((o) => o.includes('BT /F1')), 'подписи и размеры');
 });
 
 test('КП: позиция без схемы печатается с пометкой', () => {
@@ -207,7 +207,7 @@ test('КП: позиция без схемы печатается с помет�
   const ops = r.ops[1];
   // Вместо чертежа — текст-пометка: заливок нет, но подписи есть
   assert.equal(ops.filter((o) => o === 'f').length, 0, 'рисовать нечего');
-  assert.ok(ops.some((o) => o.startsWith('BT')), 'пометка и описание напечатаны');
+  assert.ok(ops.some((o) => o.includes('BT /F1')), 'пометка и описание напечатаны');
   db.close();
 });
 

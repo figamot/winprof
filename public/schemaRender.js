@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Рендеринг схемы окна на Canvas 2D — по модели «дерево контуров + профили».
  * Браузерный модуль (импортирует schemaBuilder.js).
  */
@@ -15,14 +15,17 @@ import {
 // отступов холста под размерные линии.
 // У горизонтального размера текст стоит НАД линией на DIM_TEXT_GAP, у
 // вертикального — повёрнут на 90° и стоит СЛЕВА от линии. Концы линий
-// заканчиваются залитой стрелкой длиной в высоту текста. Шаг между соседними
-// размерными линиями — высота текста + 10 px.
+// заканчиваются залитой стрелкой длиной в высоту текста.
+//
+// DIM_FONT — высота текста размера на ЭКРАНЕ. Печатные формы могут попросить
+// мельче через opts.dimFont; тогда шаг между линиями и длина стрелки
+// пересчитываются от фактического шрифта (см. drawSchema).
 const DIM_FONT = 11;
 const DIM_TEXT_GAP = 5;
 // Шаг между соседними размерными линиями: высота текста + 15 px. Пятёрка сверх
 // прежних 10 px — запас, чтобы подписи соседних уровней не слипались, когда
 // добавляется габарит «в сборе» и размеры доборов.
-const DIM_STEP = DIM_FONT + 15;
+const DIM_STEP_EXTRA = 15;
 const DIM_ARROW_HALF = 3;
 // Длина засечки на конце размерной линии (перпендикулярно линии), px
 const DIM_TICK_LEN = 20;
@@ -454,6 +457,16 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     ? planDimensions({ W, H, geo, bnd, isVisible: vis })
     : null;
 
+  // Высота шрифта размерных подписей, px.
+  //
+  // По умолчанию DIM_FONT (11 px) — это размер для экрана, где холст крупный.
+  // Печать КП ужимает эскиз до ~240 pt на A4, и те же 11 px превращались в
+  // подпись крупнее самого чертежа. Печатные формы просят мельче через
+  // opts.dimFont. Шаг между уровнями пересчитываем от фактического шрифта:
+  // иначе соседние подписи слипались бы при уменьшении.
+  const dimFont = Math.max(6, Number(opts.dimFont) || DIM_FONT);
+  const dimStep = dimFont + DIM_STEP_EXTRA;
+
   // Отступ линии самого дальнего уровня от кромки чертежа. Считаем его по
   // ФАКТИЧЕСКИМ уровням, а не по их числу: с появлением габарита «в сборе» и
   // размеров доборов уровней стало больше, и прежняя прикидка «уровней × шаг»
@@ -463,7 +476,7 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     : -1);
   const dimSpan = (level) => (level < 0
     ? 0
-    : DIM_LINE_GAP + DIM_STEP * level + DIM_ARROW_HALF + DIM_TEXT_GAP);
+    : DIM_LINE_GAP + dimStep * level + DIM_ARROW_HALF + DIM_TEXT_GAP);
   // Горизонтальные линии уходят вниз, вертикальные — вправо
   const hDimsAll = plan ? [...plan.hDims, ...plan.attachDims.filter((d) => d.axis === 'h')] : [];
   const vDimsAll = plan ? [...plan.vDims, ...plan.attachDims.filter((d) => d.axis === 'v')] : [];
@@ -1504,19 +1517,19 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
   if (plan) {
     // Уровень 0 — линия в DIM_LINE_GAP от края рамы, чтобы ТЕКСТ над ней
     // оказался ровно в DIM_TEXT_EDGE_GAP от рамы. Каждый следующий уровень
-    // дальше на DIM_STEP. Горизонтальные размеры идут под изделием (ось Y
+    // дальше на dimStep. Горизонтальные размеры идут под изделием (ось Y
     // вверх, поэтому плюс), вертикальные — справа от него.
     // Отсчёт ведём от РАСШИРЕННОГО габарита: приставные профили выходят за
     // раму наружу, и размерная линия не должна ложиться поверх них.
-    const dimOffset = (level) => DIM_LINE_GAP + DIM_STEP * level;
+    const dimOffset = (level) => DIM_LINE_GAP + dimStep * level;
     for (const d of plan.hDims) {
       const py = Y(bnd.y1) + dimOffset(d.level);
-      const hit = drawDimH(ctx, X(d.from), X(d.to), py, d.label);
+      const hit = drawDimH(ctx, X(d.from), X(d.to), py, d.label, dimFont);
       dimHits.push({ ...d, ...hit });
     }
     for (const d of plan.vDims) {
       const px = X(bnd.x2) + dimOffset(d.level);
-      const hit = drawDimV(ctx, Y(d.from), Y(d.to), px, d.label);
+      const hit = drawDimV(ctx, Y(d.from), Y(d.to), px, d.label, dimFont);
       dimHits.push({ ...d, ...hit });
     }
 
@@ -1526,11 +1539,11 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     for (const d of plan.attachDims) {
       if (d.axis === 'v') {
         const px = X(bnd.x2) + dimOffset(d.level);
-        const hit = drawDimV(ctx, Y(d.from), Y(d.to), px, d.label);
+        const hit = drawDimV(ctx, Y(d.from), Y(d.to), px, d.label, dimFont);
         dimHits.push({ ...d, ...hit });
       } else {
         const py = Y(bnd.y1) + dimOffset(d.level);
-        const hit = drawDimH(ctx, X(d.from), X(d.to), py, d.label);
+        const hit = drawDimH(ctx, X(d.from), X(d.to), py, d.label, dimFont);
         dimHits.push({ ...d, ...hit });
       }
     }
@@ -1551,7 +1564,12 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     // шрифтом и цветом, что и обычная подпись размера, чтобы надпись не
     // выбивалась из оформления чертежа. Размер остаётся на месте: он нужен
     // и для створки без фурнитуры.
-    ctx.font = '11px system-ui, Arial';
+    // Размер заполнения в центре полости можно отключить (opts.showFillSizes
+    // = false). На экране он полезен, а в печатном КП дублирует строку
+    // «Заполнения» в описании позиции и забивает чертёж. Предупреждение
+    // «Без фурнитуры» остаётся всегда: это не размер, а признак ошибки.
+    const showFillSizes = opts.showFillSizes !== false;
+    ctx.font = `${dimFont}px system-ui, Arial`;
     ctx.fillStyle = COLORS.dimText;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -1559,11 +1577,14 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
       const sz = fillSizeOf(leaf, geo.glasses);
       const cx = X(sz.cx);
       const cy = Y(sz.cy);
-      if (leaf.kind === KIND_SASH && !furnOf(schema, leaf.cnstr, knownFurn)) {
+      const noFurn = leaf.kind === KIND_SASH && !furnOf(schema, leaf.cnstr, knownFurn);
+      if (noFurn && showFillSizes) {
         // Экранная ось Y растёт вниз, поэтому размер — с минусом (выше).
         ctx.fillText(sz.label, cx, cy - LABEL_LINE / 2);
         ctx.fillText(NO_FURN_LABEL, cx, cy + LABEL_LINE / 2);
-      } else {
+      } else if (noFurn) {
+        ctx.fillText(NO_FURN_LABEL, cx, cy);
+      } else if (showFillSizes) {
         ctx.fillText(sz.label, cx, cy);
       }
     }
@@ -1615,16 +1636,17 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
 }
 
 // ─── Размерные линии ────────────────────────────────────────────────
-// Константы DIM_FONT / DIM_TEXT_GAP / DIM_STEP / DIM_ARROW_HALF объявлены
+// Константы DIM_FONT / DIM_TEXT_GAP / DIM_ARROW_HALF объявлены
 // в начале файла — от них зависит расчёт отступов холста в drawSchema.
 
 /**
  * Залитая стрелка размерной линии.
  * @param {number} tx,ty — остриё стрелки (экранные px)
  * @param {number} angle — направление, куда смотрит остриё (радианы)
+ * @param {number} [font] — высота текста размера: длина стрелки
  */
-function dimArrow(ctx, tx, ty, angle) {
-  const L = DIM_FONT;          // длина стрелки = высота текста размера
+function dimArrow(ctx, tx, ty, angle, font = DIM_FONT) {
+  const L = font;              // длина стрелки = высота текста размера
   const h = DIM_ARROW_HALF;
   const c = Math.cos(angle), s = Math.sin(angle);
   // Остриё в (0,0), основание — на расстоянии L против направления острия
@@ -1658,9 +1680,10 @@ function dimTickV(ctx, y, px) {
 
 /**
  * Горизонтальная размерная линия со стрелками и подписью над линией.
+ * @param {number} [font] — высота текста размера, px
  * @returns {{x,y,w,h,label}} хотзона подписи в экранных px
  */
-function drawDimH(ctx, x1, x2, py, label) {
+function drawDimH(ctx, x1, x2, py, label, font = DIM_FONT) {
   const ax = Math.min(x1, x2), bx = Math.max(x1, x2);
   ctx.save();
   ctx.strokeStyle = COLORS.dim;
@@ -1674,10 +1697,10 @@ function drawDimH(ctx, x1, x2, py, label) {
   dimTickH(ctx, ax, py);
   dimTickH(ctx, bx, py);
   // Стрелки смотрят наружу, острия на концах линии
-  dimArrow(ctx, ax, py, Math.PI);
-  dimArrow(ctx, bx, py, 0);
+  dimArrow(ctx, ax, py, Math.PI, font);
+  dimArrow(ctx, bx, py, 0, font);
   // Подпись — над линией
-  ctx.font = DIM_FONT + 'px system-ui, Arial';
+  ctx.font = font + 'px system-ui, Arial';
   ctx.fillStyle = COLORS.dimText;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'bottom';
@@ -1686,16 +1709,17 @@ function drawDimH(ctx, x1, x2, py, label) {
   const tw = ctx.measureText(label).width;
   ctx.restore();
   return {
-    x: cx - tw / 2 - 3, y: py - DIM_TEXT_GAP - DIM_FONT - 2,
-    w: tw + 6, h: DIM_FONT + 4, label,
+    x: cx - tw / 2 - 3, y: py - DIM_TEXT_GAP - font - 2,
+    w: tw + 6, h: font + 4, label,
   };
 }
 
 /**
  * Вертикальная размерная линия со стрелками и повёрнутой подписью слева.
+ * @param {number} [font] — высота текста размера, px
  * @returns {{x,y,w,h,label}} хотзона подписи в экранных px
  */
-function drawDimV(ctx, y1, y2, px, label) {
+function drawDimV(ctx, y1, y2, px, label, font = DIM_FONT) {
   const ay = Math.min(y1, y2), by = Math.max(y1, y2);
   ctx.save();
   ctx.strokeStyle = COLORS.dim;
@@ -1709,12 +1733,12 @@ function drawDimV(ctx, y1, y2, px, label) {
   dimTickV(ctx, ay, px);
   dimTickV(ctx, by, px);
   // Остриё внизу смотрит вниз, вверху — вверх (экранная ось Y направлена вниз)
-  dimArrow(ctx, px, by, Math.PI / 2);
-  dimArrow(ctx, px, ay, -Math.PI / 2);
+  dimArrow(ctx, px, by, Math.PI / 2, font);
+  dimArrow(ctx, px, ay, -Math.PI / 2, font);
   // Подпись — слева от линии, повёрнута на 90° (читается снизу вверх)
   ctx.translate(px - DIM_TEXT_GAP, (ay + by) / 2);
   ctx.rotate(-Math.PI / 2);
-  ctx.font = DIM_FONT + 'px system-ui, Arial';
+  ctx.font = font + 'px system-ui, Arial';
   ctx.fillStyle = COLORS.dimText;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'bottom';
@@ -1724,8 +1748,8 @@ function drawDimV(ctx, y1, y2, px, label) {
   const cy = (ay + by) / 2;
   // Повёрнутая подпись: ширина = высота текста, высота = длина текста
   return {
-    x: px - DIM_TEXT_GAP - DIM_FONT - 2, y: cy - tw / 2 - 3,
-    w: DIM_FONT + 4, h: tw + 6, label,
+    x: px - DIM_TEXT_GAP - font - 2, y: cy - tw / 2 - 3,
+    w: font + 4, h: tw + 6, label,
   };
 }
 
