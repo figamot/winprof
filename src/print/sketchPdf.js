@@ -145,11 +145,18 @@ export function paintSketch(page, commands, box) {
 
       // Насколько широко разводить полосы в стороны.
       //
-      // Здесь была ошибка: ширина полос считалась по ГАБАРИТУ ГРАДИЕНТА, а не
-      // по габариту ЗАЛИВАЕМОЙ ФИГУРЫ. У профиля створки градиент идёт поперёк
-      // узкой стороны (7.9 px), а сама деталь вытянута на 300 px вдоль — полосы
-      // покрывали только середину, и заливка выглядела неполной (белые концы).
-      // Считаем максимальное удаление вершин пути от оси градиента.
+      // Ширина полос считается по габариту ЗАЛИВАЕМОЙ ФИГУРЫ, а не по габариту
+      // градиента: у профиля створки градиент идёт поперёк узкой стороны
+      // (~8 px), а сама деталь вытянута на 300 px вдоль оси — полосы покрывали
+      // бы только середину, и концы оставались незакрашенными.
+      //
+      // ВАЖНО про единицы. Ось градиента (gx0, gy0) уже в координатах СТРАНИЦЫ
+      // (её вернул map), а точки пути в cmd.path — ещё в координатах ХОЛСТА.
+      // Смешивать их нельзя: при масштабе печати ~0.63 расстояние, посчитанное
+      // «в пикселях холста от точки страницы», выходило завышенным на 1/scale —
+      // полосы не доходили до края детали, и на виде снаружи у накладки створки
+      // оставалась незакрашенная светлая полоса. Поэтому считаем в координатах
+      // холста и переводим результат в страничные умножением на scale.
       let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
       for (const sp of cmd.path) {
         for (const [px, py] of sp.pts) {
@@ -157,13 +164,26 @@ export function paintSketch(page, commands, box) {
           if (py < minY) minY = py; if (py > maxY) maxY = py;
         }
       }
-      if (!Number.isFinite(minX)) { minX = gx0; minY = gy0; maxX = gx0; maxY = gy0; }
+      const b = box.bounds;
+      const offX = b ? b.minX : 0;
+      const offY = b ? b.minY : 0;
+      const gcx0 = cmd.style.x0 - offX;
+      const gcy0 = cmd.style.y0 - offY;
+      const gcx1 = cmd.style.x1 - offX;
+      const gcy1 = cmd.style.y1 - offY;
+      const cdx = gcx1 - gcx0;
+      const cdy = gcy1 - gcy0;
+      const clen = Math.hypot(cdx, cdy) || 1;
+      const cnx = -cdy / clen;
+      const cny = cdx / clen;
       let grow = 0;
-      for (const [cx, cy] of [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]) {
-        grow = Math.max(grow, Math.abs((cx - gx0) * nx + (cy - gy0) * ny));
+      if (Number.isFinite(minX)) {
+        for (const [cx, cy] of [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]) {
+          grow = Math.max(grow, Math.abs((cx - offX - gcx0) * cnx + (cy - offY - gcy0) * cny));
+        }
       }
-      // Небольшой запас: полосы должны перекрыть фигуру с краями.
-      grow = Math.max(grow, 1) + 2;
+      // Запас на сглаживание краёв — тоже в пикселях холста.
+      grow = (Math.max(grow, 1) + 2) * scale;
 
       for (let i = 0; i < GRADIENT_BANDS; i += 1) {
         const t0 = i / GRADIENT_BANDS;
