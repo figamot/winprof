@@ -26,7 +26,11 @@ import { adaptGeometry } from '../src/app/server.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
 const CSS = readFileSync(join(__dirname, '..', 'public', 'style.css'), 'utf8');
-const SERVER = readFileSync(join(__dirname, '..', 'src', 'app', 'server.js'), 'utf8');
+// applyConstructiveFromDb вынесена в src/store/constructive.js (её же
+// использует печать КП). Читаем оба файла: проверки исходника не должны
+// зависеть от того, в каком модуле лежит функция.
+const SERVER = readFileSync(join(__dirname, '..', 'src', 'app', 'server.js'), 'utf8')
+  + readFileSync(join(__dirname, '..', 'src', 'store', 'constructive.js'), 'utf8');
 
 /** Схема с рамой и двумя доборами: снизу 80 мм, слева 120 мм. */
 function schemaWithDobors() {

@@ -11,9 +11,10 @@
 
 import { fromCents } from '../core/money.js';
 import { aggregateOrderSpec } from '../core/specAggregate.js';
+import { applyConstructiveFromDb } from '../store/constructive.js';
 import { PdfDocument, MARGIN, PAGE_H, PAGE_W, tableLayout, fitText } from './pdfCore.js';
 import { qrMatrix } from './qr.js';
-import { drawItemSketches, enrichOrderColors, itemDescription } from './sketches.js';
+import { drawItemSketches, enrichOrderColors, itemDescription, PRINT_ENGINE } from './sketches.js';
 
 const TABLE_TOP_GAP = 14;
 const ROW_H = 15;
@@ -322,6 +323,15 @@ function sketchPages(order, furnTypes, furnNames) {
  * @param {boolean} [opts.sketches] — печатать ли эскизы (по умолчанию да)
  */
 export function renderProposalPdf(order, opts = {}) {
+  // Ширины профилей и правила обрезки углов — настройки производства из
+  // constructive_settings, а не константы движка. Без их применения эскиз
+  // считался бы по дефолтам (рама 78 вместо 66, импост 118 вместо 80), и
+  // чертёж в КП расходился бы с конструктором — именно так и было.
+  //
+  // Настройки применяем к PRINT_ENGINE, а не к серверному движку: drawSchema
+  // читает PROFILE_WIDTHS из public/schemaBuilder.js, а это отдельный
+  // экземпляр модуля со своим состоянием.
+  if (opts.db) applyConstructiveFromDb(opts.db, PRINT_ENGINE);
   // Старые заказы хранят один цвет на изделие (spec.color) — разрешаем его в
   // название и hex, иначе в описании было бы «не задан» почти у всех позиций,
   // а эскиз печатался бы в цветах по умолчанию.

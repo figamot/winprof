@@ -154,6 +154,15 @@ export class CanvasRecorder {
   }
 
   // ─── Состояние ───
+  /**
+   * Сохранить состояние.
+   *
+   * Важно: save/restore пишутся в команды, а не только во внутренний стек.
+   * Без этого нельзя восстановить КЛИП: drawSchema обрезает волокна дерева
+   * через ctx.clip() внутри save/restore, и если границу не передать
+   * потребителю, первый клип действовал бы до конца страницы и обрезал весь
+   * остальной чертёж — именно из-за этого в PDF пропадала заливка профилей.
+   */
   save() {
     this._stack.push({
       m: this._m.slice(),
@@ -170,6 +179,7 @@ export class CanvasRecorder {
       shadowBlur: this.shadowBlur,
       shadowColor: this.shadowColor,
     });
+    this.commands.push({ t: 'save' });
   }
 
   restore() {
@@ -188,6 +198,7 @@ export class CanvasRecorder {
     this._dash = s.dash;
     this.shadowBlur = s.shadowBlur;
     this.shadowColor = s.shadowColor;
+    this.commands.push({ t: 'restore' });
   }
 
   translate(x, y) { this._m = mul(this._m, [1, 0, 0, 1, x, y]); }

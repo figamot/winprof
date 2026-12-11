@@ -47,6 +47,7 @@ import {
   setCornerOptions, cornerOptions,
   setOnlayOutlineOptions,
 } from '../core/schemaBuilder.js';
+import { applyConstructiveFromDb } from '../store/constructive.js';
 import {
   authenticate, createSession, getSession, destroySession, parseCookies,
   sessionCookie, clearCookie, roleAtLeast, SESSION_TTL_MS,
@@ -467,39 +468,8 @@ function buildCatalogFromMaterials(db) {
  *
  * @param {import('node:sqlite').DatabaseSync} db
  */
-function applyConstructiveFromDb(db) {
-  try {
-    const rows = db.prepare('SELECT key, value FROM constructive_settings').all();
-    if (!rows.length) return;
-    const values = {};
-    for (const r of rows) {
-      const n = Number(r.value);
-      if (Number.isFinite(n)) values[r.key] = n;
-    }
-    setConstructive(values);
-    // Габарит и площадь — не размер профиля, а правило расчёта: отдельное
-    // состояние, но хранится в той же таблице настроек.
-    if ('attachInSize' in values) setSizeOptions({ attachInSize: values.attachInSize });
-    // Соединение углов рамы, створки и их накладок — тоже правило расчёта,
-    // а не размер. Галки «Обрезать по углу» лежат в той же группе: в базе они
-    // хранятся числами 0/1, setCornerOptions сам приводит их к boolean.
-    // Накладки настраиваются отдельно от дерева: алюминий пилят своим правилом.
-    const corners = {};
-    for (const k of ['cornerJointFrame', 'cornerJointSash', 'cornerCutFrame', 'cornerCutSash',
-      'cornerJointFrameOnlay', 'cornerJointSashOnlay',
-      'cornerCutFrameOnlay', 'cornerCutSashOnlay']) {
-      if (k in values) corners[k] = values[k];
-    }
-    if (Object.keys(corners).length) setCornerOptions(corners);
-    // Показ контура накладок на эскизе — настройка отображения, но лежит в той
-    // же таблице: сохраняется той же кнопкой конструктива.
-    if ('showOnlayOutline' in values) {
-      setOnlayOutlineOptions({ showOnlayOutline: values.showOnlayOutline });
-    }
-  } catch {
-    // Таблицы может не быть — остаются значения по умолчанию
-  }
-}
+// applyConstructiveFromDb вынесена в src/store/constructive.js: её же
+// использует печать КП, а импорт из server.js дал бы цикл.
 
 /** Расчёт одного изделия по каталогу из БД. */
 /**

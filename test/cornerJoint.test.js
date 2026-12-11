@@ -33,7 +33,11 @@ import { buildSpecification } from '../src/core/specification.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
 const CSS = readFileSync(join(__dirname, '..', 'public', 'style.css'), 'utf8');
-const SERVER = readFileSync(join(__dirname, '..', 'src', 'app', 'server.js'), 'utf8');
+// applyConstructiveFromDb вынесена в src/store/constructive.js (её же
+// использует печать КП). Читаем оба файла: проверки исходника не должны
+// зависеть от того, в каком модуле лежит функция.
+const SERVER = readFileSync(join(__dirname, '..', 'src', 'app', 'server.js'), 'utf8')
+  + readFileSync(join(__dirname, '..', 'src', 'store', 'constructive.js'), 'utf8');
 const RENDER = readFileSync(join(__dirname, '..', 'public', 'schemaRender.js'), 'utf8');
 const MIGRATION = readFileSync(
   join(__dirname, '..', 'src', 'store', 'migrations', '027_corner_joint.sql'), 'utf8');
@@ -330,11 +334,12 @@ test('спецификация: без геометрии остаётся пр�
 // ─── Сервер ───
 
 test('сервер: настройка применяется из базы', () => {
-  const fn = SERVER.slice(SERVER.indexOf('function applyConstructiveFromDb'));
-  const body = fn.slice(0, 1800);
-  assert.match(body, /cornerJointFrame/, 'читает настройку рамы');
-  assert.match(body, /cornerJointSash/, 'читает настройку створки');
-  assert.match(body, /setCornerOptions\(corners\)/, 'применяет');
+  // Ключи углов вынесены в CORNER_KEYS выше функции, поэтому проверяем не
+  // «1800 символов после сигнатуры», а весь модуль настроек.
+  const fn = SERVER.slice(SERVER.indexOf('applyConstructiveFromDb'));
+  assert.match(fn, /cornerJointFrame/, 'читает настройку рамы');
+  assert.match(fn, /cornerJointSash/, 'читает настройку створки');
+  assert.match(fn, /setCornerOptions\(corners\)/, 'применяет');
 });
 
 test('сервер: предпросмотр учитывает несохранённое переключение', () => {

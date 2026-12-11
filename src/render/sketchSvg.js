@@ -43,18 +43,38 @@ export function sketchToSvg(commands, opts = {}) {
   const body = [];
   let clipId = 0;
   let gradId = 0;
-  // Стек активных обрезок: в SVG они задаются атрибутом на элементе, поэтому
-  // для каждой новой обрезки заводим отдельный clipPath и применяем к группе.
-  const clipStack = [];
 
-  const clipAttr = () => (clipStack.length ? ` clip-path="url(#${clipStack[clipStack.length - 1]})"` : '');
+  // Стек открытых групп. save() открывает группу, restore() закрывает.
+  // Клип применяется к группе, поэтому он действует ровно до своего restore —
+  // как в Canvas2D. Без этого первый клип (волокна дерева) обрезал бы всё
+  // дальше по документу.
+  const stack = [];
+  const openGroup = (attrs = '') => {
+    stack.push(attrs);
+    body.push(`<g${attrs}>`);
+  };
+  const closeGroup = () => {
+    if (!stack.length) return;
+    stack.pop();
+    body.push('</g>');
+  };
 
   for (const cmd of commands) {
+    if (cmd.t === 'save') {
+      openGroup();
+      continue;
+    }
+    if (cmd.t === 'restore') {
+      closeGroup();
+      continue;
+    }
+
     if (cmd.t === 'clip') {
       clipId += 1;
       const id = `c${clipId}`;
       defs.push(`<clipPath id="${id}"><path d="${pathData(cmd.path)}"/></clipPath>`);
-      clipStack.push(id);
+      // Клип действует на новую вложенную группу до соответствующего restore.
+      openGroup(` clip-path="url(#${id})"`);
       continue;
     }
 
@@ -68,9 +88,9 @@ export function sketchToSvg(commands, opts = {}) {
           .join('');
         defs.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" `
           + `x1="${r2(st.x0)}" y1="${r2(st.y0)}" x2="${r2(st.x1)}" y2="${r2(st.y1)}">${stops}</linearGradient>`);
-        body.push(`<path d="${pathData(cmd.path)}" fill="url(#${id})"${clipAttr()}/>`);
+        body.push(`<path d="${pathData(cmd.path)}" fill="url(#${id})"/>`);
       } else {
-        body.push(`<path d="${pathData(cmd.path)}" fill="${css(cmd.style.color)}"${clipAttr()}/>`);
+        body.push(`<path d="${pathData(cmd.path)}" fill="${css(cmd.style.color)}"/>`);
       }
       continue;
     }
@@ -78,7 +98,7 @@ export function sketchToSvg(commands, opts = {}) {
     if (cmd.t === 'stroke') {
       const dash = cmd.dash && cmd.dash.length ? ` stroke-dasharray="${cmd.dash.map(r2).join(' ')}"` : '';
       body.push(`<path d="${pathData(cmd.path)}" fill="none" stroke="${css(cmd.style.color)}" `
-        + `stroke-width="${r2(cmd.width)}" stroke-linecap="${cmd.cap}" stroke-linejoin="${cmd.join}"${dash}${clipAttr()}/>`);
+        + `stroke-width="${r2(cmd.width)}" stroke-linecap="${cmd.cap}" stroke-linejoin="${cmd.join}"${dash}/>`);
       continue;
     }
 
@@ -87,12 +107,13 @@ export function sketchToSvg(commands, opts = {}) {
       const tr = deg ? ` transform="rotate(${r2(deg)} ${r2(cmd.x)} ${r2(cmd.y)})"` : '';
       const weight = cmd.weight === 'bold' ? ' font-weight="bold"' : '';
       body.push(`<text x="${r2(cmd.x)}" y="${r2(cmd.y)}" font-family="Arial, Helvetica, sans-serif" `
-        + `font-size="${r2(cmd.size)}" fill="${css(cmd.color)}"${weight}${tr}${clipAttr()}>${escapeXml(cmd.text)}</text>`);
+        + `font-size="${r2(cmd.size)}" fill="${css(cmd.color)}"${weight}${tr}>${escapeXml(cmd.text)}</text>`);
     }
   }
 
-  // Обрезки закрываются по выходу из области: drawSchema всегда парный
-  // save/restore вокруг клипа, поэтому стек просто сбрасываем в конце.
+  // Незакрытые группы (битые команды) закрываем, чтобы SVG остался валидным.
+  while (stack.length) closeGroup();
+
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${r2(w)}" height="${r2(h)}" viewBox="0 0 ${r2(w)} ${r2(h)}">`,
     defs.length ? `<defs>${defs.join('')}</defs>` : '',

@@ -13,10 +13,51 @@
  * на переднем плане, как в конструкторе.
  */
 
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
 import { drawSchema } from '../../public/schemaRender.js';
-import { rebuildContourSizes, resolvePalette } from '../core/schemaBuilder.js';
 import { CanvasRecorder } from '../render/canvasRecorder.js';
 import { paintSketch } from './sketchPdf.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Движок, из которого drawSchema берёт геометрию.
+ *
+ * Тонкость, на которой всё ломалось. `public/schemaRender.js` импортирует
+ * движок так:
+ *
+ *     import { buildGeometry, … } from './schemaBuilder.js?v=341';
+ *
+ * Параметр `?v=` нужен браузеру для сброса кеша, но в Node он делает
+ * спецификатор ДРУГИМ модулем: `schemaBuilder.js` и `schemaBuilder.js?v=341`
+ * — два независимых экземпляра со своим состоянием. `setConstructive()` в
+ * одном не меняет `PROFILE_WIDTHS` в другом.
+ *
+ * Поэтому здесь мы читаем точный спецификатор из исходника рендерера и
+ * импортируем ровно его. Тогда настройки конструктива (ширины профилей,
+ * отступы стекла) попадают в тот же экземпляр, из которого drawSchema берёт
+ * геометрию, и эскиз в PDF совпадает с конструктором.
+ *
+ * Если спецификатор не найдётся (файл перепишут), берём модуль без query —
+ * эскиз нарисуется по умолчанию, но печать не упадёт.
+ */
+function engineSpecifier() {
+  try {
+    const src = readFileSync(join(__dirname, '..', '..', 'public', 'schemaRender.js'), 'utf8');
+    const m = /from\s+'\.\/schemaBuilder\.js(\?[^']*)?'/.exec(src);
+    return `../../public/schemaBuilder.js${m?.[1] ?? ''}`;
+  } catch {
+    return '../../public/schemaBuilder.js';
+  }
+}
+
+/** Тот же экземпляр движка, что использует drawSchema. */
+export const PRINT_ENGINE = await import(new URL(engineSpecifier(), import.meta.url).href);
+
+const { rebuildContourSizes, resolvePalette } = PRINT_ENGINE;
 
 /** Размер холста эскиза в px: крупнее — мельче относительный шрифт размеров. */
 const SKETCH_W = 380;

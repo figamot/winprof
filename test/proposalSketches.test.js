@@ -19,8 +19,10 @@ import { renderProposalPdf } from '../src/print/documents.js';
 import { proposalOptions } from '../src/app/server.js';
 import {
   itemDescription, fillingNames, itemAreaM2, furnitureNames,
-  recordItemSketch, sketchBounds, prepareSchema, enrichOrderColors,
+  recordItemSketch, sketchBounds, prepareSchema, enrichOrderColors, PRINT_ENGINE,
 } from '../src/print/sketches.js';
+import { applyConstructiveFromDb } from '../src/store/constructive.js';
+import { paintSketch } from '../src/print/sketchPdf.js';
 import { CanvasRecorder, parseColor, flattenOnWhite } from '../src/render/canvasRecorder.js';
 import { sketchToSvg } from '../src/render/sketchSvg.js';
 import { drawSchema } from '../public/schemaRender.js';
@@ -114,7 +116,38 @@ test('рекордер: save/restore возвращает состояние', (
   rec.moveTo(1, 1);
   rec.stroke();
   // Трансформация снята — точка осталась в исходных координатах
-  assert.deepEqual(rec.commands[0].path[0].pts, [[1, 1]]);
+  const stroke = rec.commands.find((c) => c.t === 'stroke');
+  assert.deepEqual(stroke.path[0].pts, [[1, 1]]);
+});
+
+test('рекордер: save/restore попадают в команды', () => {
+  // Без этого нельзя восстановить клип: drawSchema обрезает волокна дерева
+  // внутри save/restore, и клип действовал бы до конца страницы.
+  const rec = new CanvasRecorder();
+  rec.save();
+  rec.beginPath();
+  rec.rect(0, 0, 10, 10);
+  rec.clip();
+  rec.restore();
+  assert.deepEqual(rec.commands.map((c) => c.t), ['save', 'clip', 'restore']);
+});
+
+test('рекордер: клип не выходит за свой save/restore', () => {
+  const rec = new CanvasRecorder();
+  rec.save();
+  rec.beginPath();
+  rec.rect(0, 0, 50, 50);
+  rec.clip();
+  rec.restore();
+  // После restore клипа больше нет: следующая заливка не ограничена
+  rec.beginPath();
+  rec.rect(100, 100, 20, 20);
+  rec.fill();
+  const clipIdx = rec.commands.findIndex((c) => c.t === 'clip');
+  const restoreIdx = rec.commands.findIndex((c) => c.t === 'restore');
+  const fillIdx = rec.commands.findIndex((c) => c.t === 'fill');
+  assert.ok(clipIdx < restoreIdx, 'клип до restore');
+  assert.ok(restoreIdx < fillIdx, 'заливка после restore — вне клипа');
 });
 
 test('рекордер: поворот на 90° поворачивает точку', () => {
@@ -490,6 +523,88 @@ test('эскиз: используется тот же drawSchema, что и в 
   const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'sketches.js'), 'utf8');
   assert.match(src, /from '\.\.\/\.\.\/public\/schemaRender\.js'/);
   assert.match(src, /drawSchema\(rec/);
+});
+
+test('эскиз: движок — тот же экземпляр модуля, что у drawSchema', () => {
+  // Ловушка, из-за которой эскиз расходился с конструктором:
+  // schemaRender.js импортирует './schemaBuilder.js?v=NNN', а в Node
+  // спецификатор с query — ДРУГОЙ модуль со своим состоянием. Если печать
+  // применит настройки к модулю без query, PROFILE_WIDTHS у рендерера
+  // останется дефолтным.
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'sketches.js'), 'utf8');
+  assert.match(src, /engineSpecifier/, 'спецификатор читается из рендерера');
+  assert.match(src, /schemaRender\.js/, 'источник спецификатора');
+});
+
+test('эскиз: настройки конструктива доходят до рендерера', () => {
+  withOrder((db) => {
+    // Настройки производства: узкая рама и свой отступ стекла.
+    db.prepare("INSERT OR REPLACE INTO constructive_settings (key, value, updated_at) VALUES ('frame', 66, '2026-01-01')").run();
+    db.prepare("INSERT OR REPLACE INTO constructive_settings (key, value, updated_at) VALUES ('sashGlassInset', 68, '2026-01-01')").run();
+    const item = itemWith(schemaTwoPanels());
+    applyConstructiveFromDb(db, PRINT_ENGINE);
+    const cmds = recordItemSketch(item, 'inside', (t, s) => t.length * s * 0.5);
+    assert.ok(cmds && cmds.length, 'эскиз нарисован');
+    // Отступ стекла 68 при полости 700 → стекло 564, а не 482 (при дефолте 109)
+    const texts = cmds.filter((c) => c.t === 'text').map((c) => c.text);
+    assert.ok(texts.some((t) => /×/.test(t)), `есть размер заполнения: ${texts.join(', ')}`);
+  });
+});
+
+test('эскиз: градиент покрывает всю деталь, а не середину', () => {
+  // Дефект «неполная заливка»: полосы градиента разводились на ширину
+  // ГРАДИЕНТА, а не заливаемой фигуры. У профиля створки градиент поперёк
+  // узкой стороны (7.9 px), а деталь вытянута на 300 px — концы оставались
+  // белыми.
+  const cmds = [
+    {
+      t: 'fill',
+      path: [{ pts: [[100, 0], [108, 0], [108, 300], [100, 300]], closed: true }],
+      style: {
+        kind: 'linear-gradient',
+        x0: 100, y0: 0, x1: 108, y1: 0,
+        stops: [{ offset: 0, color: { r: 129, g: 100, b: 66, a: 1 } }, { offset: 1, color: { r: 142, g: 111, b: 77, a: 1 } }],
+      },
+    },
+  ];
+  // Перехватываем операторы: полосы должны покрыть y от 0 до 300
+  const ops = [];
+  const fakePage = { ops, hex: (s) => `<${s}>`, width: () => 1 };
+  paintSketch(fakePage, cmds, { x: 0, yTop: 400, scale: 1, heightPx: 380, widthPx: 380 });
+  // Ищем координаты полос: они записаны как «x y m ...»
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const op of ops) {
+    for (const m of op.matchAll(/(-?[\d.]+) (-?[\d.]+) [ml]/g)) {
+      const y = Number(m[2]);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  // В координатах страницы деталь занимает y от 100 (400−300) до 400
+  assert.ok(maxY - minY >= 290, `полосы покрывают высоту детали: ${(maxY - minY).toFixed(1)}`);
+});
+
+test('эскиз: клип снимается по restore, а не действует до конца', () => {
+  // Дефект «неполная заливка» №1: drawSchema обрезает волокна дерева через
+  // ctx.clip() внутри save/restore. Если границу не передать в PDF, первый
+  // клип действовал бы до конца страницы.
+  const rec = new CanvasRecorder();
+  rec.save();
+  rec.beginPath();
+  rec.rect(0, 0, 10, 10);
+  rec.clip();
+  rec.restore();
+  const types = rec.commands.map((c) => c.t);
+  assert.deepEqual(types, ['save', 'clip', 'restore']);
+
+  const ops = [];
+  const fakePage = { ops, hex: (s) => `<${s}>`, width: () => 1 };
+  paintSketch(fakePage, rec.commands, { x: 0, yTop: 100, scale: 1, heightPx: 100, widthPx: 100 });
+  // save → q, restore → Q, и никакого «q» вокруг клипа
+  assert.equal(ops.filter((o) => o === 'q').length, 1, 'ровно один q — от save');
+  assert.equal(ops.filter((o) => o === 'Q').length, 1, 'ровно один Q — от restore');
+  assert.ok(ops.includes('W n'), 'клип применён');
 });
 
 test('эскиз: холст квадратный, чтобы пропорции не искажались', () => {

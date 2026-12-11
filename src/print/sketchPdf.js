@@ -76,8 +76,19 @@ export function paintSketch(page, commands, box) {
   const out = page.ops;
 
   for (const cmd of commands) {
-    if (cmd.t === 'clip') {
+    // save/restore переносятся в q/Q. Это нужно прежде всего для клипов:
+    // drawSchema обрезает волокна дерева внутри save/restore, и клип должен
+    // сниматься там же. Иначе первый клип обрезал бы весь остальной чертёж.
+    if (cmd.t === 'save') {
       out.push('q');
+      continue;
+    }
+    if (cmd.t === 'restore') {
+      out.push('Q');
+      continue;
+    }
+
+    if (cmd.t === 'clip') {
       out.push(...pathOps(cmd.path, map));
       out.push('W n');
       continue;
@@ -120,19 +131,34 @@ export function paintSketch(page, commands, box) {
         }
         return stops[stops.length - 1].color;
       };
-      // Полосы строим вдоль оси градиента; для простоты — по обеим осям
-      // покрываем весь блок, а лишнее отсечёт clip.
-      const bx1 = Math.min(gx0, gx1);
-      const bx2 = Math.max(gx0, gx1);
-      const by1 = Math.min(gy0, gy1);
-      const by2 = Math.max(gy0, gy1);
       const dx = gx1 - gx0;
       const dy = gy1 - gy0;
       const len = Math.hypot(dx, dy) || 1;
       const nx = -dy / len;
       const ny = dx / len;
-      // Расширяем полосы за пределы блока, чтобы покрыть всю фигуру.
-      const grow = Math.max(bx2 - bx1, by2 - by1, 40) * 2;
+
+      // Насколько широко разводить полосы в стороны.
+      //
+      // Здесь была ошибка: ширина полос считалась по ГАБАРИТУ ГРАДИЕНТА, а не
+      // по габариту ЗАЛИВАЕМОЙ ФИГУРЫ. У профиля створки градиент идёт поперёк
+      // узкой стороны (7.9 px), а сама деталь вытянута на 300 px вдоль — полосы
+      // покрывали только середину, и заливка выглядела неполной (белые концы).
+      // Считаем максимальное удаление вершин пути от оси градиента.
+      let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+      for (const sp of cmd.path) {
+        for (const [px, py] of sp.pts) {
+          if (px < minX) minX = px; if (px > maxX) maxX = px;
+          if (py < minY) minY = py; if (py > maxY) maxY = py;
+        }
+      }
+      if (!Number.isFinite(minX)) { minX = gx0; minY = gy0; maxX = gx0; maxY = gy0; }
+      let grow = 0;
+      for (const [cx, cy] of [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]) {
+        grow = Math.max(grow, Math.abs((cx - gx0) * nx + (cy - gy0) * ny));
+      }
+      // Небольшой запас: полосы должны перекрыть фигуру с краями.
+      grow = Math.max(grow, 1) + 2;
+
       for (let i = 0; i < GRADIENT_BANDS; i += 1) {
         const t0 = i / GRADIENT_BANDS;
         const t1 = (i + 1) / GRADIENT_BANDS;
