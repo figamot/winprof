@@ -27,6 +27,8 @@ import { CanvasRecorder, parseColor, flattenOnWhite } from '../src/render/canvas
 import { sketchToSvg } from '../src/render/sketchSvg.js';
 import { drawSchema } from '../public/schemaRender.js';
 import { PdfDocument, rgbOp } from '../src/print/pdfCore.js';
+import { formatCents } from '../src/core/money.js';
+import { Path2DShim } from '../src/render/path2d.js';
 
 const DEMO = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
 
@@ -67,6 +69,13 @@ function schemaTwoPanels() {
     elmIndex: {},
     cnnRules: [],
   };
+}
+
+/** Та же схема, но у створки выбрана ручка из базы визуализации. */
+function schemaWithHandle() {
+  const schema = schemaTwoPanels();
+  schema.constructions[1].handle = 'a8c25227-6ce5-11e4-83a1-f52bf2ed6522';
+  return schema;
 }
 
 function itemWith(schema, over = {}) {
@@ -798,4 +807,110 @@ test('градиент: единицы не смешиваются — grow сч
   const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'sketchPdf.js'), 'utf8');
   assert.match(src, /gcx0 = cmd\.style\.x0 - offX/, 'ось переводится в координаты холста');
   assert.match(src, /grow = \(Math\.max\(grow, 1\) \+ 2\) \* scale/, 'результат переводится в страничные единицы');
+});
+
+test('цена: тысячи разделены пробелом, копейки через точку', () => {
+  assert.equal(formatCents(405132604), '4 051 326.04');
+  assert.equal(formatCents(3488208), '34 882.08');
+  assert.equal(formatCents(99900), '999.00');
+  assert.equal(formatCents(100000), '1 000.00');
+  assert.equal(formatCents(0), '0.00');
+  assert.equal(formatCents(-123456), '−1 234.56', 'минус — типографский');
+  assert.equal(formatCents(405132604, { kopecks: false }), '4 051 326');
+});
+
+test('цена: разделитель — обычный пробел, не неразрывный', () => {
+  // Неразрывный пробел (U+00A0) делит глиф с обычным (U+0020), поэтому в PDF
+  // обе кодовые точки получали один CID и карта /ToUnicode становилась
+  // неоднозначной: из документа все пробелы извлекались как неразрывные.
+  const out = formatCents(123456);
+  assert.ok(!out.includes('\u00A0'), 'неразрывного пробела быть не должно');
+  assert.ok(out.includes(' '), 'тысячи разделены обычным пробелом');
+});
+
+test('КП: шапка эскизов без счётчика позиций', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'documents.js'), 'utf8');
+  // Счётчик «N поз.» в шапке дублировал заголовки карточек ниже.
+  assert.ok(!/поз\.`/.test(src), 'счётчика позиций в шапке нет');
+});
+
+test('КП: колонтитул без упоминания рублей', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'documents.js'), 'utf8');
+  assert.ok(!/footer: 'Цены в рублях/.test(src), 'валюты в колонтитуле нет');
+  assert.match(src, /footer: 'Расчёт в целых копейках\.'/, 'подпись колонтитула на месте');
+});
+
+test('КП: эскиз начинается ниже подчёркивания заголовка позиции', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'documents.js'), 'utf8');
+  // Верхняя размерная линия высокого изделия ложилась на линию заголовка.
+  assert.match(src, /const SKETCH_TOP_GAP = \d+/, 'есть отдельный зазор под заголовком');
+  assert.match(src, /sketchTop = yTop - SKETCH_TITLE_H - SKETCH_TOP_GAP/, 'зазор учтён при расчёте области чертежа');
+  const m = /const SKETCH_TITLE_H = (\d+)/.exec(src);
+  assert.ok(Number(m[1]) >= 24, 'резерв под заголовок не меньше 24 pt');
+});
+
+test('эскиз: ручка из базы визуализации рисуется на виде изнутри', () => {
+  const item = itemWith(schemaWithHandle());
+  const handleSvg = new Map([
+    ['a8c25227-6ce5-11e4-83a1-f52bf2ed6522',
+      'M -20 -20 l 40 0  0 60  -10 0  0 -30  -20 0  0 30  -10 0 z M -10 10 l 20 0  0 96  -20 0 z'],
+  ]);
+  const measure = (t, s) => t.length * s * 0.5;
+  const cmds = recordItemSketch(item, 'inside', measure, handleSvg);
+  assert.ok(cmds, 'эскиз записан');
+  // Контур ручки заливается и обводится цветом COLORS.ink (#233348).
+  const ink = cmds.filter((c) => c.path && c.style && c.style.kind === 'solid'
+    && c.style.color.r === 0x23 && c.style.color.g === 0x33 && c.style.color.b === 0x48);
+  assert.ok(ink.length >= 2, `ручка залита и обведена (найдено ${ink.length} команд)`);
+});
+
+test('эскиз: на виде снаружи ручки нет', () => {
+  const item = itemWith(schemaWithHandle());
+  const handleSvg = new Map([
+    ['a8c25227-6ce5-11e4-83a1-f52bf2ed6522', 'M -20 -20 l 40 0 0 60 -10 0 0 -30 -20 0 0 30 -10 0 z'],
+  ]);
+  const measure = (t, s) => t.length * s * 0.5;
+  const inside = recordItemSketch(item, 'inside', measure, handleSvg) ?? [];
+  const outside = recordItemSketch(item, 'outside', measure, handleSvg) ?? [];
+  const isInk = (c) => c.path && c.style && c.style.kind === 'solid'
+    && c.style.color.r === 0x23 && c.style.color.g === 0x33 && c.style.color.b === 0x48;
+  // Снаружи ручка стоит с внутренней стороны створки — её не видно.
+  assert.ok(outside.filter(isInk).length < inside.filter(isInk).length,
+    'на виде снаружи ручки меньше, чем изнутри');
+});
+
+test('Path2D: SVG-путь разбирается в подпути', () => {
+  const p = new Path2DShim('M 0 0 L 10 0 L 10 10 Z');
+  assert.equal(p.subpaths.length, 1);
+  assert.equal(p.subpaths[0].length, 3);
+  assert.deepEqual(p.subpaths[0][0], [0, 0]);
+  const bb = p.bbox();
+  assert.deepEqual([bb.x1, bb.y1, bb.x2, bb.y2], [0, 0, 10, 10]);
+});
+
+test('Path2D: кривые и дуги раскладываются в ломаную', () => {
+  // «Ручка банан» из базы — дуги.
+  const d = 'M 0 -90 a 15 15 0 0 1 0 -30 a 120 120 0 0 1 0 240';
+  const p = new Path2DShim(d);
+  assert.ok(p.subpaths[0].length > 10, 'дуги дали много точек');
+  const bb = p.bbox();
+  // Первая дуга — радиус 15, вторая — 120: по X отклонение до 120 вправо.
+  assert.ok(bb.x2 > 100, `габарит по X: ${bb.x2}`);
+  assert.ok(bb.y1 < -100 && bb.y2 > 100, `габарит по Y: ${bb.y1}..${bb.y2}`);
+});
+
+test('Path2D: относительные команды считаются от текущей точки', () => {
+  const p = new Path2DShim('M 10 10 l 5 0 l 0 5');
+  assert.deepEqual(p.subpaths[0][1], [15, 10]);
+  assert.deepEqual(p.subpaths[0][2], [15, 15]);
+});
+
+test('CanvasRecorder: fill(path) рисует внешний путь', () => {
+  const rec = new CanvasRecorder({ measure: (t, s) => t.length * s * 0.5 });
+  const p = new Path2DShim('M 0 0 L 10 0 L 10 10 Z');
+  rec.fillStyle = '#1d2a38';
+  rec.fill(p);
+  assert.equal(rec.commands.length, 1);
+  assert.equal(rec.commands[0].t, 'fill');
+  assert.equal(rec.commands[0].path[0].pts.length, 3);
 });

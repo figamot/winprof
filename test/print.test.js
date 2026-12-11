@@ -12,7 +12,7 @@ import { TrueTypeFont } from '../src/print/ttf.js';
 import { renderProposalPdf, renderSpecificationPdf, renderGlassSpecificationPdf, renderTableDocument, orderQrPayload, glassRows, specificationRows } from '../src/print/documents.js';
 import { renderOrderCsv, csvField } from '../src/print/csv.js';
 import { aggregateOrderSpec } from '../src/core/specAggregate.js';
-import { fromCents } from '../src/core/money.js';
+import { formatCents, fromCents } from '../src/core/money.js';
 import { qrMatrix, checkQrStructure } from '../src/print/qr.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -335,8 +335,11 @@ test('спецификация: сводный блок по заказу в PDF
   assert.match(all, /Сводная спецификация заказа/, 'заголовок сводки');
   // Итог сводки совпадает с суммой материалов по позициям
   const agg = aggregateOrderSpec(order);
-  const total = fromCents(agg.reduce((a, l) => a + l.sum, 0));
-  assert.ok(all.includes(total), `итог сводки ${total} в документе`);
+  // В документе тысячи разделены неразрывным пробелом, а извлекатель текста
+  // может отдать обычный — сравниваем без разделителей вообще.
+  const total = formatCents(agg.reduce((a, l) => a + l.sum, 0));
+  const bare = (t) => t.replace(/[\s\u00A0]/g, '');
+  assert.ok(bare(all).includes(bare(total)), `итог сводки ${total} в документе`);
   db.close();
 });
 

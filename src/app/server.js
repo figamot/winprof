@@ -1409,6 +1409,7 @@ function orderWithSummary(order) {
 export function proposalOptions(db) {
   const furnNames = new Map();
   const furnTypes = new Map();
+  const handleSvg = new Map();
   try {
     // Берём все непустые узлы каталога, а не только пресеты: в схеме может
     // оказаться ссылка и на пресет (is_set = 0), и на сам набор (is_set = 1).
@@ -1429,7 +1430,19 @@ export function proposalOptions(db) {
   } catch {
     // Каталог фурнитуры может быть не импортирован — печатаем без названий.
   }
-  return { furnNames, furnTypes };
+  try {
+    // Контуры ручек для эскиза. Движок рисует ручку настоящим SVG-путём из
+    // базы визуализации (viz_elements.svg_path), а не условным значком —
+    // иначе на печати была бы не та ручка, что выбрана в изделии.
+    const rows = db.prepare(`
+      SELECT ref, svg_path FROM viz_elements
+       WHERE svg_path IS NOT NULL AND TRIM(svg_path) <> ''
+    `).all();
+    for (const r of rows) if (r?.ref && r.svg_path) handleSvg.set(r.ref, r.svg_path);
+  } catch {
+    // Таблицы визуализации может не быть — эскиз напечатается без ручки.
+  }
+  return { furnNames, furnTypes, handleSvg };
 }
 
 export function createServer(db) {

@@ -34,6 +34,36 @@ export function fromCents(cents) {
   return `${sign}${whole}.${rest}`;
 }
 
+/**
+ * Копейки → рублёвая строка с разделением тысяч: 405132604 → "4 051 326.04".
+ *
+ * Разряды разделяются ОБЫЧНЫМ пробелом, а не неразрывным. Причина в шрифте
+ * PDF: у обычного пробела (U+0020) и неразрывного (U+00A0) один и тот же
+ * глиф, а CID в документе выдаётся по глифу — обе кодовые точки получали один
+ * CID, и карта /ToUnicode становилась неоднозначной: из документа все пробелы
+ * извлекались как неразрывные. Обычный пробел ещё и лучше для копирования
+ * текста и поиска по нему.
+ *
+ * @param {number} cents — целые копейки
+ * @param {object} [opts]
+ * @param {boolean} [opts.kopecks] — показывать копейки (по умолчанию да)
+ * @returns {string}
+ */
+export function formatCents(cents, opts = {}) {
+  const withKopecks = opts.kopecks !== false;
+  const c = BigInt(Math.trunc(cents));
+  const sign = c < 0n ? '−' : '';
+  const abs = c < 0n ? -c : c;
+  const whole = (abs / 100n).toString();
+  const rest = (abs % 100n).toString().padStart(2, '0');
+  // Группируем по три разряда справа налево.
+  const groups = [];
+  for (let i = whole.length; i > 0; i -= 3) {
+    groups.unshift(whole.slice(Math.max(0, i - 3), i));
+  }
+  return `${sign}${groups.join(' ')}${withKopecks ? `.${rest}` : ''}`;
+}
+
 /** Умножить цену (коп) на количество (может быть дробным) с округлением half-up */
 export function multiply(unitCents, qty) {
   const q = Number(qty);

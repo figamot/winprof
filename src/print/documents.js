@@ -9,7 +9,7 @@
  * повторяется), итоги, QR-код с идентификатором заказа, номера страниц.
  */
 
-import { fromCents } from '../core/money.js';
+import { formatCents, fromCents } from '../core/money.js';
 import { aggregateOrderSpec } from '../core/specAggregate.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
 import { PdfDocument, INK, MARGIN, PAGE_H, PAGE_W, tableLayout, fitText } from './pdfCore.js';
@@ -282,25 +282,39 @@ function wrapText(page, str, size, maxWidth) {
 const SKETCH_BLOCK_H = 352;
 /** Отступ между блоками изделий, pt. */
 const SKETCH_BLOCK_GAP = 8;
-/** Резерв под заголовок позиции, pt. */
-const SKETCH_TITLE_H = 20;
+/** Внутренние поля карточки, pt. */
+const SKETCH_PAD = 12;
+/**
+ * Резерв под заголовок позиции, pt.
+ *
+ * Сюда входят номер и название (11 pt) и акцентная линия под ними. Раньше
+ * резерв был 20 pt, а линия рисовалась на 22 pt ниже верха — то есть НИЖЕ
+ * начала области чертежа. Эскиз начинался прямо под линией, и его верхний
+ * размер (вертикальная цепочка справа) налезал на подчёркивание заголовка.
+ */
+const SKETCH_TITLE_H = 24;
+/**
+ * Зазор между подчёркиванием заголовка и областью чертежа, pt.
+ *
+ * Отдельный отступ нужен именно здесь: чертёж вписывается в область по
+ * фактическим границам команд, а верхняя размерная линия у высоких изделий
+ * поднимается до самой кромки области.
+ */
+const SKETCH_TOP_GAP = 12;
 /**
  * Резерв под описание, pt.
  *
  * Четыре строки «подпись — значение» (цвет одной строкой, фурнитура, габарит,
  * заполнения) плюс итоговая полоса и запас на перенос длинной фурнитуры.
- * Если занизить, эскиз рисуется слишком высоким и описание наезжает на
- * размерные линии.
  */
 const SKETCH_DESC_H = 88;
 /**
- * Зазор между подписями вида и описанием, pt.
+ * Зазор между подписью вида и описанием, pt.
  *
- * Размерные линии эскиза (габарит 1700×2400) рисуются в самом низу холста, а
- * подпись «Вид изнутри» — под ним. Без этого зазора описание начиналось прямо
- * под подписью и визуально сливалось с размером.
+ * Подпись «Вид изнутри» стоит под чертежом; без зазора описание начиналось
+ * прямо под ней и сливалось с размерными линиями.
  */
-const SKETCH_LABEL_GAP = 10;
+const SKETCH_LABEL_GAP = 12;
 
 /**
  * Нарисовать блок одного изделия: карточка с заголовком, двумя эскизами,
@@ -312,7 +326,7 @@ const SKETCH_LABEL_GAP = 10;
  *
  * @returns {number} y нижней границы блока
  */
-function drawItemBlock(page, item, index, yTop, desc, furnTypes) {
+function drawItemBlock(page, item, index, yTop, desc, furnTypes, handleSvg) {
   const left = MARGIN;
   const width = PAGE_W - 2 * MARGIN;
   const bottom = yTop - SKETCH_BLOCK_H;
@@ -322,7 +336,7 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes) {
   page.roundRect(left, bottom, width, SKETCH_BLOCK_H, 6,
     { fill: INK.surface, stroke: INK.line, width: 0.6 });
 
-  const pad = 12;
+  const pad = SKETCH_PAD;
   const inner = left + pad;
   const innerW = width - pad * 2;
 
@@ -337,13 +351,15 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes) {
   page.text(inner + numW + 7, titleY, 11, desc.name);
 
   // Полоса под заголовком — тонкая акцентная.
-  page.line(inner, titleY - 6, inner + innerW, titleY - 6, 0.7, 0, INK.accentLine);
+  page.line(inner, titleY - 7, inner + innerW, titleY - 7, 0.7, 0, INK.accentLine);
 
-  const sketchTop = yTop - SKETCH_TITLE_H;
-  const sketchH = SKETCH_BLOCK_H - SKETCH_TITLE_H - SKETCH_DESC_H - pad;
+  // Область чертежа начинается НИЖЕ подчёркивания с зазором: иначе верхняя
+  // размерная линия высокого изделия ложится на линию заголовка.
+  const sketchTop = yTop - SKETCH_TITLE_H - SKETCH_TOP_GAP;
+  const sketchH = SKETCH_BLOCK_H - SKETCH_TITLE_H - SKETCH_TOP_GAP - SKETCH_DESC_H - pad;
 
   const drew = drawItemSketches(page, item, {
-    x: inner, yTop: sketchTop, w: innerW, h: sketchH, furnTypes,
+    x: inner, yTop: sketchTop, w: innerW, h: sketchH, furnTypes, handleSvg,
   });
 
   // Описание начинается от нижней границы блока и растёт вниз от своего верха.
@@ -365,7 +381,8 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes) {
     y -= parts.length * (size + 1.6) + 1.2;
   };
 
-  const money2 = (v) => `${fromCents(v)} ₽`;
+  // Цены с разделением тысяч: 543 026.00 ₽ вместо 543026.00 ₽.
+  const money2 = (v) => `${formatCents(v)} ₽`;
   // Цвет одной строкой: снаружи и изнутри — так описание короче на строку,
   // и оба значения видно рядом, что удобнее для сравнения.
   line('Цвет:', `снаружи — ${desc.colorOutside}; изнутри — ${desc.colorInside}`);
@@ -407,7 +424,7 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes) {
  * Отдельные страницы, а не колонка в таблице: эскиз с размерами требует
  * места, иначе размерные линии и подписи полостей становятся нечитаемыми.
  */
-function sketchPages(order, furnTypes, furnNames) {
+function sketchPages(order, furnTypes, furnNames, handleSvg) {
   const items = order.items ?? [];
   if (!items.length) return [];
   const pages = [];
@@ -421,6 +438,8 @@ function sketchPages(order, furnTypes, furnNames) {
 
       // Шапка страницы: акцентная плашка с названием раздела. Тот же приём,
       // что в интерфейсе — заголовок на цветной подложке, а не голый текст.
+      // Счётчика позиций справа нет: он дублировал заголовки карточек ниже
+      // и ничего не сообщал — позиции и так пронумерованы.
       const headH = 34;
       page.roundRect(left, y - headH, width, headH, 6, { fill: INK.accentSoft });
       // Левая акцентная полоса — визуальный якорь шапки.
@@ -428,14 +447,12 @@ function sketchPages(order, furnTypes, furnNames) {
       page.text(left + 12, y - 15, 13, 'Эскизы изделий', 'left', INK.ink);
       page.text(left + 12, y - 27, 8, `Заказ ${order.number}${order.customer ? ` · ${order.customer}` : ''}`,
         'left', INK.muted);
-      // Номер страницы раздела — справа в шапке.
-      page.text(left + width - 12, y - 15, 8, `${chunk.length} поз.`, 'right', INK.muted);
       y -= headH + 12;
 
       for (let i = 0; i < chunk.length; i += 1) {
         const idx = start + i;
         const desc = itemDescription(chunk[i], idx, furnNames);
-        y = drawItemBlock(page, chunk[i], idx, y, desc, furnTypes);
+        y = drawItemBlock(page, chunk[i], idx, y, desc, furnTypes, handleSvg);
         y -= SKETCH_BLOCK_GAP;
       }
     });
@@ -471,8 +488,8 @@ export function renderProposalPdf(order, opts = {}) {
     name: it.name,
     size: `${it.width}×${it.height}`,
     qty: String(it.quantity),
-    price: fromCents(it.unitPrice),
-    sum: fromCents(it.total),
+    price: formatCents(it.unitPrice),
+    sum: formatCents(it.total),
   }));
   const withSketches = opts.sketches !== false;
   // Сводные величины заказа: те же, что показывает карточка в интерфейсе.
@@ -488,7 +505,7 @@ export function renderProposalPdf(order, opts = {}) {
     { label: 'Площадь', value: `${areaM2.toFixed(2)} м²` },
     {
       label: 'Средняя цена м²',
-      value: areaM2 > 0 ? `${fromCents(Math.round(total / areaM2))} ₽` : '—',
+      value: areaM2 > 0 ? `${formatCents(Math.round(total / areaM2))} ₽` : '—',
     },
   ];
   return renderTableDocument({
@@ -508,10 +525,14 @@ export function renderProposalPdf(order, opts = {}) {
     ],
     rows,
     cards,
-    totals: [['ИТОГО:', `${fromCents(order.total)} руб.`]],
-    extraPages: withSketches ? sketchPages(enriched, opts.furnTypes ?? null, opts.furnNames ?? null) : [],
+    totals: [['ИТОГО:', `${formatCents(order.total)} ₽`]],
+    extraPages: withSketches
+      ? sketchPages(enriched, opts.furnTypes ?? null, opts.furnNames ?? null, opts.handleSvg ?? null)
+      : [],
     qrText: orderQrPayload(order),
-    footer: 'Цены в рублях. Расчёт в целых копейках.',
+    // Подпись колонтитула: без упоминания рублей — валюту видно в шапке
+    // таблицы, а внизу она только занимала место.
+    footer: 'Расчёт в целых копейках.',
     fontPath: opts.fontPath,
   });
 }
@@ -543,8 +564,8 @@ export function specificationRows(order) {
         articleSupplier: l.articleSupplier ?? '',
         unit: l.unit,
         qty: l.unit === 'м' || l.unit === 'м²' ? qty.toFixed(3) : String(qty),
-        price: fromCents(l.unitPrice),
-        sum: fromCents(Math.round(qty * (Number(l.unitPrice) || 0))),
+        price: formatCents(l.unitPrice),
+        sum: formatCents(Math.round(qty * (Number(l.unitPrice) || 0))),
       });
     }
   });
@@ -565,8 +586,8 @@ export function summaryRows(order) {
     unit: l.unit,
     qty: l.unit === 'м' || l.unit === 'м²' || l.unit === 'м.п.'
       ? Number(l.qty).toFixed(3) : String(l.qty),
-    price: fromCents(l.unitPrice),
-    sum: fromCents(l.sum),
+    price: formatCents(l.unitPrice),
+    sum: formatCents(l.sum),
   }));
 }
 
@@ -604,7 +625,7 @@ export function renderSpecificationPdf(order, opts = {}) {
       { key: 'sum', label: 'Сумма, ₽', width: 12, align: 'right' },
     ],
     rows,
-    totals: [['Итого по спецификации:', `${fromCents(materialTotal)} руб.`]],
+    totals: [['Итого по спецификации:', `${formatCents(materialTotal)} ₽`]],
     // Сводка по заказу: одинаковый материал из всех позиций одной строкой.
     // Построчный состав выше отвечает «из чего состоит изделие», сводка —
     // «что и сколько закупать на весь заказ».
@@ -621,7 +642,7 @@ export function renderSpecificationPdf(order, opts = {}) {
           { key: 'sum', label: 'Сумма, ₽', width: 14, align: 'right' },
         ],
         rows: summary,
-        totals: [['Итого материалов:', `${fromCents(summaryTotal)} руб.`]],
+        totals: [['Итого материалов:', `${formatCents(summaryTotal)} ₽`]],
       }]
       : [],
     qrText: orderQrPayload(order),
@@ -658,8 +679,8 @@ export function glassRows(order) {
           size: m.width && m.height ? `${m.width}×${m.height}` : '',
           // Количество полостей в изделии, умноженное на число изделий
           area: ((m.width && m.height ? (m.width * m.height) / 1e6 : 0) * times).toFixed(3),
-          price: fromCents(l.unitPrice),
-          sum: fromCents(Math.round((m.width && m.height ? (m.width * m.height) / 1e6 : 0) * times * l.unitPrice)),
+          price: formatCents(l.unitPrice),
+          sum: formatCents(Math.round((m.width && m.height ? (m.width * m.height) / 1e6 : 0) * times * l.unitPrice)),
         });
       }
     }
@@ -689,7 +710,7 @@ export function renderGlassSpecificationPdf(order, opts = {}) {
       { key: 'sum', label: 'Сумма, ₽', width: 11, align: 'right' },
     ],
     rows,
-    totals: [['Площадь, м²:', area.toFixed(3)], ['Итого по стеклопакетам:', `${fromCents(sum)} руб.`]],
+    totals: [['Площадь, м²:', area.toFixed(3)], ['Итого по стеклопакетам:', `${formatCents(sum)} ₽`]],
     qrText: orderQrPayload(order),
     footer: 'Размер — по световому проёму заполнения.',
     fontPath: opts.fontPath,

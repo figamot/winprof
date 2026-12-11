@@ -275,22 +275,49 @@ export class CanvasRecorder {
   }
 
   // ─── Рисование ───
-  fill(rule = 'nonzero') {
-    if (!this._path.length) return;
+  /**
+   * Путь для заливки/обводки.
+   *
+   * Canvas2D допускает `fill()` — по текущему пути — и `fill(path)` — по
+   * внешнему Path2D. Движок конструктора вторым способом рисует ручку из базы
+   * визуализации (`ctx.fill(path)`), поэтому путь принимаем аргументом.
+   * Координаты Path2D переводим текущей матрицей, как и у обычных путей.
+   *
+   * @param {object} [path] — Path2D-совместимый объект с полем subpaths
+   * @returns {Array<{pts:number[][],closed:boolean}>}
+   */
+  _pathsFor(path) {
+    if (!path) {
+      return this._path.map((p) => ({ pts: p.map((q) => [q[0], q[1]]), closed: !!p.closed }));
+    }
+    const subpaths = path.subpaths ?? [];
+    return subpaths.map((sp) => ({
+      pts: sp.map(([x, y]) => apply(this._m, x, y)),
+      closed: !!sp.closed,
+    }));
+  }
+
+  fill(pathOrRule = 'nonzero', maybeRule = 'nonzero') {
+    // fill(path) | fill(path, rule) | fill(rule)
+    const byPath = pathOrRule && typeof pathOrRule === 'object';
+    const paths = this._pathsFor(byPath ? pathOrRule : null);
+    if (!paths.length) return;
+    const rule = byPath ? maybeRule : pathOrRule;
     this.commands.push({
       t: 'fill',
-      path: this._path.map((p) => ({ pts: p.map((q) => [q[0], q[1]]), closed: !!p.closed })),
+      path: paths,
       style: this._styleOf(this.fillStyle),
       alpha: this.globalAlpha,
       rule,
     });
   }
 
-  stroke() {
-    if (!this._path.length) return;
+  stroke(path) {
+    const paths = this._pathsFor(path && typeof path === 'object' ? path : null);
+    if (!paths.length) return;
     this.commands.push({
       t: 'stroke',
-      path: this._path.map((p) => ({ pts: p.map((q) => [q[0], q[1]]), closed: !!p.closed })),
+      path: paths,
       style: this._styleOf(this.strokeStyle),
       width: this.lineWidth * this._scale(),
       dash: this._dash.map((d) => d * this._scale()),
@@ -300,13 +327,10 @@ export class CanvasRecorder {
     });
   }
 
-  clip() {
-    if (!this._path.length) return;
-    this.commands.push({
-      t: 'clip',
-      path: this._path.map((p) => ({ pts: p.map((q) => [q[0], q[1]]), closed: !!p.closed })),
-      rule: 'nonzero',
-    });
+  clip(path) {
+    const paths = this._pathsFor(path && typeof path === 'object' ? path : null);
+    if (!paths.length) return;
+    this.commands.push({ t: 'clip', path: paths, rule: 'nonzero' });
   }
 
   fillRect(x, y, w, h) {

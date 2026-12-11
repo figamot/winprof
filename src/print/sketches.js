@@ -19,7 +19,13 @@ import { dirname, join } from 'node:path';
 
 import { drawSchema } from '../../public/schemaRender.js';
 import { CanvasRecorder } from '../render/canvasRecorder.js';
+import { installPath2D } from '../render/path2d.js';
 import { paintSketch } from './sketchPdf.js';
+
+// Движок рисует ручку через new Path2D(svgPathData). В браузере Path2D есть,
+// в Node — нет: без подмены эскиз печатался бы без ручки. Ставим до первого
+// вызова drawSchema.
+installPath2D();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -67,11 +73,11 @@ const SKETCH_H = 380;
  * Высота шрифта размерных подписей на эскизе, px холста.
  *
  * На экране конструктора размеры рисуются 11 px — там холст крупный и всё
- * читается. На A4 эскиз ужимается примерно до 240 pt, и те же 11 px
- * превращались в подпись крупнее самого чертежа. 8 px даёт на печати
- * ~5 pt: размер читается, но не спорит с геометрией.
+ * читается. На A4 эскиз ужимается примерно до 220 pt, и даже 8 px давали
+ * подпись, спорящую с чертежом. 6 px даёт на печати ~4 pt: размер читается,
+ * но не забивает геометрию.
  */
-const SKETCH_DIM_FONT = 8;
+const SKETCH_DIM_FONT = 6;
 
 /**
  * Показывать ли размер заполнения в центре полости.
@@ -193,9 +199,10 @@ export function enrichOrderColors(order, db) {
  * @param {object} item — позиция заказа
  * @param {'inside'|'outside'} view
  * @param {(text: string, sizePt: number) => number} measure — измеритель текста
+ * @param {Map<string,string>} [handleSvg] — ref ручки → SVG-путь из базы
  * @returns {Array<object>|null} команды или null, если схемы нет
  */
-export function recordItemSketch(item, view, measure) {
+export function recordItemSketch(item, view, measure, handleSvg = null) {
   const schema = prepareSchema(item);
   if (!schema) return null;
   const rec = new CanvasRecorder({ measure });
@@ -208,6 +215,8 @@ export function recordItemSketch(item, view, measure) {
       view,
       palette: itemPalette(item),
       furnOpenTypes: furnOpenTypes(item),
+      // Ручка из базы визуализации: тот же контур, что в конструкторе.
+      handleSvg: handleSvg || null,
     });
   } catch {
     return null;
@@ -280,6 +289,7 @@ export function sketchBounds(commands) {
  * @param {number} box.w — ширина области, pt
  * @param {number} box.h — высота области, pt
  * @param {Map<string,string>} [box.furnTypes]
+ * @param {Map<string,string>} [box.handleSvg] — ref ручки → SVG-путь из базы
  * @returns {boolean} удалось ли нарисовать
  */
 export function drawItemSketches(page, item, box) {
@@ -292,7 +302,7 @@ export function drawItemSketches(page, item, box) {
   // Сначала записываем оба вида: общий масштаб считаем по их суммарным
   // границам, иначе чертежи в двух рамках были бы разного размера.
   const views = ['inside', 'outside'].map((view) => {
-    const cmds = recordItemSketch(item, view, measure);
+    const cmds = recordItemSketch(item, view, measure, box.handleSvg ?? null);
     return cmds ? { view, cmds, b: sketchBounds(cmds) } : null;
   }).filter(Boolean);
   if (!views.length) return false;
