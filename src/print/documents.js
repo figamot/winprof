@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Печатные формы «ОкнаПрофи» (блок 12).
  *
  *   renderProposalPdf(order)           коммерческое предложение (КП)
@@ -13,6 +13,7 @@ import { fromCents } from '../core/money.js';
 import { aggregateOrderSpec } from '../core/specAggregate.js';
 import { PdfDocument, MARGIN, PAGE_H, PAGE_W, tableLayout, fitText } from './pdfCore.js';
 import { qrMatrix } from './qr.js';
+import { drawItemSketches, enrichOrderColors, itemDescription } from './sketches.js';
 
 const TABLE_TOP_GAP = 14;
 const ROW_H = 15;
@@ -65,12 +66,17 @@ export function renderTableDocument(d) {
   let page = doc.page();
   let y = pageHeader(page, false);
   if (qr) {
-    // QR в правом верхнем углу первой страницы
+    // QR в правом верхнем углу первой страницы. Резервируем под него полосу
+    // справа: иначе он наезжает на заголовки колонок «Цена, ₽» и «Сумма, ₽»,
+    // когда таблица начинается высоко (в заказе одна позиция).
     page.qr(PAGE_W - MARGIN - qrSize, PAGE_H - MARGIN - qrSize + 4, qrSize, qr.modules);
     page.text(PAGE_W - MARGIN - qrSize / 2, PAGE_H - MARGIN - qrSize - 6, 7, 'QR заказа', 'center');
   }
   y -= TABLE_TOP_GAP;
-  y = tableHeader(page, y);
+  // Заголовок таблицы начинаем ниже QR, если тот занимает верхнюю полосу:
+  // иначе подписи колонок попадают под код.
+  const tableTop = qr ? Math.min(y, PAGE_H - MARGIN - qrSize - 14) : y;
+  y = tableHeader(page, tableTop);
 
   const footerReserve = (d.totals?.length ?? 0) * 14 + 40;
   for (const row of d.rows) {
@@ -147,6 +153,13 @@ export function renderTableDocument(d) {
     }
   }
 
+  // Дополнительные страницы (например, эскизы изделий). Рисуются до подсчёта
+  // числа страниц, иначе в колонтитулах было бы «Стр. 1 из 1» на всех.
+  for (const build of d.extraPages ?? []) {
+    const p = doc.page();
+    build(p, doc);
+  }
+
   // Нижние колонтитулы с номерами страниц
   const total = doc.pages.length;
   doc.pages.forEach((p, i) => {
@@ -160,7 +173,159 @@ export function renderTableDocument(d) {
 
 // ─── КП ───────────────────────────────────────────────────────────────
 
+/** Перенос строки по ширине. Возвращает массив строк. */
+function wrapText(page, str, size, maxWidth) {
+  const words = String(str ?? '').split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const next = cur ? `${cur} ${w}` : w;
+    if (page.width(next, size) <= maxWidth || !cur) cur = next;
+    else { lines.push(cur); cur = w; }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+/** Высота блока одного изделия на странице эскизов, pt. */
+const SKETCH_BLOCK_H = 352;
+/** Отступ между блоками изделий, pt. */
+const SKETCH_BLOCK_GAP = 8;
+/** Резерв под заголовок позиции, pt. */
+const SKETCH_TITLE_H = 17;
+/**
+ * Резерв под описание, pt.
+ *
+ * Пять строк «подпись — значение» (цвет одной строкой, фурнитура, габарит,
+ * заполнения, итоги) плюс запас на перенос длинной фурнитуры. Если занизить,
+ * эскиз рисуется слишком высоким и описание наезжает на размерные линии.
+ */
+const SKETCH_DESC_H = 72;
+/**
+ * Зазор между подписями вида и описанием, pt.
+ *
+ * Размерные линии эскиза (габарит 1700×2400) рисуются в самом низу холста, а
+ * подпись «Вид изнутри» — под ним. Без этого зазора описание начиналось прямо
+ * под подписью и визуально сливалось с размером.
+ */
+const SKETCH_LABEL_GAP = 10;
+
+/**
+ * Нарисовать блок одного изделия: заголовок, два эскиза, описание.
+ *
+ * Высоты считаются явно, а не «сколько осталось»: иначе эскиз второго изделия
+ * наезжал на описание первого. Порядок блоков сверху вниз:
+ *   заголовок → эскизы с подписями → описание.
+ *
+ * @returns {number} y нижней границы блока
+ */
+function drawItemBlock(page, item, index, yTop, desc, furnTypes) {
+  const left = MARGIN;
+  const width = PAGE_W - 2 * MARGIN;
+  const bottom = yTop - SKETCH_BLOCK_H;
+
+  // Заголовок позиции
+  page.text(left, yTop - 11, 10.5, `Позиция ${desc.index}. ${desc.name}`);
+  const sketchTop = yTop - SKETCH_TITLE_H;
+
+  // Эскизы занимают всё, что осталось между заголовком и описанием.
+  const sketchH = SKETCH_BLOCK_H - SKETCH_TITLE_H - SKETCH_DESC_H;
+
+  const drew = drawItemSketches(page, item, {
+    x: left, yTop: sketchTop, w: width, h: sketchH, furnTypes,
+  });
+
+  // Описание начинается от нижней границы блока и растёт вниз от своего верха.
+  let y = bottom + SKETCH_DESC_H - SKETCH_LABEL_GAP;
+  if (!drew) {
+    page.text(left, sketchTop - 14, 9, 'Эскиз недоступен: у позиции нет сохранённой схемы изделия.');
+  }
+
+  // ─── Описание ───
+  // Строки «подпись — значение»; длинные значения переносятся по ширине,
+  // а не обрезаются: название фурнитуры и перечень заполнений длинные.
+  const line = (label, value, size = 8.5) => {
+    const labelW = 86;
+    page.text(left, y, size, label, 'left');
+    const parts = wrapText(page, value, size, width - labelW - 6);
+    for (let i = 0; i < parts.length; i += 1) {
+      page.text(left + labelW, y - i * (size + 1.6), size, parts[i]);
+    }
+    y -= parts.length * (size + 1.6) + 1.4;
+  };
+
+  const money2 = (v) => `${fromCents(v)} ₽`;
+  // Цвет одной строкой: снаружи и изнутри — так описание короче на строку,
+  // и оба значения видно рядом, что удобнее для сравнения.
+  line('Цвет:', `снаружи — ${desc.colorOutside}; изнутри — ${desc.colorInside}`);
+  line('Фурнитура:', desc.furniture);
+  line('Габарит:', `${desc.size} мм · площадь ${desc.area.toFixed(3)} м²`);
+  line('Заполнения:', desc.fillings.length ? desc.fillings.join('; ') : 'не заданы');
+
+  // Итоговые величины — в ряд: они короткие и удобны для сравнения позиций.
+  const totals = [
+    ['Кол-во:', `${desc.quantity} шт.`],
+    ['Цена:', money2(desc.price)],
+    ['Сумма:', money2(desc.sum)],
+  ];
+  const colW = width / totals.length;
+  totals.forEach(([label, value], i) => {
+    const tx = left + i * colW;
+    page.text(tx, y, 9, label);
+    page.text(tx + page.width(label, 9) + 3, y, 9, value);
+  });
+  y -= 8;
+
+  // Разделитель между позициями
+  page.line(left, bottom, left + width, bottom, 0.4, 0.82);
+  return bottom;
+}
+
+/**
+ * Страницы с эскизами: по два изделия на страницу.
+ *
+ * Отдельные страницы, а не колонка в таблице: эскиз с размерами требует
+ * места, иначе размерные линии и подписи полостей становятся нечитаемыми.
+ */
+function sketchPages(order, furnTypes, furnNames) {
+  const items = order.items ?? [];
+  if (!items.length) return [];
+  const pages = [];
+  const perPage = 2;
+  for (let start = 0; start < items.length; start += perPage) {
+    const chunk = items.slice(start, start + perPage);
+    pages.push((page) => {
+      let y = PAGE_H - MARGIN;
+      page.text(MARGIN, y, 14, 'Эскизы изделий');
+      y -= 13;
+      page.text(MARGIN, y, 8.5, `Заказ ${order.number}${order.customer ? ` · ${order.customer}` : ''}`);
+      y -= 18;
+
+      for (let i = 0; i < chunk.length; i += 1) {
+        const idx = start + i;
+        const desc = itemDescription(chunk[i], idx, furnNames);
+        y = drawItemBlock(page, chunk[i], idx, y, desc, furnTypes);
+        y -= SKETCH_BLOCK_GAP;
+      }
+    });
+  }
+  return pages;
+}
+
+/**
+ * @param {object} order
+ * @param {object} [opts]
+ * @param {string} [opts.fontPath]
+ * @param {Map<string,string>} [opts.furnNames] — ссылка пресета → название фурнитуры
+ * @param {Map<string,string>} [opts.furnTypes] — ссылка пресета → тип открывания
+ * @param {object} [opts.db] — база: нужна, чтобы разрешить старые цвета позиций
+ * @param {boolean} [opts.sketches] — печатать ли эскизы (по умолчанию да)
+ */
 export function renderProposalPdf(order, opts = {}) {
+  // Старые заказы хранят один цвет на изделие (spec.color) — разрешаем его в
+  // название и hex, иначе в описании было бы «не задан» почти у всех позиций,
+  // а эскиз печатался бы в цветах по умолчанию.
+  const enriched = opts.db ? enrichOrderColors(order, opts.db) : order;
   const rows = order.items.map((it, i) => ({
     idx: String(i + 1),
     name: it.name,
@@ -169,6 +334,7 @@ export function renderProposalPdf(order, opts = {}) {
     price: fromCents(it.unitPrice),
     sum: fromCents(it.total),
   }));
+  const withSketches = opts.sketches !== false;
   return renderTableDocument({
     title: 'Коммерческое предложение',
     meta: [
@@ -186,6 +352,7 @@ export function renderProposalPdf(order, opts = {}) {
     ],
     rows,
     totals: [['ИТОГО:', `${fromCents(order.total)} руб.`]],
+    extraPages: withSketches ? sketchPages(enriched, opts.furnTypes ?? null, opts.furnNames ?? null) : [],
     qrText: orderQrPayload(order),
     footer: 'Цены в рублях. Расчёт в целых копейках.',
     fontPath: opts.fontPath,

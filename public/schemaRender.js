@@ -9,7 +9,7 @@ import {
   KIND_SASH, PROFILE_WIDTHS, resolvePalette, shadeHex, onlayLook, woodLook,
   cornerOptions, ringPolysForJoint, onlayOutlineOptions,
   CORNER_H_LONG, CORNER_V_LONG, CORNER_MITER,
-} from './schemaBuilder.js?v=340';
+} from './schemaBuilder.js?v=341';
 
 // Геометрия подписей размеров. Объявлена до drawSchema: от неё зависит расчёт
 // отступов холста под размерные линии.

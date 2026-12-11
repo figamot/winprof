@@ -1,4 +1,4 @@
-﻿import { inflateSync } from 'node:zlib';
+import { inflateSync } from 'node:zlib';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -137,7 +137,9 @@ test('QR-payload заказа: только ASCII, содержит номер �
 
 test('КП: PDF с заказом, QR и корректным xref', () => {
   const { db, order } = dbWithOrder([{ product: WIN2, quantity: 2 }, { product: WIN3, quantity: 1 }]);
-  const { buffer, pages, ops } = renderProposalPdf(order);
+  // Компактный вариант без эскизов: проверяем именно табличную страницу.
+  // С эскизами документ длиннее — это отдельный тест ниже.
+  const { buffer, pages, ops } = renderProposalPdf(order, { sketches: false });
   assertValidXref(buffer);
   assert.equal(pages, 1);
   assert.equal(pageCount(buffer), 1);
@@ -146,6 +148,66 @@ test('КП: PDF с заказом, QR и корректным xref', () => {
   assert.equal(qrOps.length, 1, 'один блок QR-модулей на первой странице');
   const rects = (qrOps[0].match(/ re/g) || []).length;
   assert.ok(rects > 20, `QR должен содержать много модулей, получено ${rects}`);
+  db.close();
+});
+
+test('КП: по умолчанию печатает эскизы изделий', () => {
+  // Свой заказ со схемами: dbWithOrder собирает позиции из panels без схемы,
+  // а эскиз рисуется именно по сохранённой схеме конструктора.
+  const order = {
+    number: 'T-1',
+    customer: 'ООО «Тест»',
+    total: 200,
+    items: [
+      {
+        name: 'Окно двустворчатое',
+        width: 2000,
+        height: 1400,
+        quantity: 2,
+        unitPrice: 100,
+        total: 200,
+        spec: {
+          lines: [],
+          schema: {
+            width: 2000,
+            height: 1400,
+            constructions: [
+              { cnstr: 1, parent: 0, kind: 0, x: 2000, y: 1400, w: 1964, h: 1364 },
+              { cnstr: 2, parent: 1, kind: 5, x: 1000, y: 1400, w: 964, h: 1364 },
+              { cnstr: 3, parent: 1, kind: 0, x: 1000, y: 1400, w: 964, h: 1364 },
+            ],
+            coordinates: [], params: [], inserts: [],
+            nextCnstr: 4, nextElm: 1, builderProps: {}, hidden: [],
+            defaultMaterials: {}, elmIndex: {}, cnnRules: [],
+          },
+        },
+      },
+    ],
+  };
+  const full = renderProposalPdf(order);
+  const compact = renderProposalPdf(order, { sketches: false });
+  assert.equal(compact.pages, 1, 'без эскизов — только таблица');
+  assert.equal(full.pages, 2, 'с эскизами — таблица + страница эскизов');
+  assertValidXref(full.buffer);
+  // Операторы — отдельные строки: заливка это ровно 'f', обводка 'S'.
+  // Порог небольшой: простая схема (рама + створка + глухая) даёт около
+  // десятка заливок, реальное изделие с накладками и штапиками — сотни.
+  const ops = full.ops[1];
+  const count = (op) => ops.filter((o) => o === op).length;
+  assert.ok(count('f') >= 5, `заливки эскиза: ${count('f')}`);
+  assert.ok(count('S') >= 3, `обводки эскиза: ${count('S')}`);
+  assert.ok(ops.some((o) => o.startsWith('BT')), 'подписи и размеры');
+});
+
+test('КП: позиция без схемы печатается с пометкой', () => {
+  // dbWithOrder не сохраняет схему — как раз этот случай.
+  const { db, order } = dbWithOrder([{ product: WIN2, quantity: 1 }]);
+  const r = renderProposalPdf(order);
+  assert.equal(r.pages, 2, 'страница эскизов всё равно добавляется');
+  const ops = r.ops[1];
+  // Вместо чертежа — текст-пометка: заливок нет, но подписи есть
+  assert.equal(ops.filter((o) => o === 'f').length, 0, 'рисовать нечего');
+  assert.ok(ops.some((o) => o.startsWith('BT')), 'пометка и описание напечатаны');
   db.close();
 });
 

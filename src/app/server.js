@@ -1424,6 +1424,44 @@ function orderWithSummary(order) {
   };
 }
 
+/**
+ * Данные для КП с эскизами: названия фурнитуры и типы открывания.
+ *
+ * Позиция заказа хранит только ссылки на пресеты фурнитуры (UUID). В печатной
+ * форме нужны человеческие названия, поэтому собираем два словаря:
+ *   furnNames — ссылка → «система · название» для строки «Тип фурнитуры»;
+ *   furnTypes — ссылка → тип открывания, чтобы движок нарисовал правильные
+ *               треугольники (поворот / откидывание / поворотно-откидное).
+ *
+ * @param {object} db
+ * @returns {{furnNames: Map<string,string>, furnTypes: Map<string,string>}}
+ */
+export function proposalOptions(db) {
+  const furnNames = new Map();
+  const furnTypes = new Map();
+  try {
+    // Берём все непустые узлы каталога, а не только пресеты: в схеме может
+    // оказаться ссылка и на пресет (is_set = 0), и на сам набор (is_set = 1).
+    // Папки пропускаем — у них нет ни состава, ни типа открывания.
+    const rows = db.prepare(`
+      SELECT ref, code, name, system_name, open_type
+        FROM furn_sets
+       WHERE is_folder = 0
+    `).all();
+    for (const p of rows) {
+      if (!p?.ref) continue;
+      // system_name — семейство фурнитуры («G-U SCF»), name — конкретный
+      // комплект. Печатаем оба: по одному названию непонятно, чей это пресет.
+      const label = p.system_name ? `${p.system_name} · ${p.name}` : p.name;
+      furnNames.set(p.ref, label);
+      if (p.open_type) furnTypes.set(p.ref, p.open_type);
+    }
+  } catch {
+    // Каталог фурнитуры может быть не импортирован — печатаем без названий.
+  }
+  return { furnNames, furnTypes };
+}
+
 export function createServer(db) {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
@@ -2479,7 +2517,20 @@ export function createServer(db) {
         }
         const builders = { 'pdf': renderProposalPdf, 'spec.pdf': renderSpecificationPdf, 'glass.pdf': renderGlassSpecificationPdf };
         const suffix = { 'pdf': 'КП', 'spec.pdf': 'спецификация', 'glass.pdf': 'стеклопакеты' }[kind];
-        const { buffer } = builders[kind](order);
+        // КП печатает эскизы и описание позиций, поэтому ему нужны названия
+        // фурнитуры и типы открывания: в позиции хранятся только ссылки на
+        // пресеты, а печатать «44624c42-0c4d-11ed-…» бессмысленно.
+        //
+        // ?sketches=0 — компактное КП без эскизов: на заказе в 40 позиций
+        // документ с чертежами выходит длинным, а иногда нужна только таблица.
+        const opts = kind === 'pdf'
+          ? {
+            ...proposalOptions(db),
+            db,
+            sketches: url.searchParams.get('sketches') !== '0',
+          }
+          : {};
+        const { buffer } = builders[kind](order, opts);
         res.writeHead(200, {
           'Content-Type': 'application/pdf',
           'Content-Disposition': contentDisposition(`${order.number}-${suffix}.pdf`),

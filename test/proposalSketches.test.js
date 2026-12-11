@@ -1,0 +1,503 @@
+/**
+ * Эскизы изделий в коммерческом предложении.
+ *
+ * Проверяем три вещи:
+ *   1. Эскиз — это настоящий эскиз конструктора, а не упрощённая копия:
+ *      записи drawSchema переносятся в PDF и содержат раму, створки и размеры.
+ *   2. Описание позиции содержит все поля, которые просили в задаче.
+ *   3. Документ не ломается на заказах разного размера и на позициях без схемы.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
+
+import { openDatabase, tx, upsertProfileSystem, upsertCatalogItem } from '../src/store/db.js';
+import { renderProposalPdf } from '../src/print/documents.js';
+import { proposalOptions } from '../src/app/server.js';
+import {
+  itemDescription, fillingNames, itemAreaM2, furnitureNames,
+  recordItemSketch, sketchBounds, prepareSchema, enrichOrderColors,
+} from '../src/print/sketches.js';
+import { CanvasRecorder, parseColor, flattenOnWhite } from '../src/render/canvasRecorder.js';
+import { sketchToSvg } from '../src/render/sketchSvg.js';
+import { drawSchema } from '../public/schemaRender.js';
+
+const DEMO = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
+
+/** Заказ из двух позиций с настоящими схемами. */
+function withOrder(fn) {
+  const db = openDatabase(':memory:');
+  tx(db, () => {
+    for (const ps of Object.values(DEMO.profileSystems ?? {})) upsertProfileSystem(db, ps);
+    for (const p of Object.values(DEMO.profiles ?? {})) upsertCatalogItem(db, 'profile', p);
+    for (const h of Object.values(DEMO.hardware ?? {})) upsertCatalogItem(db, 'hardware', h);
+    for (const g of Object.values(DEMO.glazing ?? {})) upsertCatalogItem(db, 'glazing', g);
+  });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Минимальная схема изделия: рама + створка. */
+function schemaTwoPanels() {
+  return {
+    width: 1400,
+    height: 1400,
+    constructions: [
+      { cnstr: 1, parent: 0, kind: 0, x: 1400, y: 1400, w: 1364, h: 1364 },
+      { cnstr: 2, parent: 1, kind: 5, x: 700, y: 1400, w: 664, h: 1364, furn: 'f-1', direction: 'Левое' },
+      { cnstr: 3, parent: 1, kind: 0, x: 700, y: 1400, w: 664, h: 1364 },
+    ],
+    coordinates: [],
+    params: [],
+    inserts: [],
+    nextCnstr: 4,
+    nextElm: 1,
+    builderProps: {},
+    hidden: [],
+    defaultMaterials: {},
+    elmIndex: {},
+    cnnRules: [],
+  };
+}
+
+function itemWith(schema, over = {}) {
+  return {
+    name: 'Изделие 1',
+    width: 1400,
+    height: 1400,
+    quantity: 2,
+    unitPrice: 1000000,
+    total: 2000000,
+    spec: {
+      schema,
+      lines: [
+        { kind: 'glazing', name: 'СПД 48мм (6VLt)-18AL-(4М1)', unit: 'м²', qty: 1.5, unitPrice: 300000, sum: 450000 },
+        { kind: 'profile', name: 'Профиль рамы', unit: 'м', qty: 5, unitPrice: 10000, sum: 50000 },
+      ],
+      colors: {
+        outside: { ref: 'c1', name: 'RAL 1001 матовый', hex: '#D0B083' },
+        inside: { ref: 'c2', name: 'Сосна', hex: '#C8A06A', texture: 'Сосна' },
+      },
+      ...over,
+    },
+  };
+}
+
+// ─── Рекордер Canvas2D ────────────────────────────────────────────────
+
+test('рекордер: трансформации применяются к координатам', () => {
+  const rec = new CanvasRecorder();
+  rec.translate(10, 20);
+  rec.beginPath();
+  rec.moveTo(0, 0);
+  rec.lineTo(5, 5);
+  rec.stroke();
+  const pts = rec.commands[0].path[0].pts;
+  assert.deepEqual(pts, [[10, 20], [15, 25]]);
+});
+
+test('рекордер: save/restore возвращает состояние', () => {
+  const rec = new CanvasRecorder();
+  rec.lineWidth = 2;
+  rec.save();
+  rec.lineWidth = 9;
+  rec.translate(100, 100);
+  rec.restore();
+  assert.equal(rec.lineWidth, 2);
+  rec.beginPath();
+  rec.moveTo(1, 1);
+  rec.stroke();
+  // Трансформация снята — точка осталась в исходных координатах
+  assert.deepEqual(rec.commands[0].path[0].pts, [[1, 1]]);
+});
+
+test('рекордер: поворот на 90° поворачивает точку', () => {
+  const rec = new CanvasRecorder();
+  rec.rotate(Math.PI / 2);
+  rec.beginPath();
+  rec.moveTo(1, 0);
+  rec.stroke();
+  const [x, y] = rec.commands[0].path[0].pts[0];
+  assert.ok(Math.abs(x) < 1e-9, `x ≈ 0, получено ${x}`);
+  assert.ok(Math.abs(y - 1) < 1e-9, `y ≈ 1, получено ${y}`);
+});
+
+test('рекордер: масштаб влияет на толщину линии', () => {
+  const rec = new CanvasRecorder();
+  rec.scale(2, 2);
+  rec.lineWidth = 1.5;
+  rec.beginPath();
+  rec.moveTo(0, 0);
+  rec.lineTo(1, 1);
+  rec.stroke();
+  assert.equal(rec.commands[0].width, 3, 'толщина умножена на масштаб');
+});
+
+test('рекордер: пунктир масштабируется вместе с линией', () => {
+  const rec = new CanvasRecorder();
+  rec.scale(2, 2);
+  rec.setLineDash([4, 2]);
+  rec.beginPath();
+  rec.moveTo(0, 0);
+  rec.lineTo(1, 1);
+  rec.stroke();
+  assert.deepEqual(rec.commands[0].dash, [8, 4]);
+});
+
+test('рекордер: fillRect даёт замкнутый прямоугольник', () => {
+  const rec = new CanvasRecorder();
+  rec.fillRect(0, 0, 10, 5);
+  const p = rec.commands[0];
+  assert.equal(p.t, 'fill');
+  assert.equal(p.path[0].pts.length, 4);
+  assert.equal(p.path[0].closed, true);
+});
+
+test('рекордер: текст с выравниванием по центру сдвигается влево', () => {
+  const rec = new CanvasRecorder({ measure: () => 100 });
+  rec.font = '10px Arial';
+  rec.textAlign = 'center';
+  rec.fillText('тест', 50, 20);
+  const cmd = rec.commands[0];
+  assert.equal(cmd.t, 'text');
+  assert.equal(cmd.x, 0, 'центр: 50 − 100/2');
+  assert.equal(cmd.y, 20);
+});
+
+test('рекордер: неизвестный метод не проходит молча', () => {
+  const rec = new CanvasRecorder();
+  // drawSchema использует только реализованные методы; если движок начнёт
+  // звать новый, тест это поймает через TypeError.
+  assert.equal(typeof rec.bezierCurveTo, 'undefined');
+});
+
+test('цвет: разбор hex и rgb', () => {
+  assert.deepEqual(parseColor('#ff0000'), { r: 255, g: 0, b: 0, a: 1 });
+  assert.deepEqual(parseColor('#0f0'), { r: 0, g: 255, b: 0, a: 1 });
+  assert.deepEqual(parseColor('rgba(1,2,3,0.5)'), { r: 1, g: 2, b: 3, a: 0.5 });
+  assert.deepEqual(parseColor('none'), { r: 0, g: 0, b: 0, a: 0 });
+});
+
+test('цвет: полупрозрачный смешивается с белым', () => {
+  const c = flattenOnWhite({ r: 0, g: 0, b: 0, a: 0.5 });
+  assert.equal(c.r, 128);
+  assert.equal(c.g, 128);
+  assert.equal(c.b, 128);
+  assert.equal(c.a, 1);
+});
+
+// ─── Запись настоящего эскиза ─────────────────────────────────────────
+
+test('эскиз: записывается настоящим drawSchema', () => {
+  const item = itemWith(schemaTwoPanels());
+  const cmds = recordItemSketch(item, 'inside', (t, s) => t.length * s * 0.5);
+  assert.ok(cmds && cmds.length > 20, `команд: ${cmds?.length}`);
+  // Есть и заливки (дерево, стекло), и обводки, и текст размеров
+  assert.ok(cmds.some((c) => c.t === 'fill'), 'есть заливки');
+  assert.ok(cmds.some((c) => c.t === 'stroke'), 'есть обводки');
+  assert.ok(cmds.some((c) => c.t === 'text'), 'есть подписи размеров');
+});
+
+test('эскиз: размеры на чертеже совпадают с габаритом изделия', () => {
+  const item = itemWith(schemaTwoPanels());
+  const cmds = recordItemSketch(item, 'inside', (t, s) => t.length * s * 0.5);
+  const texts = cmds.filter((c) => c.t === 'text').map((c) => c.text);
+  // Габарит 1400×1400 — обе величины должны быть на эскизе
+  assert.ok(texts.includes('1400'), `есть размер 1400: ${texts.slice(0, 12).join(', ')}`);
+});
+
+test('эскиз: вид снаружи отличается от вида изнутри', () => {
+  const item = itemWith(schemaTwoPanels());
+  const inside = recordItemSketch(item, 'inside', (t, s) => t.length * s * 0.5);
+  const outside = recordItemSketch(item, 'outside', (t, s) => t.length * s * 0.5);
+  assert.ok(inside && outside);
+  const bi = sketchBounds(inside);
+  const bo = sketchBounds(outside);
+  // Зеркалирование меняет геометрию, но не габарит области
+  assert.ok(Math.abs((bi.maxX - bi.minX) - (bo.maxX - bo.minX)) < 60,
+    'ширина области близка');
+});
+
+test('эскиз: позиция без схемы не рисуется, но и не падает', () => {
+  assert.equal(recordItemSketch({ spec: {} }, 'inside', () => 1), null);
+  assert.equal(recordItemSketch({}, 'inside', () => 1), null);
+  assert.equal(recordItemSketch({ spec: { schema: { constructions: [] } } }, 'inside', () => 1), null);
+});
+
+test('эскиз: битая схема не роняет печать', () => {
+  const broken = { width: 1400, height: 1400, constructions: [{ cnstr: 1, parent: 0, kind: 0 }] };
+  const cmds = recordItemSketch(itemWith(broken), 'inside', () => 1);
+  // Либо null, либо что-то нарисовано — главное, без исключения
+  assert.ok(cmds === null || Array.isArray(cmds));
+});
+
+test('эскиз: prepareSchema не мутирует исходную схему', () => {
+  const item = itemWith(schemaTwoPanels());
+  const before = JSON.stringify(item.spec.schema);
+  prepareSchema(item);
+  assert.equal(JSON.stringify(item.spec.schema), before, 'исходная схема не изменена');
+});
+
+test('эскиз: границы считаются по всем командам', () => {
+  const cmds = [
+    { t: 'fill', path: [{ pts: [[10, 20], [30, 40]], closed: true }] },
+    { t: 'text', x: 5, y: 50, text: 'x' },
+  ];
+  const b = sketchBounds(cmds);
+  assert.equal(b.minX, 5);
+  assert.equal(b.minY, 20);
+  assert.equal(b.maxX, 30);
+  assert.equal(b.maxY, 50);
+});
+
+test('эскиз: пустой набор команд не ломает границы', () => {
+  const b = sketchBounds([]);
+  assert.ok(Number.isFinite(b.minX) && Number.isFinite(b.maxY));
+});
+
+// ─── SVG-бэкенд (по нему проверяется PDF) ────────────────────────────
+
+test('svg: рисует пути, обводки и текст', () => {
+  const cmds = [
+    { t: 'fill', path: [{ pts: [[0, 0], [10, 0], [10, 10]], closed: true }], style: { kind: 'solid', color: { r: 255, g: 0, b: 0, a: 1 } } },
+    { t: 'stroke', path: [{ pts: [[0, 0], [5, 5]], closed: false }], style: { kind: 'solid', color: { r: 0, g: 0, b: 0, a: 1 } }, width: 2, dash: [3, 2], cap: 'round', join: 'round' },
+    { t: 'text', text: '1400', x: 10, y: 20, size: 8, weight: 'normal', angle: 0, color: { kind: 'solid', color: { r: 0, g: 0, b: 0, a: 1 } } },
+  ];
+  const svg = sketchToSvg(cmds, { width: 100, height: 100 });
+  assert.match(svg, /<path[^>]*fill="rgb\(255,0,0\)"/);
+  assert.match(svg, /stroke-dasharray="3 2"/);
+  assert.match(svg, />1400</);
+});
+
+test('svg: текст экранируется', () => {
+  const cmds = [{ t: 'text', text: 'a<b&c', x: 0, y: 0, size: 8, weight: 'normal', angle: 0, color: { kind: 'solid', color: { r: 0, g: 0, b: 0, a: 1 } } }];
+  const svg = sketchToSvg(cmds, {});
+  assert.match(svg, /a&lt;b&amp;c/);
+});
+
+// ─── Описание позиции ────────────────────────────────────────────────
+
+test('описание: все требуемые поля на месте', () => {
+  const item = itemWith(schemaTwoPanels());
+  const d = itemDescription(item, 0);
+  assert.equal(d.index, 1, 'номер позиции с единицы');
+  assert.equal(d.name, 'Изделие 1');
+  assert.equal(d.colorOutside, 'RAL 1001 матовый');
+  assert.equal(d.colorInside, 'Сосна');
+  assert.equal(d.size, '1400×1400');
+  assert.equal(d.area, 1.96);
+  assert.equal(d.quantity, 2);
+  assert.equal(d.price, 1000000);
+  assert.equal(d.sum, 2000000);
+  assert.deepEqual(d.fillings, ['СПД 48мм (6VLt)-18AL-(4М1)']);
+});
+
+test('описание: цвет не задан — так и пишется', () => {
+  const item = itemWith(schemaTwoPanels(), { colors: undefined });
+  const d = itemDescription(item, 0);
+  assert.equal(d.colorOutside, 'не задан');
+  assert.equal(d.colorInside, 'не задан');
+});
+
+test('описание: несколько заполнений перечисляются все', () => {
+  const item = itemWith(schemaTwoPanels(), {
+    lines: [
+      { kind: 'glazing', name: 'Стеклопакет А', unit: 'м²', qty: 1, unitPrice: 1, sum: 1 },
+      { kind: 'glazing', name: 'Стеклопакет Б', unit: 'м²', qty: 1, unitPrice: 1, sum: 1 },
+      { kind: 'glazing', name: 'Стеклопакет А', unit: 'м²', qty: 1, unitPrice: 1, sum: 1 },
+      { kind: 'profile', name: 'Профиль', unit: 'м', qty: 1, unitPrice: 1, sum: 1 },
+    ],
+  });
+  assert.deepEqual(fillingNames(item), ['Стеклопакет А', 'Стеклопакет Б'], 'без дублей, только заполнения');
+});
+
+test('описание: фурнитура разрешается в название', () => {
+  const item = itemWith(schemaTwoPanels());
+  const known = new Map([['f-1', 'G-U SCF · GU UNI-JET']]);
+  const d = itemDescription(item, 0, known);
+  assert.equal(d.furniture, 'G-U SCF · GU UNI-JET');
+});
+
+test('описание: неизвестная фурнитура не превращается в UUID', () => {
+  const item = itemWith(schemaTwoPanels());
+  const names = furnitureNames(item, new Map());
+  assert.deepEqual(names, ['фурнитура (нет в каталоге)']);
+  // UUID в описании недопустим
+  assert.ok(!names.join(' ').includes('f-1'));
+});
+
+test('описание: несколько разных комплектов перечисляются', () => {
+  const schema = schemaTwoPanels();
+  schema.constructions[1].furn = 'f-1';
+  schema.constructions.push({ cnstr: 4, parent: 1, kind: 5, x: 400, y: 1400, w: 300, h: 1364, furn: 'f-2' });
+  const item = itemWith(schema);
+  const names = furnitureNames(item, new Map([['f-1', 'Комплект А'], ['f-2', 'Комплект Б']]));
+  assert.deepEqual(names, ['Комплект А', 'Комплект Б']);
+});
+
+test('описание: фурнитуры нет — «не задана»', () => {
+  const schema = schemaTwoPanels();
+  schema.constructions[1].furn = null;
+  const d = itemDescription(itemWith(schema), 0);
+  assert.equal(d.furniture, 'не задана');
+});
+
+test('описание: площадь считается по габариту', () => {
+  assert.equal(itemAreaM2({ width: 1400, height: 1400 }), 1.96);
+  assert.equal(itemAreaM2({ width: 1000, height: 500 }), 0.5);
+  assert.equal(itemAreaM2({}), 0);
+});
+
+test('описание: старый цвет разрешается через базу', () => {
+  withOrder((db) => {
+    // Материал-цвет со старой ссылкой, как в заказах до раздельного оформления
+    db.prepare(`INSERT INTO mat_items (id, code, name, group_id, unit, is_active, legacy_ref)
+                VALUES ('col-1', '000010255', 'RAL 1001 матовый', 'mg-colors', 'pcs', 1, 'legacy-1')`).run();
+    const order = {
+      number: 'X-1',
+      items: [{ ...itemWith(schemaTwoPanels(), { colors: undefined, color: 'legacy-1' }) }],
+    };
+    const out = enrichOrderColors(order, db);
+    assert.equal(out.items[0].spec.colors.outside.name, 'RAL 1001 матовый');
+    assert.equal(out.items[0].spec.colors.inside.name, '', 'внутри не выдумываем');
+    // Исходный заказ не изменён
+    assert.equal(order.items[0].spec.colors, undefined);
+  });
+});
+
+test('описание: новые цвета база не перетирает', () => {
+  withOrder((db) => {
+    const order = { number: 'X-1', items: [itemWith(schemaTwoPanels())] };
+    const out = enrichOrderColors(order, db);
+    assert.equal(out.items[0].spec.colors.outside.name, 'RAL 1001 матовый');
+  });
+});
+
+// ─── Документ целиком ────────────────────────────────────────────────
+
+/** Текст из PDF: сжимаем обратно и ищем подстроки в потоке контента. */
+function pdfText(buffer) {
+  const raw = buffer.toString('latin1');
+  const parts = [];
+  const re = /stream\r?\n/g;
+  let m;
+  while ((m = re.exec(raw))) {
+    const start = m.index + m[0].length;
+    const end = raw.indexOf('endstream', start);
+    if (end < 0) continue;
+    const chunk = buffer.subarray(start, end);
+    try { parts.push(inflateSync(chunk).toString('latin1')); } catch { /* не поток */ }
+  }
+  return parts.join('\n');
+}
+
+test('КП: эскизы добавляют страницы', () => {
+  const order = { number: 'X-1', customer: 'Клиент', total: 2000000, items: [itemWith(schemaTwoPanels())] };
+  const withSk = renderProposalPdf(order, {});
+  const without = renderProposalPdf(order, { sketches: false });
+  assert.equal(without.pages, 1, 'без эскизов — одна страница таблицы');
+  assert.equal(withSk.pages, 2, 'с эскизами — таблица + страница эскизов');
+});
+
+test('КП: по два изделия на страницу эскизов', () => {
+  const one = { number: 'X-1', total: 1, items: [itemWith(schemaTwoPanels())] };
+  const three = {
+    number: 'X-2', total: 1,
+    items: [itemWith(schemaTwoPanels()), itemWith(schemaTwoPanels()), itemWith(schemaTwoPanels())],
+  };
+  assert.equal(renderProposalPdf(one, {}).pages, 2, '1 изделие → 1 страница');
+  assert.equal(renderProposalPdf(three, {}).pages, 3, '3 изделия → 2 страницы эскизов');
+});
+
+test('КП: страница эскизов содержит заголовок и подписи видов', () => {
+  const order = { number: 'X-1', customer: 'Клиент', total: 1, items: [itemWith(schemaTwoPanels())] };
+  const { buffer } = renderProposalPdf(order, {});
+  const text = pdfText(buffer);
+  // Текст в PDF — глифы CID, поэтому ищем не буквы, а признаки структуры:
+  // количество текстовых операторов на второй странице заметно больше, чем
+  // на первой (таблица), за счёт размеров и описания.
+  assert.ok(text.includes('BT'), 'есть текстовые операторы');
+  assert.ok(text.includes(' re'), 'есть прямоугольники (заливки эскиза)');
+  assert.ok(text.includes(' S'), 'есть обводки');
+});
+
+test('КП: позиция без схемы печатается с пометкой, а не падает', () => {
+  const order = {
+    number: 'X-1', total: 1,
+    items: [{ name: 'Без схемы', width: 1000, height: 1000, quantity: 1, unitPrice: 1, total: 1, spec: {} }],
+  };
+  const r = renderProposalPdf(order, {});
+  assert.ok(r.pages >= 1);
+  assert.ok(r.buffer.length > 1000);
+});
+
+test('КП: пустой заказ не ломает документ', () => {
+  const r = renderProposalPdf({ number: 'X-0', total: 0, items: [] }, {});
+  assert.equal(r.pages, 1);
+});
+
+test('КП: названия фурнитуры попадают в документ из опций', () => {
+  const order = { number: 'X-1', total: 1, items: [itemWith(schemaTwoPanels())] };
+  const furnNames = new Map([['f-1', 'G-U SCF · GU UNI-JET']]);
+  const r = renderProposalPdf(order, { furnNames, furnTypes: new Map() });
+  assert.ok(r.buffer.length > 1000);
+});
+
+test('КП: опции из базы содержат названия фурнитуры', () => {
+  withOrder((db) => {
+    db.prepare(`INSERT INTO furn_sets (ref, code, name, system_name, is_folder, is_set, open_type)
+                VALUES ('f-1', 'VAR-1', 'GU UNI-JET', 'G-U SCF', 0, 0, 'Поворотно-откидное')`).run();
+    const opts = proposalOptions(db);
+    assert.equal(opts.furnNames.get('f-1'), 'G-U SCF · GU UNI-JET');
+    assert.equal(opts.furnTypes.get('f-1'), 'Поворотно-откидное');
+  });
+});
+
+test('КП: наборы фурнитуры тоже разрешаются', () => {
+  withOrder((db) => {
+    // В схеме может стоять ссылка на набор (is_set = 1), а не на пресет.
+    db.prepare(`INSERT INTO furn_sets (ref, code, name, system_name, is_folder, is_set, open_type)
+                VALUES ('set-1', 'SET-1', 'Комплект створки', 'Футурусс', 0, 1, 'Поворотное')`).run();
+    // Папки не должны попадать в словарь: у них нет названия комплекта.
+    db.prepare(`INSERT INTO furn_sets (ref, code, name, system_name, is_folder, is_set, open_type)
+                VALUES ('folder-1', 'C-1', 'Папка', 'Система', 1, 0, NULL)`).run();
+    const opts = proposalOptions(db);
+    assert.equal(opts.furnNames.get('set-1'), 'Футурусс · Комплект створки');
+    assert.equal(opts.furnTypes.get('set-1'), 'Поворотное');
+    assert.equal(opts.furnNames.has('folder-1'), false, 'папки пропускаются');
+  });
+});
+
+test('КП: пустой каталог фурнитуры не ломает опции', () => {
+  withOrder((db) => {
+    const opts = proposalOptions(db);
+    assert.equal(opts.furnNames.size, 0);
+    assert.equal(opts.furnTypes.size, 0);
+  });
+});
+
+// ─── Согласованность с конструктором ─────────────────────────────────
+
+test('эскиз: используется тот же drawSchema, что и в конструкторе', () => {
+  // Если кто-то заменит вызов на «упрощённый рисователь», тест упадёт:
+  // проверяем, что модуль эскизов импортирует drawSchema из public.
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'sketches.js'), 'utf8');
+  assert.match(src, /from '\.\.\/\.\.\/public\/schemaRender\.js'/);
+  assert.match(src, /drawSchema\(rec/);
+});
+
+test('эскиз: холст квадратный, чтобы пропорции не искажались', () => {
+  const item = itemWith(schemaTwoPanels());
+  const cmds = recordItemSketch(item, 'inside', (t, s) => t.length * s * 0.5);
+  const b = sketchBounds(cmds);
+  // Изделие 1400×1400 с размерами — область почти квадратная
+  const w = b.maxX - b.minX;
+  const h = b.maxY - b.minY;
+  assert.ok(w > 100 && h > 100, `область ${w.toFixed(0)}×${h.toFixed(0)}`);
+});

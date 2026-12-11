@@ -1,5 +1,5 @@
-﻿import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=340';
+import { api, money, el } from './lib.js';
+import { normalizeRule } from './cnnRules.js?v=341';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=340';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=340';
+} from './schemaBuilder.js?v=341';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=341';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=340';
+} from './elementSpec.js?v=341';
 
 const state = {
   catalog: null,
@@ -6476,8 +6476,12 @@ function renderOrderDetail(o) {
     box.append(details);
   }
   // Печатные формы и выгрузка (блок 12)
+  // КП по умолчанию идёт с эскизами изделий: по ним заказчик видит, что
+  // именно заказывает. Компактный вариант без эскизов — отдельной ссылкой,
+  // он нужен, когда важна длина документа (например, письмо на 40 позиций).
   box.append(el('div', { class: 'actions print-actions' },
-    el('a', { class: 'primary', href: `/api/orders/${o.number}/pdf`, target: '_blank' }, 'КП (PDF)'),
+    el('a', { class: 'primary', href: `/api/orders/${o.number}/pdf`, target: '_blank' }, 'КП с эскизами'),
+    el('a', { class: 'ghost', href: `/api/orders/${o.number}/pdf?sketches=0`, target: '_blank' }, 'КП без эскизов'),
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/spec.pdf`, target: '_blank' }, 'Спецификация'),
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/glass.pdf`, target: '_blank' }, 'Стеклопакеты'),
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/export.csv` }, 'CSV для Excel')));
