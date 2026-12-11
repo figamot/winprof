@@ -200,9 +200,11 @@ export function enrichOrderColors(order, db) {
  * @param {'inside'|'outside'} view
  * @param {(text: string, sizePt: number) => number} measure — измеритель текста
  * @param {Map<string,string>} [handleSvg] — ref ручки → SVG-путь из базы
+ * @param {Map<string,string>} [furnTypes] — ref пресета фурнитуры → тип открывания
+ * @param {Set<string>} [knownFurn] — ссылки пресетов, которые есть в каталоге
  * @returns {Array<object>|null} команды или null, если схемы нет
  */
-export function recordItemSketch(item, view, measure, handleSvg = null) {
+export function recordItemSketch(item, view, measure, handleSvg = null, furnTypes = null, knownFurn = null) {
   const schema = prepareSchema(item);
   if (!schema) return null;
   const rec = new CanvasRecorder({ measure });
@@ -214,7 +216,14 @@ export function recordItemSketch(item, view, measure, handleSvg = null) {
       margin: 30,
       view,
       palette: itemPalette(item),
-      furnOpenTypes: furnOpenTypes(item),
+      // Тип открывания решает, сколько треугольников рисовать на створке:
+      // у поворотно-откидной их два (поворот и откидывание), у поворотной
+      // один. Без этой карты движок считает створку поворотной и рисует один
+      // треугольник — эскиз расходился с конструктором.
+      furnOpenTypes: furnOpenTypes(item, furnTypes),
+      // Тот же набор, что у конструктора: ссылка на удалённый из каталога
+      // пресет считается отсутствующей фурнитурой, и треугольника нет.
+      knownFurn: knownFurn || null,
       // Ручка из базы визуализации: тот же контур, что в конструкторе.
       handleSvg: handleSvg || null,
     });
@@ -288,7 +297,8 @@ export function sketchBounds(commands) {
  * @param {number} box.yTop — верх области, pt
  * @param {number} box.w — ширина области, pt
  * @param {number} box.h — высота области, pt
- * @param {Map<string,string>} [box.furnTypes]
+ * @param {Map<string,string>} [box.furnTypes] — ref пресета → тип открывания
+ * @param {Set<string>} [box.knownFurn] — ссылки пресетов, которые есть в каталоге
  * @param {Map<string,string>} [box.handleSvg] — ref ручки → SVG-путь из базы
  * @returns {boolean} удалось ли нарисовать
  */
@@ -302,7 +312,8 @@ export function drawItemSketches(page, item, box) {
   // Сначала записываем оба вида: общий масштаб считаем по их суммарным
   // границам, иначе чертежи в двух рамках были бы разного размера.
   const views = ['inside', 'outside'].map((view) => {
-    const cmds = recordItemSketch(item, view, measure, box.handleSvg ?? null);
+    const cmds = recordItemSketch(item, view, measure,
+      box.handleSvg ?? null, box.furnTypes ?? null, box.knownFurn ?? null);
     return cmds ? { view, cmds, b: sketchBounds(cmds) } : null;
   }).filter(Boolean);
   if (!views.length) return false;

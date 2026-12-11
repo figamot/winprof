@@ -1410,12 +1410,18 @@ export function proposalOptions(db) {
   const furnNames = new Map();
   const furnTypes = new Map();
   const handleSvg = new Map();
+  // Ссылки ПРЕСЕТОВ (is_set = 0) — ровно то, что конструктор считает
+  // известной фурнитурой. Чертёж по этому набору отличает «фурнитура задана»
+  // от «ссылка устарела»: у створки с удалённым пресетом не должно быть
+  // треугольников открывания. Наборы (is_set = 1) в этот набор не входят —
+  // их в конструкторе выбрать нельзя, поэтому и ссылка на них невалидна.
+  const furnPresets = new Set();
   try {
     // Берём все непустые узлы каталога, а не только пресеты: в схеме может
     // оказаться ссылка и на пресет (is_set = 0), и на сам набор (is_set = 1).
     // Папки пропускаем — у них нет ни состава, ни типа открывания.
     const rows = db.prepare(`
-      SELECT ref, code, name, system_name, open_type
+      SELECT ref, code, name, system_name, open_type, is_set
         FROM furn_sets
        WHERE is_folder = 0
     `).all();
@@ -1426,6 +1432,7 @@ export function proposalOptions(db) {
       const label = p.system_name ? `${p.system_name} · ${p.name}` : p.name;
       furnNames.set(p.ref, label);
       if (p.open_type) furnTypes.set(p.ref, p.open_type);
+      if (!p.is_set) furnPresets.add(p.ref);
     }
   } catch {
     // Каталог фурнитуры может быть не импортирован — печатаем без названий.
@@ -1442,7 +1449,7 @@ export function proposalOptions(db) {
   } catch {
     // Таблицы визуализации может не быть — эскиз напечатается без ручки.
   }
-  return { furnNames, furnTypes, handleSvg };
+  return { furnNames, furnTypes, furnPresets, handleSvg };
 }
 
 export function createServer(db) {

@@ -310,7 +310,7 @@ const SKETCH_LABEL_GAP = 12;
  *
  * @returns {number} y нижней границы блока
  */
-function drawItemBlock(page, item, index, yTop, desc, furnTypes, handleSvg) {
+function drawItemBlock(page, item, index, yTop, desc, furnTypes, handleSvg, knownFurn) {
   const left = MARGIN;
   const width = PAGE_W - 2 * MARGIN;
   const bottom = yTop - SKETCH_BLOCK_H;
@@ -343,7 +343,7 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes, handleSvg) {
   const sketchH = SKETCH_BLOCK_H - SKETCH_TITLE_H - SKETCH_TOP_GAP - SKETCH_DESC_H - pad;
 
   const drew = drawItemSketches(page, item, {
-    x: inner, yTop: sketchTop, w: innerW, h: sketchH, furnTypes, handleSvg,
+    x: inner, yTop: sketchTop, w: innerW, h: sketchH, furnTypes, handleSvg, knownFurn,
   });
 
   // Описание начинается от нижней границы блока и растёт вниз от своего верха.
@@ -408,7 +408,7 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes, handleSvg) {
  * Отдельные страницы, а не колонка в таблице: эскиз с размерами требует
  * места, иначе размерные линии и подписи полостей становятся нечитаемыми.
  */
-function sketchPages(order, furnTypes, furnNames, handleSvg) {
+function sketchPages(order, furnTypes, furnNames, handleSvg, knownFurn) {
   const items = order.items ?? [];
   if (!items.length) return [];
   const pages = [];
@@ -436,7 +436,7 @@ function sketchPages(order, furnTypes, furnNames, handleSvg) {
       for (let i = 0; i < chunk.length; i += 1) {
         const idx = start + i;
         const desc = itemDescription(chunk[i], idx, furnNames);
-        y = drawItemBlock(page, chunk[i], idx, y, desc, furnTypes, handleSvg);
+        y = drawItemBlock(page, chunk[i], idx, y, desc, furnTypes, handleSvg, knownFurn);
         y -= SKETCH_BLOCK_GAP;
       }
     });
@@ -511,7 +511,8 @@ export function renderProposalPdf(order, opts = {}) {
     cards,
     totals: [['ИТОГО:', `${formatCents(order.total)} ₽`]],
     extraPages: withSketches
-      ? sketchPages(enriched, opts.furnTypes ?? null, opts.furnNames ?? null, opts.handleSvg ?? null)
+      ? sketchPages(enriched, opts.furnTypes ?? null, opts.furnNames ?? null,
+        opts.handleSvg ?? null, opts.furnPresets ?? null)
       : [],
     fontPath: opts.fontPath,
   });

@@ -19,7 +19,7 @@ import { renderProposalPdf } from '../src/print/documents.js';
 import { proposalOptions } from '../src/app/server.js';
 import {
   itemDescription, fillingNames, itemAreaM2, furnitureNames,
-  recordItemSketch, sketchBounds, prepareSchema, enrichOrderColors, PRINT_ENGINE,
+  recordItemSketch, sketchBounds, prepareSchema, enrichOrderColors, furnOpenTypes, PRINT_ENGINE,
 } from '../src/print/sketches.js';
 import { applyConstructiveFromDb } from '../src/store/constructive.js';
 import { paintSketch } from '../src/print/sketchPdf.js';
@@ -931,4 +931,78 @@ test('КП: QR-кода в форме нет', () => {
   // Сам модуль QR удалён из проекта.
   assert.ok(!existsSync(join(import.meta.dirname, '..', 'src', 'print', 'qr.js')),
     'src/print/qr.js удалён');
+});
+
+test('эскиз: поворотно-откидная створка — два треугольника, как в конструкторе', () => {
+  // Дефект: в КП на створке был ОДИН треугольник, а в конструкторе два.
+  // Причина — в recordItemSketch не передавалась карта типов открывания, и
+  // движок считал створку поворотной. Тип открывания — свойство ПРЕСЕТА
+  // фурнитуры, а в схеме хранится только ссылка на пресет.
+  const furnRef = 'preset-tilt-turn';
+  const furnTypes = new Map([[furnRef, 'ПоворотноОткидное']]);
+  const item = itemWith(schemaWithHandle());
+  item.spec.schema.constructions[1].furn = furnRef;
+  const measure = (t, s) => t.length * s * 0.5;
+
+  const withTypes = recordItemSketch(item, 'inside', measure, null, furnTypes, new Set([furnRef]));
+  const without = recordItemSketch(item, 'inside', measure, null, null, null);
+  assert.ok(withTypes && without, 'эскизы записаны');
+
+  // Треугольники — один штрих цвета TRI_STROKE (rgba(40,40,40,0.75)); подпути
+  // считаем по числу линий: у поворотной 3 (два луча + основание), у
+  // поворотно-откидной 6.
+  const triSubpaths = (cmds) => {
+    const tri = cmds.filter((c) => c.t === 'stroke' && c.style && c.style.kind === 'solid'
+      && c.style.color.r === 40 && c.style.color.g === 40 && c.style.color.b === 40);
+    return tri[0]?.path.length ?? 0;
+  };
+  assert.equal(triSubpaths(withTypes), 6, 'с картой типов — два треугольника');
+  assert.equal(triSubpaths(without), 3, 'без карты — один треугольник');
+});
+
+test('эскиз: тип открывания берётся из каталога пресетов', () => {
+  // furnOpenTypes дополняет карту из справочника: в самой схеме open_type
+  // обычно не сохраняется (в заказах это поле пустое).
+  const item = itemWith(schemaWithHandle());
+  const schema = item.spec.schema;
+  schema.constructions[1].furn = 'preset-1';
+
+  const known = new Map([['preset-1', 'ПоворотноОткидное']]);
+  const types = furnOpenTypes(item, known);
+  assert.equal(types.get('preset-1'), 'ПоворотноОткидное', 'тип из справочника');
+
+  // А если тип записан прямо в схеме — он главнее справочника.
+  schema.constructions[1].open_type = 'Поворотное';
+  const types2 = furnOpenTypes(item, known);
+  assert.equal(types2.get('preset-1'), 'Поворотное', 'тип из схемы главнее');
+});
+
+test('эскиз: устаревшая ссылка на фурнитуру гасит треугольники', () => {
+  // Ссылка на пресет, которого нет в каталоге, — это «фурнитура не задана»:
+  // треугольника быть не должно, как и в конструкторе.
+  const item = itemWith(schemaWithHandle());
+  const schema = item.spec.schema;
+  schema.constructions[1].furn = 'preset-deleted';
+  schema.constructions[1].open_type = 'ПоворотноОткидное';
+  const measure = (t, s) => t.length * s * 0.5;
+
+  const known = recordItemSketch(item, 'inside', measure, null, null, new Set(['preset-deleted']));
+  const stale = recordItemSketch(item, 'inside', measure, null, null, new Set(['other-preset']));
+  assert.ok(known && stale, 'эскизы записаны');
+
+  const triSubpaths = (cmds) => {
+    const tri = cmds.filter((c) => c.t === 'stroke' && c.style && c.style.kind === 'solid'
+      && c.style.color.r === 40 && c.style.color.g === 40 && c.style.color.b === 40);
+    return tri[0]?.path.length ?? 0;
+  };
+  assert.ok(triSubpaths(known) > 0, 'известный пресет — треугольники есть');
+  assert.equal(triSubpaths(stale), 0, 'устаревшая ссылка — треугольников нет');
+});
+
+test('proposalOptions: furnPresets — только пресеты, не наборы', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'app', 'server.js'), 'utf8');
+  // Конструктор считает известной фурнитурой только пресеты (is_set = 0):
+  // набор выбрать нельзя, поэтому ссылка на него невалидна.
+  assert.match(src, /if \(!p\.is_set\) furnPresets\.add\(p\.ref\)/, 'пресеты отделены от наборов');
+  assert.match(src, /furnPresets/, 'набор пресетов возвращается');
 });
