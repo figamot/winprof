@@ -9,7 +9,7 @@ import {
   KIND_SASH, PROFILE_WIDTHS, resolvePalette, shadeHex, onlayLook, woodLook,
   cornerOptions, ringPolysForJoint, onlayOutlineOptions,
   CORNER_H_LONG, CORNER_V_LONG, CORNER_MITER,
-} from './schemaBuilder.js?v=341';
+} from './schemaBuilder.js?v=342';
 
 // Геометрия подписей размеров. Объявлена до drawSchema: от неё зависит расчёт
 // отступов холста под размерные линии.
@@ -27,8 +27,11 @@ const DIM_TEXT_GAP = 5;
 // добавляется габарит «в сборе» и размеры доборов.
 const DIM_STEP_EXTRA = 15;
 const DIM_ARROW_HALF = 3;
-// Длина засечки на конце размерной линии (перпендикулярно линии), px
-const DIM_TICK_LEN = 20;
+// Длина засечки на конце размерной линии (перпендикулярно линии), px.
+// 10 px: длинные засечки в 20 px на эскизе в КП выглядели как кресты и
+// забивали сам чертёж — при уменьшении шрифта размеров они стали заметнее
+// подписей.
+const DIM_TICK_LEN = 10;
 // Отступ ТЕКСТА размера от края рамы. Текст стоит над размерной линией
 // (горизонтальные) или слева от неё (вертикальные), поэтому сама линия
 // отодвигается дальше на DIM_TEXT_GAP.

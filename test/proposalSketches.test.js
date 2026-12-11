@@ -10,7 +10,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 
@@ -834,10 +834,12 @@ test('КП: шапка эскизов без счётчика позиций', (
   assert.ok(!/поз\.`/.test(src), 'счётчика позиций в шапке нет');
 });
 
-test('КП: колонтитул без упоминания рублей', () => {
+test('КП: подписи в колонтитуле нет', () => {
   const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'documents.js'), 'utf8');
   assert.ok(!/footer: 'Цены в рублях/.test(src), 'валюты в колонтитуле нет');
-  assert.match(src, /footer: 'Расчёт в целых копейках\.'/, 'подпись колонтитула на месте');
+  assert.ok(!/footer: 'Расчёт в целых копейках/.test(src), 'подписи о копейках нет');
+  // В КП footer не задан вовсе; строка номеров страниц печатается всегда.
+  assert.match(src, /if \(d\.footer\) p\.text/, 'пустой колонтитул не рисует текст');
 });
 
 test('КП: эскиз начинается ниже подчёркивания заголовка позиции', () => {
@@ -913,4 +915,20 @@ test('CanvasRecorder: fill(path) рисует внешний путь', () => {
   assert.equal(rec.commands.length, 1);
   assert.equal(rec.commands[0].t, 'fill');
   assert.equal(rec.commands[0].path[0].pts.length, 3);
+});
+
+test('эскиз: засечки размеров вдвое короче прежних', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', 'public', 'schemaRender.js'), 'utf8');
+  const m = /const DIM_TICK_LEN = (\d+)/.exec(src);
+  assert.ok(m, 'константа длины засечки на месте');
+  assert.equal(Number(m[1]), 10, 'длина засечки 10 px вместо 20');
+});
+
+test('КП: QR-кода в форме нет', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'print', 'documents.js'), 'utf8');
+  assert.ok(!/qrText/.test(src), 'параметра QR нет');
+  assert.ok(!/qrMatrix/.test(src), 'генератор QR не подключается');
+  // Сам модуль QR удалён из проекта.
+  assert.ok(!existsSync(join(import.meta.dirname, '..', 'src', 'print', 'qr.js')),
+    'src/print/qr.js удалён');
 });

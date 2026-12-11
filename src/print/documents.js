@@ -6,24 +6,18 @@
  *   renderGlassSpecificationPdf(order) спецификация стеклопакетов
  *
  * Все формы: шапка с реквизитами, таблица с пагинацией (шапка таблицы
- * повторяется), итоги, QR-код с идентификатором заказа, номера страниц.
+ * повторяется), итоги, номера страниц.
  */
 
-import { formatCents, fromCents } from '../core/money.js';
+import { formatCents } from '../core/money.js';
 import { aggregateOrderSpec } from '../core/specAggregate.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
 import { PdfDocument, INK, MARGIN, PAGE_H, PAGE_W, tableLayout, fitText } from './pdfCore.js';
-import { qrMatrix } from './qr.js';
 import { drawItemSketches, enrichOrderColors, itemAreaM2, itemDescription, PRINT_ENGINE } from './sketches.js';
 
 const TABLE_TOP_GAP = 14;
 const ROW_H = 15;
 const FOOTER_Y = MARGIN - 6;
-
-/** Текст QR: только ASCII, чтобы любой сканер прочитал однозначно. */
-export function orderQrPayload(order) {
-  return `OKNAPROFI;ORDER=${order.number};TOTAL=${fromCents(order.total)};CUR=RUB`;
-}
 
 /**
  * Общий генератор табличного документа.
@@ -33,14 +27,11 @@ export function orderQrPayload(order) {
  * @param {Array<{key,label,width,align?,size?}>} d.columns
  * @param {Array<object>} d.rows                    объекты с ключами колонок
  * @param {Array<[string,string]>} [d.totals]       итоги внизу
- * @param {string} [d.qrText]                       текст для QR
  * @param {string} [d.fontPath]
  */
 export function renderTableDocument(d) {
   const doc = new PdfDocument(d.fontPath);
   const cols = tableLayout(d.columns);
-  const qr = d.qrText ? qrMatrix(d.qrText, 'M') : null;
-  const qrSize = 78;
   const left = MARGIN;
   const width = PAGE_W - 2 * MARGIN;
 
@@ -102,18 +93,8 @@ export function renderTableDocument(d) {
 
   let page = doc.page();
   let y = pageHeader(page, false);
-  if (qr) {
-    // QR в правом верхнем углу первой страницы. Резервируем под него полосу
-    // справа: иначе он наезжает на заголовки колонок «Цена, ₽» и «Сумма, ₽»,
-    // когда таблица начинается высоко (в заказе одна позиция).
-    page.qr(PAGE_W - MARGIN - qrSize, PAGE_H - MARGIN - qrSize + 4, qrSize, qr.modules);
-    page.text(PAGE_W - MARGIN - qrSize / 2, PAGE_H - MARGIN - qrSize - 6, 7, 'QR заказа', 'center', INK.muted);
-  }
   y -= TABLE_TOP_GAP;
-  // Заголовок таблицы начинаем ниже QR, если тот занимает верхнюю полосу:
-  // иначе подписи колонок попадают под код.
-  const tableTop = qr ? Math.min(y, PAGE_H - MARGIN - qrSize - 14) : y;
-  y = tableHeader(page, tableTop);
+  y = tableHeader(page, y);
 
   const footerReserve = (d.totals?.length ?? 0) * 14 + 40;
   let rowIndex = 0;
@@ -249,16 +230,19 @@ export function renderTableDocument(d) {
     build(p, doc);
   }
 
-  // Нижние колонтитулы с номерами страниц
+  // Нижние колонтитулы с номерами страниц.
+  //
+  // Слева подпись печатается, только если она задана: пустой колонтитул
+  // оставляет строку номеров страниц и не рисует лишнего текста.
   const total = doc.pages.length;
   doc.pages.forEach((p, i) => {
     // Тонкая линия над колонтитулом отделяет его от содержимого.
     p.line(left, FOOTER_Y + 9, left + width, FOOTER_Y + 9, 0.5, 0, INK.line);
-    p.text(left, FOOTER_Y, 7.5, d.footer ?? 'Сформировано в ОкнаПрофи', 'left', INK.muted);
+    if (d.footer) p.text(left, FOOTER_Y, 7.5, d.footer, 'left', INK.muted);
     p.text(PAGE_W - MARGIN, FOOTER_Y, 7.5, `Стр. ${i + 1} из ${total}`, 'right', INK.muted);
   });
 
-  // ops — операторы страниц: для проверок (QR, повтор шапки) без разбора сжатого потока
+  // ops — операторы страниц: для проверок (повтор шапки) без разбора сжатого потока
   return { buffer: doc.toBuffer(), pages: total, ops: doc.pages.map((p) => p.ops) };
 }
 
@@ -529,10 +513,6 @@ export function renderProposalPdf(order, opts = {}) {
     extraPages: withSketches
       ? sketchPages(enriched, opts.furnTypes ?? null, opts.furnNames ?? null, opts.handleSvg ?? null)
       : [],
-    qrText: orderQrPayload(order),
-    // Подпись колонтитула: без упоминания рублей — валюту видно в шапке
-    // таблицы, а внизу она только занимала место.
-    footer: 'Расчёт в целых копейках.',
     fontPath: opts.fontPath,
   });
 }
@@ -645,7 +625,6 @@ export function renderSpecificationPdf(order, opts = {}) {
         totals: [['Итого материалов:', `${formatCents(summaryTotal)} ₽`]],
       }]
       : [],
-    qrText: orderQrPayload(order),
     footer: 'Спецификация материалов и фурнитуры.',
     fontPath: opts.fontPath,
   });
@@ -711,7 +690,6 @@ export function renderGlassSpecificationPdf(order, opts = {}) {
     ],
     rows,
     totals: [['Площадь, м²:', area.toFixed(3)], ['Итого по стеклопакетам:', `${formatCents(sum)} ₽`]],
-    qrText: orderQrPayload(order),
     footer: 'Размер — по световому проёму заполнения.',
     fontPath: opts.fontPath,
   });

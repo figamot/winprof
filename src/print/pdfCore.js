@@ -3,7 +3,7 @@
  *
  * PDF 1.7: встроенный TrueType (весь файл, FlateDecode), композитный шрифт
  * Type0/Identity-H, текст как глифы UTF-16BE. Кириллица работает без внешних
- * библиотек. Фигуры — векторные (прямоугольники, линии, QR-модули).
+ * библиотек. Фигуры — векторные (прямоугольники, линии, кривые).
  *
  * Использование: const doc = new PdfDocument(); doc.page(p => { p.text(...) });
  * затем doc.toBuffer().
@@ -232,28 +232,6 @@ export class PageCanvas {
     }
   }
 
-  /**
-   * QR-код векторно: тёмные модули — прямоугольники, по строке объединены в полосы.
-   * @param {boolean[][]} modules
-   */
-  qr(x, y, sizePt, modules) {
-    const n = modules.length;
-    const m = sizePt / n;
-    const parts = [];
-    for (let r = 0; r < n; r += 1) {
-      let c = 0;
-      while (c < n) {
-        if (!modules[r][c]) { c += 1; continue; }
-        let end = c;
-        while (end + 1 < n && modules[r][end + 1]) end += 1;
-        const px = x + c * m;
-        const py = y + sizePt - (r + 1) * m;
-        parts.push(`${px.toFixed(2)} ${py.toFixed(2)} ${((end - c + 1) * m).toFixed(2)} ${m.toFixed(2)} re`);
-        c = end + 1;
-      }
-    }
-    if (parts.length) this.ops.push(`0 g ${parts.join(' ')} f`);
-  }
 }
 
 /**

@@ -9,11 +9,10 @@ import { computeGeometry } from '../src/core/geometry.js';
 import { buildSpecification } from '../src/core/specification.js';
 import { PdfDocument, PageCanvas, fitText, findSystemFont } from '../src/print/pdfCore.js';
 import { TrueTypeFont } from '../src/print/ttf.js';
-import { renderProposalPdf, renderSpecificationPdf, renderGlassSpecificationPdf, renderTableDocument, orderQrPayload, glassRows, specificationRows } from '../src/print/documents.js';
+import { renderProposalPdf, renderSpecificationPdf, renderGlassSpecificationPdf, renderTableDocument, glassRows, specificationRows } from '../src/print/documents.js';
 import { renderOrderCsv, csvField } from '../src/print/csv.js';
 import { aggregateOrderSpec } from '../src/core/specAggregate.js';
 import { formatCents, fromCents } from '../src/core/money.js';
-import { qrMatrix, checkQrStructure } from '../src/print/qr.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
@@ -111,31 +110,10 @@ test('PDF: структура документа валидна (xref, %%EOF)', 
   assertValidXref(doc.toBuffer());
 });
 
-test('QR: матрица соответствует стандарту (финдеры, тайминг, формат)', () => {
-  for (const [t, ecc] of [['OP-000001', 'L'], ['OP-000001', 'M'], ['https://example.org/x', 'M'], ['Hello, world!', 'Q'], ['OKNAPROFI;ORDER=OP-000001;TOTAL=1.00;CUR=RUB', 'H']]) {
-    const q = qrMatrix(t, ecc);
-    assert.deepEqual(checkQrStructure(q), [], `${ecc} :: ${t}`);
-  }
-});
 
-test('QR: повреждённая матрица обнаруживается', () => {
-  const q = qrMatrix('OP-000001', 'M');
-  q.modules[0][0] = !q.modules[0][0];
-  assert.ok(checkQrStructure(q).length > 0);
-});
 
-test('QR: пустой и слишком длинный текст отклоняются', () => {
-  assert.throws(() => qrMatrix(''), /пустой/);
-  assert.throws(() => qrMatrix('x'.repeat(1001)), /1000/);
-});
 
-test('QR-payload заказа: только ASCII, содержит номер и сумму', () => {
-  const p = orderQrPayload({ number: 'OP-000007', total: 1152800 });
-  assert.match(p, /^OKNAPROFI;ORDER=OP-000007;TOTAL=11528\.00;CUR=RUB$/);
-  assert.ok(/^[\x20-\x7E]+$/.test(p));
-});
-
-test('КП: PDF с заказом, QR и корректным xref', () => {
+test('КП: PDF с заказом и корректным xref, без QR', () => {
   const { db, order } = dbWithOrder([{ product: WIN2, quantity: 2 }, { product: WIN3, quantity: 1 }]);
   // Компактный вариант без эскизов: проверяем именно табличную страницу.
   // С эскизами документ длиннее — это отдельный тест ниже.
@@ -143,11 +121,9 @@ test('КП: PDF с заказом, QR и корректным xref', () => {
   assertValidXref(buffer);
   assert.equal(pages, 1);
   assert.equal(pageCount(buffer), 1);
-  // QR нарисован векторными прямоугольниками с заливкой чёрным
+  // QR из формы убран: чёрных заливок прямоугольниками (модулей кода) нет.
   const qrOps = ops[0].filter((o) => o.startsWith('0 g ') && o.endsWith(' f'));
-  assert.equal(qrOps.length, 1, 'один блок QR-модулей на первой странице');
-  const rects = (qrOps[0].match(/ re/g) || []).length;
-  assert.ok(rects > 20, `QR должен содержать много модулей, получено ${rects}`);
+  assert.equal(qrOps.length, 0, 'QR-модулей в документе нет');
   db.close();
 });
 
@@ -208,18 +184,6 @@ test('КП: позиция без схемы печатается с помет�
   // Вместо чертежа — текст-пометка: заливок нет, но подписи есть
   assert.equal(ops.filter((o) => o === 'f').length, 0, 'рисовать нечего');
   assert.ok(ops.some((o) => o.includes('BT /F1')), 'пометка и описание напечатаны');
-  db.close();
-});
-
-test('КП: QR в документе совпадает с payload заказа', () => {
-  const { db, order } = dbWithOrder([{ product: WIN2, quantity: 1 }]);
-  const { ops } = renderProposalPdf(order);
-  const qr = qrMatrix(orderQrPayload(order), 'M');
-  const dark = qr.modules.flat().filter(Boolean).length;
-  const qrOps = ops[0].find((o) => o.startsWith('0 g ') && o.endsWith(' f'));
-  // каждый прямоугольник покрывает ровно столько модулей, сколько тёмных в строке-полосе
-  const width = [...qrOps.matchAll(/ ([\d.]+) ([\d.]+) re/g)].reduce((s, m) => s + Math.round(Number(m[1]) / (78 / qr.size)), 0);
-  assert.equal(width, dark, 'сумма тёмных модулей по полосам равна матрице');
   db.close();
 });
 
