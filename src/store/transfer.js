@@ -236,6 +236,28 @@ export function exportMaterialsBundle(db) {
     data[table] = rows;
     counts[table] = rows.length;
   }
+  // Фотографии — отдельной секцией и в base64.
+  //
+  // В JSON байтов нет, поэтому BLOB кодируется в base64 (+33% объёма). Без
+  // этой секции выгрузка базы теряла бы фото молча: материал переносится, а
+  // картинка к нему — нет, и заметить это можно только открыв карточку.
+  //
+  // Секция необязательная: файл без неё читается как раньше, поэтому старые
+  // выгрузки и выгрузки без фото остаются совместимыми.
+  try {
+    const photos = db.prepare('SELECT * FROM mat_item_photos ORDER BY item_id, sorting, id').all();
+    data.mat_item_photos = photos.map((r) => ({
+      ...r,
+      // Buffer → base64. node:sqlite отдаёт Uint8Array, приводим явно.
+      data: Buffer.from(r.data).toString('base64'),
+      encoding: 'base64',
+    }));
+    counts.mat_item_photos = data.mat_item_photos.length;
+  } catch {
+    // Таблицы фото может не быть (база до миграции 033) — выгружаем без них.
+    data.mat_item_photos = [];
+    counts.mat_item_photos = 0;
+  }
   return {
     format: MATERIALS_FORMAT,
     version: MATERIALS_VERSION,
@@ -287,6 +309,11 @@ export function validateMaterialsBundle(raw) {
   if (data.systems !== undefined && !Array.isArray(data.systems)) {
     throw badRequest('раздел systems должен быть массивом');
   }
+  // Фото — необязательный раздел: старые выгрузки его не содержат.
+  if (data.mat_item_photos !== undefined && !Array.isArray(data.mat_item_photos)) {
+    throw badRequest('раздел mat_item_photos должен быть массивом');
+  }
+  counts.mat_item_photos = Array.isArray(data.mat_item_photos) ? data.mat_item_photos.length : 0;
   return { data, counts };
 }
 
@@ -485,6 +512,50 @@ export function importMaterialsBundle(db, raw, opts = {}) {
       result.created[table] = r.created;
       result.updated[table] = r.updated;
       result.skipped[table] = r.skipped;
+    }
+
+    // Фотографии: после материалов, потому что ссылаются на них. Пишем
+    // напрямую, а не через upsertRows: там значения приводятся к строкам, а
+    // BLOB нужно декодировать из base64.
+    //
+    // При replace фото из файла заменяют все прежние; при merge — только
+    // фото тех материалов, что есть в файле (у остальных сохраняются).
+    const photoRows = Array.isArray(data.mat_item_photos) ? data.mat_item_photos : [];
+    if (photoRows.length) {
+      try {
+        if (mode === 'replace') db.exec('DELETE FROM mat_item_photos');
+        const touched = new Set(photoRows.map((r) => r?.item_id).filter(Boolean));
+        if (mode !== 'replace') {
+          const del = db.prepare('DELETE FROM mat_item_photos WHERE item_id = ?');
+          for (const itemId of touched) del.run(itemId);
+        }
+        const ins = db.prepare(`INSERT OR REPLACE INTO mat_item_photos
+          (id, item_id, mime, name, width, height, size_bytes, data, sorting, created_at, created_by)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+        let written = 0;
+        for (const r of photoRows) {
+          if (!r?.id || !r?.item_id) continue;
+          // Материала может не быть в базе — фото пропускаем, импорт не падает.
+          if (!db.prepare('SELECT 1 AS x FROM mat_items WHERE id = ?').get(r.item_id)) continue;
+          const buf = Buffer.from(String(r.data ?? ''), 'base64');
+          if (!buf.length) continue;
+          ins.run(
+            r.id, r.item_id, r.mime ?? 'image/jpeg', r.name ?? null,
+            r.width ?? null, r.height ?? null, buf.length, buf,
+            Number.isFinite(Number(r.sorting)) ? Number(r.sorting) : 100,
+            r.created_at ?? new Date().toISOString(), r.created_by ?? null,
+          );
+          written += 1;
+        }
+        result.created.mat_item_photos = written;
+        result.updated.mat_item_photos = 0;
+        result.skipped.mat_item_photos = photoRows.length - written;
+      } catch (e) {
+        // Таблицы фото нет (старая схема) — материалы импортированы, фото нет.
+        result.created.mat_item_photos = 0;
+        result.skipped.mat_item_photos = photoRows.length;
+        console.warn('Фото не импортированы:', e.message);
+      }
     }
 
     result.items = result.counts.mat_items ?? 0;

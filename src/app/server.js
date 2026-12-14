@@ -38,6 +38,10 @@ import * as store from '../store/db.js';
 import { looksLikeUid } from '../store/uids.js';
 import { writeAudit } from '../store/db.js';
 import * as mat from '../store/materials.js';
+import {
+  addPhoto, deletePhoto, getPhoto, listPhotos, makePhotoPrimary,
+  PHOTO_MAX_BYTES, PHOTO_MAX_PER_ITEM, countAllPhotos,
+} from '../store/photos.js';
 import * as colors from '../store/colors.js';
 import { loadVisualizationElements, listVisualizationElements, resetVisualizationCache } from '../render/visualization.js';
 import { loadProfileSystemFromDb } from '../store/catalogLoader.js';
@@ -3380,6 +3384,80 @@ export function createServer(db) {
           .split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);
         const items = mat.listItemsByIds(db, ids);
         return json(res, 200, { ok: true, total: items.length, items });
+      }
+
+      // ─── Фотографии материалов ───
+      //
+      // Отдача байтов отдельным маршрутом, а не полем в карточке: карточка
+      // со всеми фото весила бы мегабайты, и список материалов стал бы
+      // нерабочим. Браузер сам подгружает картинки по адресу из метаданных.
+
+      // Фото материала (список без байтов).
+      const photosMatch = /^\/api\/materials\/items\/([^/]+)\/photos$/.exec(path);
+      if (photosMatch) {
+        const itemId = decodeURIComponent(photosMatch[1]);
+        if (method === 'GET') {
+          const item = mat.getItem(db, itemId);
+          if (!item) return fail(res, 404, 'not_found', 'материал не найден');
+          return json(res, 200, {
+            ok: true, photos: listPhotos(db, itemId),
+            maxBytes: PHOTO_MAX_BYTES, maxCount: PHOTO_MAX_PER_ITEM,
+          });
+        }
+        if (method === 'POST') {
+          requireRole('manager');
+          const body = await readBody(req, PHOTO_MAX_BYTES + 64 * 1024);
+          const r = addPhoto(db, itemId, body, { createdBy: user.login });
+          if (!r.ok) return fail(res, r.status ?? 400, 'bad_photo', r.error);
+          writeAudit(db, {
+            actor: user.login, action: 'mat.item.photo.add', entity: 'mat_items', entityId: itemId,
+            details: { photoId: r.photo.id, sizeBytes: r.photo.sizeBytes, mime: r.photo.mime },
+          });
+          return json(res, 201, { ok: true, photo: r.photo });
+        }
+      }
+
+      // Байты фото: отдаём как картинку. Маршрут открытый для вошедших —
+      // картинки подгружает браузер, и ему не нужно передавать cookie
+      // отдельно (он передаёт её сам).
+      const photoDataMatch = /^\/api\/materials\/photos\/([^/]+)$/.exec(path);
+      if (photoDataMatch) {
+        const photoId = decodeURIComponent(photoDataMatch[1]);
+        const found = getPhoto(db, photoId);
+        if (!found) return fail(res, 404, 'not_found', 'фото не найдено');
+        if (method === 'GET') {
+          // Кэш надолго: содержимое фото по id не меняется — новое фото
+          // получает новый id. Без этого галерея перезапрашивала бы байты
+          // при каждом открытии карточки.
+          res.writeHead(200, {
+            'Content-Type': found.photo.mime,
+            'Content-Length': found.data.length,
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            // Фото пришло от пользователя: запрещаем браузеру угадывать тип
+            // и исполнять что-либо, если содержимое окажется не тем.
+            'X-Content-Type-Options': 'nosniff',
+          });
+          return res.end(found.data);
+        }
+        if (method === 'DELETE') {
+          requireRole('manager');
+          const r = deletePhoto(db, photoId);
+          if (!r.ok) return fail(res, r.status ?? 400, 'bad_photo', r.error);
+          writeAudit(db, {
+            actor: user.login, action: 'mat.item.photo.delete', entity: 'mat_items', entityId: r.itemId,
+            details: { photoId },
+          });
+          return json(res, 200, { ok: true });
+        }
+      }
+
+      // Сделать фото главным: оно показывается в списке и в карточке.
+      const photoPrimaryMatch = /^\/api\/materials\/photos\/([^/]+)\/primary$/.exec(path);
+      if (method === 'POST' && photoPrimaryMatch) {
+        requireRole('manager');
+        const r = makePhotoPrimary(db, decodeURIComponent(photoPrimaryMatch[1]));
+        if (!r.ok) return fail(res, r.status ?? 400, 'bad_photo', r.error);
+        return json(res, 200, { ok: true });
       }
 
       // Создать материал

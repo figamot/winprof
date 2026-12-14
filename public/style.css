@@ -349,6 +349,61 @@ button.ghost.danger { color: #c0392b; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
 }
 .furn-systems-title { font-size: 12px; color: var(--muted); }
+/* ─── Фотографии материалов ─────────────────────────────────────────── */
+
+/* Миниатюра в списке: фиксированный квадрат, чтобы строки не прыгали от
+   того, что у одного материала фото вертикальное, а у другого нет. */
+.col-photo { width: 54px; }
+.mat-thumb {
+  display: block; width: 44px; height: 44px;
+  /* contain: в списке тоже нужно узнать деталь, а не её середину. */
+  object-fit: contain; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--surface);
+  cursor: pointer;
+}
+.mat-thumb:hover { border-color: var(--accent); }
+.mat-thumb-empty { display: block; width: 44px; text-align: center; color: var(--line); }
+
+/* Галерея в карточке материала. */
+.photo-gallery { margin: 6px 0 4px; }
+.photo-grid {
+  display: flex; flex-wrap: wrap; gap: 10px;
+  align-items: flex-start;
+}
+.photo-tile {
+  margin: 0; width: 132px;
+  border: 1px solid var(--line); border-radius: 8px;
+  overflow: hidden; background: var(--surface);
+}
+.photo-tile img {
+  display: block; width: 132px; height: 132px;
+  /* contain, а не cover: у детали важно видеть её целиком. При cover
+     горизонтальное фото профиля обрезалось бы до середины, и по плитке
+     нельзя было бы понять, что на снимке. */
+  object-fit: contain; cursor: zoom-in; background: #fff;
+}
+.photo-tile figcaption {
+  display: flex; align-items: center; gap: 4px;
+  padding: 4px 6px; border-top: 1px solid var(--line);
+}
+.photo-tile .ghost.mini { padding: 1px 6px; font-size: 12px; line-height: 1.4; }
+/* Плашка «главное»: занимает место кнопок, поэтому прижимается влево. */
+.photo-primary {
+  font-size: 10px; color: var(--accent); background: var(--accent-soft);
+  border-radius: 5px; padding: 1px 6px; margin-right: auto; white-space: nowrap;
+}
+/* Плитка добавления — того же размера, что фото: сетка не прыгает. */
+.photo-add {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 132px; height: 132px; gap: 4px;
+  border: 1px dashed var(--line); border-radius: 8px;
+  color: var(--muted); font-size: 12px; cursor: pointer;
+  background: var(--bg);
+}
+.photo-add:hover, .photo-add.drag { border-color: var(--accent); color: var(--accent); }
+.photo-add.disabled { opacity: 0.5; cursor: not-allowed; }
+.photo-add-plus { font-size: 26px; line-height: 1; }
+
 /* Колонка системы в карточке заказа: только чтение, поэтому приглушённая. */
 .col-system { min-width: 120px; }
 .item-system { font-size: 12px; color: var(--ink); }

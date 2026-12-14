@@ -8,6 +8,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { itemSystems, setItemSystems, defaultSystemId } from './systems.js';
+import { listPhotos, photosForItems } from './photos.js';
 import { normalizeAttrName, attrCodeFromName, nameSimilarity } from './attrNames.js';
 
 /** Поля характеристики, которые можно записывать */
@@ -357,6 +358,17 @@ export function listItems(db, opts = {}) {
     } catch {
       for (const r of rows) r.systems = [];
     }
+
+    // Фотографии: в списке у каждой строки видно главное фото. Одним
+    // запросом на весь список, а не по запросу на материал.
+    const byPhotos = photosForItems(db, ids);
+    for (const r of rows) {
+      const photos = byPhotos.get(r.id) ?? [];
+      r.photos = photos;
+      // Главное фото — первое. Отдаём отдельным полем, чтобы списку не
+      // приходилось каждый раз брать photos[0] и проверять пустоту.
+      r.primaryPhoto = photos[0] ?? null;
+    }
   }
   return rows;
 }
@@ -407,6 +419,8 @@ export function getItem(db, id) {
   // материал применяется. Формат тот же, что в списке материалов, — иначе
   // клиенту пришлось бы помнить, где id, а где объект.
   row.systems = itemSystems(db, id);
+  // Фото в карточке: их список нужен, чтобы показать галерею и кнопки.
+  row.photos = listPhotos(db, id);
   return row;
 }
 

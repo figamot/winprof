@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=352';
+import { normalizeRule } from './cnnRules.js?v=354';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=352';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=352';
+} from './schemaBuilder.js?v=354';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=354';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=352';
+} from './elementSpec.js?v=354';
 
 const state = {
   catalog: null,
@@ -7870,6 +7870,9 @@ function renderItemList() {
   }
   const table = el('table', { class: 'data mat-table' });
   table.append(el('tr', {},
+    // Фото — первой колонкой: по нему материал и находят. Названия профилей
+    // отличаются парой цифр, а деталь узнают глазами.
+    el('th', { class: 'col-photo' }, 'Фото'),
     el('th', {}, 'Наименование'),
     el('th', {}, 'Код'),
     el('th', {}, 'Артикул поставщика'),
@@ -7894,7 +7897,19 @@ function renderItemList() {
       el('button', { class: 'ghost', title: 'Изменить', onclick: () => openItemForm(it) }, '✎'),
       el('button', { class: 'ghost danger', title: 'Удалить', onclick: () => removeItem(it) }, '✕'),
     );
+    const photo = it.primaryPhoto;
+    const photoCell = el('td', { class: 'col-photo' },
+      photo
+        ? el('img', {
+          class: 'mat-thumb', src: photo.url, alt: it.name, loading: 'lazy',
+          title: it.photos?.length > 1 ? `Фото: ${it.photos.length}` : 'Фото материала',
+          onclick: () => openItemForm(it),
+        })
+        : el('span', { class: 'mat-thumb-empty', title: 'Нет фото' }, '—'),
+    );
+
     table.append(el('tr', {},
+      photoCell,
       el('td', {}, el('strong', {}, it.name)),
       el('td', { class: 'muted' }, it.code || '—'),
       el('td', { class: 'mat-art', title: supplierArticle }, supplierArticle || '—'),
@@ -7917,6 +7932,180 @@ function renderItemList() {
  * Пользователь не придумывает поля заново — он видит те характеристики,
  * что уже заведены, и вписывает значения. Обязательные помечены.
  */
+// ─── Фотографии материала ────────────────────────────────────────────
+
+/**
+ * Уменьшить снимок перед отправкой на сервер.
+ *
+ * Фото с телефона — это 4–8 МБ и 4000 px. В базе такое хранить нельзя: она
+ * копируется целиком, и десяток фото раздул бы её до сотен мегабайт. Для
+ * карточки и списка хватает 1200 px по большей стороне — это ~200 КБ.
+ *
+ * Пережимаем в JPEG, кроме PNG с прозрачностью: у PNG-вырезанной детали
+ * прозрачный фон нужен, а JPEG его закрасит чёрным.
+ *
+ * @param {File} file
+ * @param {number} [maxSide]
+ * @returns {Promise<{dataUrl:string, width:number, height:number}>}
+ */
+async function downscaleImage(file, maxSide = 1200) {
+  // createImageBitmap читает файл без похода в DOM и учитывает EXIF-поворот
+  // там, где браузер это умеет: иначе фото с телефона легло бы набок.
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    bitmap = await createImageBitmap(file);
+  }
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  bitmap.close?.();
+
+  // PNG оставляем PNG: прозрачность нужна вырезанным деталям.
+  const isPng = /^image\/png$/i.test(file.type);
+  const dataUrl = isPng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.85);
+  return { dataUrl, width: w, height: h };
+}
+
+/**
+ * Галерея фото материала с загрузкой, удалением и выбором главного.
+ *
+ * @param {string|null} itemId — null у нового материала: фото ещё некуда
+ *   привязать, пока он не сохранён
+ * @returns {{node: HTMLElement, reload: Function}}
+ */
+function photoGallery(itemId) {
+  const box = el('div', { class: 'photo-gallery' });
+
+  const render = async () => {
+    box.replaceChildren();
+    if (!itemId) {
+      box.append(el('p', { class: 'muted' },
+        'Сохраните материал — после этого можно будет добавить фото.'));
+      return;
+    }
+    let photos = [];
+    let limits = { maxBytes: 4 * 1024 * 1024, maxCount: 12 };
+    try {
+      const data = await api(`/api/materials/items/${encodeURIComponent(itemId)}/photos`);
+      photos = data.photos ?? [];
+      limits = { maxBytes: data.maxBytes ?? limits.maxBytes, maxCount: data.maxCount ?? limits.maxCount };
+    } catch (e) {
+      box.append(el('p', { class: 'muted' }, 'Не удалось загрузить фото: ' + e.message));
+      return;
+    }
+
+    const tiles = photos.map((p, idx) => el('figure', { class: 'photo-tile' },
+      el('img', {
+        src: p.url, alt: p.name ?? 'фото материала', loading: 'lazy',
+        width: String(p.width ?? ''), height: String(p.height ?? ''),
+        onclick: () => window.open(p.url, '_blank', 'noopener'),
+      }),
+      el('figcaption', {},
+        idx === 0 ? el('span', { class: 'photo-primary' }, 'главное') : null,
+        el('button', {
+          class: 'ghost mini', type: 'button', title: 'Сделать главным',
+          disabled: idx === 0 ? 'disabled' : null,
+          onclick: async () => {
+            try {
+              await api(`/api/materials/photos/${encodeURIComponent(p.id)}/primary`, { method: 'POST' });
+              await render();
+              // В списке материалов главное фото тоже меняется.
+              loadItemList().catch(() => {});
+            } catch (e) { toast(e.message, true); }
+          },
+        }, '★'),
+        el('button', {
+          class: 'ghost mini danger', type: 'button', title: 'Удалить фото',
+          onclick: async () => {
+            if (!window.confirm('Удалить это фото?')) return;
+            try {
+              await api(`/api/materials/photos/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+              await render();
+              loadItemList().catch(() => {});
+            } catch (e) { toast(e.message, true); }
+          },
+        }, '✕'),
+      ),
+    ));
+
+    // Плитка добавления: тот же размер, что у фото, иначе сетка прыгает.
+    const fileInput = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: 'multiple', hidden: 'hidden' });
+    const addTile = el('label', {
+      class: 'photo-add' + (photos.length >= limits.maxCount ? ' disabled' : ''),
+      title: photos.length >= limits.maxCount
+        ? `Больше ${limits.maxCount} фото нельзя`
+        : 'Добавить фото (можно выбрать несколько)',
+    },
+      el('span', { class: 'photo-add-plus' }, '+'),
+      el('span', { class: 'photo-add-text' }, 'Добавить фото'),
+      fileInput,
+    );
+
+    const upload = async (files) => {
+      const list = [...files].filter((f) => /^image\//.test(f.type));
+      if (!list.length) return;
+      let ok = 0;
+      for (const file of list) {
+        if (photos.length + ok >= limits.maxCount) {
+          toast(`Больше ${limits.maxCount} фото на материал нельзя`, true);
+          break;
+        }
+        try {
+          const img = await downscaleImage(file);
+          // Грубая проверка до отправки: сервер всё равно проверит, но
+          // незачем гонять по сети заведомо лишнее.
+          const approxBytes = Math.round(img.dataUrl.length * 0.75);
+          if (approxBytes > limits.maxBytes) {
+            toast(`«${file.name}»: файл больше ${Math.round(limits.maxBytes / 1024 / 1024)} МБ даже после сжатия`, true);
+            continue;
+          }
+          await api(`/api/materials/items/${encodeURIComponent(itemId)}/photos`, {
+            method: 'POST',
+            body: { data: img.dataUrl, name: file.name, width: img.width, height: img.height },
+          });
+          ok += 1;
+        } catch (e) {
+          toast(`«${file.name}»: ${e.message}`, true);
+        }
+      }
+      if (ok) {
+        toast(ok === 1 ? 'Фото добавлено' : `Добавлено фото: ${ok}`);
+        await render();
+        loadItemList().catch(() => {});
+      }
+    };
+
+    fileInput.addEventListener('change', () => {
+      upload(fileInput.files).catch((e) => toast(e.message, true));
+      fileInput.value = '';
+    });
+    // Перетаскивание файлов на плитку: так быстрее, чем искать файл в диалоге.
+    addTile.addEventListener('dragover', (ev) => { ev.preventDefault(); addTile.classList.add('drag'); });
+    addTile.addEventListener('dragleave', () => addTile.classList.remove('drag'));
+    addTile.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      addTile.classList.remove('drag');
+      upload(ev.dataTransfer?.files ?? []).catch((e) => toast(e.message, true));
+    });
+
+    box.append(el('div', { class: 'photo-grid' }, ...tiles, addTile));
+    box.append(el('p', { class: 'muted mat-hint' },
+      'Фото уменьшается до 1200 px по большей стороне. Первое фото считается '
+      + 'главным и показывается в списке материалов.'));
+  };
+
+  render().catch(() => {});
+  return { node: box, reload: render };
+}
+
 /**
  * Форма создания и правки группы материалов.
  *
@@ -8123,6 +8312,8 @@ async function openItemForm(item = null) {
       'Отметьте системы, в которых применяется материал. Материал без систем '
       + 'не попадёт в каталог конструктора.'),
     systemsBox,
+    el('h4', {}, 'Фотографии'),
+    photoGallery(item?.id ?? null).node,
     el('h4', {}, 'Характеристики'),
     valuesBox,
     el('div', { class: 'mat-form-actions' },
@@ -8156,8 +8347,16 @@ async function openItemForm(item = null) {
         const n = res?.recalc?.updated;
         toast(n ? `Материал сохранён, пересчитано заказов: ${n}` : 'Материал сохранён');
       } else {
-        await api('/api/materials/items', { method: 'POST', body });
+        const created = await api('/api/materials/items', { method: 'POST', body });
         toast('Материал «' + body.name + '» создан');
+        // Сразу открываем карточку созданного материала: фото можно добавить
+        // только к сохранённому, и без этого пришлось бы закрывать форму,
+        // искать материал в списке и открывать заново.
+        closeItemForm();
+        await loadItemList();
+        await loadSpecMaterials();
+        openItemForm(created.item).catch((e) => toast(e.message, true));
+        return;
       }
       closeItemForm();
       await loadItemList();
