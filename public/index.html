@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ОкнаПрофи — расчёт и заказ окон</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='4' width='24' height='24' fill='%23e8f0f9' stroke='%23233348' stroke-width='2'/><line x1='16' y1='4' x2='16' y2='28' stroke='%23233348' stroke-width='2'/></svg>">
-  <link rel="stylesheet" href="/style.css?v=343">
+  <link rel="stylesheet" href="/style.css?v=345">
 </head>
 <body>
   <header class="topbar">
@@ -17,6 +17,7 @@
       </svg>
       <h1>ОкнаПрофи</h1>
       <span class="tagline">расчёт и заказ окон</span>
+      <span class="app-version" id="app-version" title="Версия программы"></span>
     </div>
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="builder" role="tab">Конструктор</button>
@@ -140,6 +141,13 @@
               <button class="ghost" id="btn-constructive-reset">Сбросить</button>
               <button class="primary" id="btn-constructive-save">Сохранить изменения конструктива</button>
             </div>
+            <!-- Обмен настройками: перенос конструктива на другую базу или
+                 сохранение текущих размеров перед экспериментами. -->
+            <div class="constructive-actions constructive-transfer">
+              <span class="muted">Настройки конструктора:</span>
+              <button class="ghost mini" id="btn-constructive-export" title="Сохранить размеры конструктива и цвета слоёв в файл JSON">Экспорт</button>
+              <button class="ghost mini" id="btn-constructive-import" title="Загрузить размеры конструктива и цвета слоёв из файла JSON">Импорт</button>
+            </div>
             <div class="constructive-status" id="constructive-status"></div>
           </details>
 
@@ -255,6 +263,18 @@
             берётся из <b>набора</b>, на который пресет ссылается. Здесь правится
             состав набора: какие детали, сколько, на какую сторону и при каком весе створки.
           </p>
+          <!-- Обмен каталогом фурнитуры: системы, наборы, пресеты и состав.
+               Отдельной строкой на всю ширину, а не в узком списке слева:
+               в столбце кнопки с подписями не помещаются. -->
+          <div class="mat-toolbar furn-transfer">
+            <span class="muted">Каталог фурнитуры:</span>
+            <select id="furn-import-mode" class="ghost" title="Что делать с наборами, которые уже есть в базе">
+              <option value="merge">дополнить</option>
+              <option value="replace">заменить</option>
+            </select>
+            <button class="ghost" id="btn-furn-import" title="Загрузить каталог фурнитуры из файла JSON">Импорт фурнитуры</button>
+            <button class="ghost" id="btn-furn-export" title="Сохранить каталог фурнитуры в файл JSON">Экспорт фурнитуры</button>
+          </div>
           <div class="furn-layout">
             <div class="furn-side">
               <div class="mat-toolbar">
@@ -295,6 +315,6 @@
   </main>
 
   <div class="toast" id="toast" hidden></div>
-  <script type="module" src="/app.js?v=343"></script>
+  <script type="module" src="/app.js?v=345"></script>
 </body>
 </html>

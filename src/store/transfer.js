@@ -1,5 +1,6 @@
 /**
- * Обмен данными: заказы и база материалов в JSON.
+ * Обмен данными: заказы, база материалов, фурнитура и настройки конструктора
+ * в JSON.
  *
  * Зачем JSON, а не CSV. Заказ — это не плоская таблица: у каждой позиции своя
  * схема изделия (дерево контуров, материалы, цвета, заполнения), а у заказа —
@@ -11,11 +12,14 @@
  *
  * Формат — версионированный конверт с маркером:
  *
- *   { format: 'oknaprofi-order', version: 1, exportedAt, order: {...} }
- *   { format: 'oknaprofi-materials', version: 1, exportedAt, data: {...} }
+ *   { format: 'oknaprofi-order',        version: 1, exportedAt, order: {...} }
+ *   { format: 'oknaprofi-materials',    version: 1, exportedAt, data: {...} }
+ *   { format: 'oknaprofi-furniture',    version: 1, exportedAt, data: {...} }
+ *   { format: 'oknaprofi-constructive', version: 1, exportedAt, data: {...} }
  *
  * Маркер нужен, чтобы отличить свой файл от чужого и не пытаться разобрать
- * случайный JSON: при импорте проверяются и маркер, и версия.
+ * случайный JSON: при импорте проверяются и маркер, и версия. Четыре разных
+ * маркера ещё и не дают скормить файл одного вида импорту другого.
  *
  * Деньги внутри — целые копейки, как во всей системе. Никаких float.
  */
@@ -30,6 +34,14 @@ export const ORDER_VERSION = 1;
 /** Маркер и версия формата базы материалов. */
 export const MATERIALS_FORMAT = 'oknaprofi-materials';
 export const MATERIALS_VERSION = 1;
+
+/** Маркер и версия формата фурнитуры. */
+export const FURNITURE_FORMAT = 'oknaprofi-furniture';
+export const FURNITURE_VERSION = 1;
+
+/** Маркер и версия формата настроек конструктора. */
+export const CONSTRUCTIVE_FORMAT = 'oknaprofi-constructive';
+export const CONSTRUCTIVE_VERSION = 1;
 
 /** Ошибка импорта с HTTP-статусом: клиент показывает текст как есть. */
 function badRequest(message, code = 'bad_import') {
@@ -520,4 +532,406 @@ export function importOrderBundle(db, raw, store, opts = {}) {
   }
 
   return { order: store.getOrder(db, id), number, renamed };
+}
+
+// ─── Фурнитура ────────────────────────────────────────────────────────
+
+/**
+ * Таблицы фурнитуры в порядке вставки.
+ *
+ * furn_sets — это и папки систем, и наборы, и пресеты: одна таблица на все
+ * три роли, различаются флагами is_folder / is_set. Состав набора и правила
+ * открывания лежат в отдельных таблицах и ссылаются на набор по ref.
+ */
+const FURNITURE_TABLES = ['furn_sets', 'furn_spec', 'furn_open_tunes', 'furn_restrictions'];
+
+/** Таблицы состава: их содержимое принадлежит набору целиком. */
+const FURNITURE_CHILD_TABLES = ['furn_spec', 'furn_open_tunes', 'furn_restrictions'];
+
+/** Ключ таблицы фурнитуры. */
+const FURNITURE_KEYS = {
+  furn_sets: ['ref'],
+};
+
+/**
+ * Собрать переносимый образ фурнитуры.
+ *
+ * Экспортируется весь каталог: папки систем, наборы, пресеты, состав наборов,
+ * правила открывания и ограничения. Пресет без набора бесполезен, а набор без
+ * состава — пустышка, поэтому берём всё сразу.
+ *
+ * @param {object} db
+ * @returns {object} конверт с фурнитурой
+ */
+export function exportFurnitureBundle(db) {
+  const data = {};
+  const counts = {};
+  for (const table of FURNITURE_TABLES) {
+    const rows = db.prepare(`SELECT * FROM ${table}`).all();
+    data[table] = rows;
+    counts[table] = rows.length;
+  }
+  // Сводка по ролям: в файле это одна таблица, а человеку нужно видеть,
+  // сколько там папок, наборов и пресетов.
+  const sets = data.furn_sets ?? [];
+  counts.folders = sets.filter((s) => s.is_folder).length;
+  counts.presets = sets.filter((s) => !s.is_folder && !s.is_set).length;
+  counts.kits = sets.filter((s) => !s.is_folder && s.is_set).length;
+  return {
+    format: FURNITURE_FORMAT,
+    version: FURNITURE_VERSION,
+    exportedAt: new Date().toISOString(),
+    app: 'ОкнаПрофи',
+    counts,
+    data,
+  };
+}
+
+/**
+ * Проверить конверт фурнитуры.
+ *
+ * @param {object} raw
+ * @returns {{data: object, counts: object}}
+ */
+export function validateFurnitureBundle(raw) {
+  if (!raw || typeof raw !== 'object') throw badRequest('файл пуст или не является JSON-объектом');
+  if (raw.format !== FURNITURE_FORMAT) {
+    throw badRequest(
+      `это не файл фурнитуры «ОкнаПрофи»: ожидался формат "${FURNITURE_FORMAT}", `
+      + `получено "${raw.format ?? 'без маркера'}"`,
+    );
+  }
+  if (Number(raw.version) > FURNITURE_VERSION) {
+    throw badRequest(
+      `файл создан более новой версией программы (версия формата ${raw.version}, `
+      + `поддерживается до ${FURNITURE_VERSION})`,
+    );
+  }
+  const data = raw.data;
+  if (!data || typeof data !== 'object') throw badRequest('в файле нет раздела data');
+
+  const sets = Array.isArray(data.furn_sets) ? data.furn_sets : [];
+  if (!sets.length) throw badRequest('в файле нет ни одного узла каталога фурнитуры');
+
+  const counts = {};
+  for (const table of FURNITURE_TABLES) {
+    const rows = data[table];
+    counts[table] = Array.isArray(rows) ? rows.length : 0;
+    if (rows !== undefined && !Array.isArray(rows)) {
+      throw badRequest(`раздел ${table} должен быть массивом`);
+    }
+  }
+  return { data, counts };
+}
+
+/**
+ * Ссылки состава на материалы, которых нет в базе.
+ *
+ * `furn_spec.nom_ref` — это ссылка на материал детали (ножницы, петли,
+ * накладка). В старой базе она хранится в `mat_items.legacy_ref`, в новой —
+ * может быть и прямым `id`. Если материала нет, строка состава останется, но
+ * деталь не попадёт в спецификацию: считаем такие ссылки и сообщаем.
+ *
+ * Импорт из-за них не отменяем: материалы можно залить и после фурнитуры, а
+ * потерять весь каталог из-за одной отсутствующей детали хуже.
+ *
+ * @param {object} db
+ * @param {object[]} rows — строки furn_spec
+ * @returns {{total:number, resolved:number, missing:string[]}}
+ */
+export function unresolvedFurnitureMaterials(db, rows) {
+  const missing = new Set();
+  let resolved = 0;
+  for (const r of rows) {
+    const ref = r?.nom_ref;
+    if (!ref) continue;
+    const hit = db.prepare('SELECT 1 AS x FROM mat_items WHERE id = ? OR legacy_ref = ?').get(ref, ref);
+    if (hit) resolved += 1;
+    else missing.add(String(ref));
+  }
+  return {
+    total: rows.length,
+    resolved,
+    missing: [...missing],
+  };
+}
+
+/**
+ * Импортировать фурнитуру.
+ *
+ * Режимы:
+ *   merge   — добавить и обновить наборы по ref (по умолчанию). Наборы, которых
+ *             нет в файле, остаются; у наборов из файла состав заменяется
+ *             целиком — иначе старые строки смешались бы с новыми.
+ *   replace — сначала очистить каталог фурнитуры, затем залить из файла.
+ *
+ * Состав и правила заменяются, а не дополняются: строка состава — это не
+ * сущность с идентификатором, а часть набора. Дополнение дало бы дубли
+ * деталей, и спецификация считала бы их дважды.
+ *
+ * @param {object} db
+ * @param {object} raw — конверт
+ * @param {{mode?: 'merge'|'replace'}} [opts]
+ * @returns {object}
+ */
+export function importFurnitureBundle(db, raw, opts = {}) {
+  const mode = opts.mode === 'replace' ? 'replace' : 'merge';
+  const { data } = validateFurnitureBundle(raw);
+
+  const result = {
+    mode,
+    counts: {},
+    created: {},
+    updated: {},
+    skipped: {},
+    folders: 0,
+    presets: 0,
+    kits: 0,
+    // Ссылки состава на материалы: сколько нашли и чего не хватает.
+    materials: { total: 0, resolved: 0, missing: [] },
+  };
+
+  db.exec('BEGIN');
+  try {
+    // furn_sets ссылается сам на себя (furn_set_ref → furn_sets.ref): пресет
+    // указывает на набор, а набор — на папку системы. В файле порядок строк
+    // произвольный, поэтому при вставке ссылка может опережать цель и FK
+    // падал бы. defer_foreign_keys откладывает проверку до COMMIT — к этому
+    // моменту все узлы уже на месте.
+    db.exec('PRAGMA defer_foreign_keys = ON');
+
+    if (mode === 'replace') {
+      // Обратный порядок: сначала зависимые таблицы, потом сами наборы.
+      for (const table of [...FURNITURE_TABLES].reverse()) db.exec(`DELETE FROM ${table}`);
+    }
+
+    // 1. Узлы каталога: папки, наборы, пресеты.
+    const setRows = data.furn_sets ?? [];
+    result.counts.furn_sets = setRows.length;
+    const setsRes = upsertRows(db, 'furn_sets', setRows, FURNITURE_KEYS.furn_sets);
+    result.created.furn_sets = setsRes.created;
+    result.updated.furn_sets = setsRes.updated;
+    result.skipped.furn_sets = setsRes.skipped;
+    result.folders = setRows.filter((s) => s.is_folder).length;
+    result.presets = setRows.filter((s) => !s.is_folder && !s.is_set).length;
+    result.kits = setRows.filter((s) => !s.is_folder && s.is_set).length;
+
+    // 2. Состав наборов и правила: заменяем целиком по каждому набору из файла.
+    const touchedSets = new Set(setRows.map((s) => s?.ref).filter(Boolean));
+    for (const table of FURNITURE_CHILD_TABLES) {
+      const rows = data[table] ?? [];
+      result.counts[table] = rows.length;
+
+      const bySet = new Map();
+      for (const r of rows) {
+        if (!r?.set_ref) { result.skipped[table] = (result.skipped[table] ?? 0) + 1; continue; }
+        if (!bySet.has(r.set_ref)) bySet.set(r.set_ref, []);
+        bySet.get(r.set_ref).push(r);
+      }
+
+      const cols = columnsOf(db, table).filter((c) => c !== 'id');
+      const del = db.prepare(`DELETE FROM ${table} WHERE set_ref = ?`);
+      const ins = db.prepare(
+        `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+      );
+
+      let written = 0;
+      for (const [setRef, list] of bySet) {
+        // Чистим только наборы, которые есть в файле: в режиме merge состав
+        // остальных наборов должен остаться нетронутым.
+        if (!touchedSets.has(setRef)) continue;
+        del.run(setRef);
+        for (const r of list) {
+          ins.run(...cols.map((c) => {
+            const v = r[c];
+            if (v === undefined) return null;
+            if (v && typeof v === 'object') return JSON.stringify(v);
+            return v;
+          }));
+          written += 1;
+        }
+      }
+      result.created[table] = written;
+      result.updated[table] = 0;
+      result.skipped[table] = (result.skipped[table] ?? 0) + (rows.length - written);
+    }
+
+    // 3. Сверка состава с базой материалов — после вставки, по фактическим
+    //    строкам: так видно и то, что приехало, и то, чего не хватает.
+    const specRows = db.prepare('SELECT nom_ref FROM furn_spec').all();
+    result.materials = unresolvedFurnitureMaterials(db, specRows);
+
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return result;
+}
+
+// ─── Настройки конструктора ───────────────────────────────────────────
+
+/** Таблицы настроек конструктора: обе — «ключ → значение». */
+const CONSTRUCTIVE_TABLES = ['constructive_settings', 'constructive_colors'];
+
+/**
+ * Собрать переносимый образ настроек конструктора.
+ *
+ * Это размеры конструктива (ширины профилей, отступы, зазоры), правила обрезки
+ * углов, параметры визуализации и цвета слоёв. По ним конструктор строит
+ * геометрию и считает спецификацию — с другими настройками то же изделие
+ * выйдет другим.
+ *
+ * @param {object} db
+ * @returns {object} конверт с настройками
+ */
+export function exportConstructiveBundle(db) {
+  const data = {};
+  const counts = {};
+  for (const table of CONSTRUCTIVE_TABLES) {
+    const rows = db.prepare(`SELECT key, value FROM ${table} ORDER BY key`).all();
+    data[table] = rows;
+    counts[table] = rows.length;
+  }
+  return {
+    format: CONSTRUCTIVE_FORMAT,
+    version: CONSTRUCTIVE_VERSION,
+    exportedAt: new Date().toISOString(),
+    app: 'ОкнаПрофи',
+    counts,
+    data,
+  };
+}
+
+/**
+ * Проверить конверт настроек конструктора.
+ *
+ * @param {object} raw
+ * @returns {{data: object, counts: object}}
+ */
+export function validateConstructiveBundle(raw) {
+  if (!raw || typeof raw !== 'object') throw badRequest('файл пуст или не является JSON-объектом');
+  if (raw.format !== CONSTRUCTIVE_FORMAT) {
+    throw badRequest(
+      `это не файл настроек конструктора «ОкнаПрофи»: ожидался формат `
+      + `"${CONSTRUCTIVE_FORMAT}", получено "${raw.format ?? 'без маркера'}"`,
+    );
+  }
+  if (Number(raw.version) > CONSTRUCTIVE_VERSION) {
+    throw badRequest(
+      `файл создан более новой версией программы (версия формата ${raw.version}, `
+      + `поддерживается до ${CONSTRUCTIVE_VERSION})`,
+    );
+  }
+  const data = raw.data;
+  if (!data || typeof data !== 'object') throw badRequest('в файле нет раздела data');
+
+  const settings = data.constructive_settings;
+  if (!Array.isArray(settings) || !settings.length) {
+    throw badRequest('в файле нет настроек конструктива (constructive_settings)');
+  }
+  for (const table of CONSTRUCTIVE_TABLES) {
+    const rows = data[table];
+    if (rows !== undefined && !Array.isArray(rows)) {
+      throw badRequest(`раздел ${table} должен быть массивом`);
+    }
+  }
+  // Значение размера должно быть числом: на нём строится геометрия, и строка
+  // «66 мм» вместо 66 дала бы NaN во всех расчётах.
+  for (const row of settings) {
+    if (!row || typeof row !== 'object' || !row.key) {
+      throw badRequest('в настройках конструктива есть строка без ключа');
+    }
+    if (!Number.isFinite(Number(row.value))) {
+      throw badRequest(`настройка «${row.key}»: значение должно быть числом`);
+    }
+  }
+  const counts = {};
+  for (const table of CONSTRUCTIVE_TABLES) {
+    counts[table] = Array.isArray(data[table]) ? data[table].length : 0;
+  }
+  return { data, counts };
+}
+
+/**
+ * Импортировать настройки конструктора.
+ *
+ * Настройки — это «ключ → значение», поэтому режим один: upsert. Ключи, которых
+ * нет в файле, остаются как были: файл может быть от другой версии программы,
+ * где части настроек ещё не было, и затирать их нулями нельзя.
+ *
+ * @param {object} db
+ * @param {object} raw — конверт
+ * @returns {object}
+ */
+export function importConstructiveBundle(db, raw) {
+  const { data } = validateConstructiveBundle(raw);
+  const result = {
+    counts: {},
+    created: {},
+    updated: {},
+    // Цвета слоёв ссылаются на цвета базы материалов: если такого цвета нет,
+    // конструктор нарисует профиль без окраски.
+    colors: { total: 0, resolved: 0, missing: [] },
+  };
+
+  const now = new Date().toISOString();
+  const missingColors = new Set();
+
+  db.exec('BEGIN');
+  try {
+    // 1. Размеры и параметры: числа.
+    const settings = data.constructive_settings ?? [];
+    const updNum = db.prepare(`INSERT INTO constructive_settings (key, value, updated_at)
+      VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+    const existsNum = db.prepare('SELECT 1 AS x FROM constructive_settings WHERE key = ?');
+    let cNum = 0;
+    let uNum = 0;
+    for (const row of settings) {
+      const key = String(row.key).trim();
+      if (!key) continue;
+      // Ключи-идентификаторы: тот же формат, что принимает PUT /api/constructive.
+      if (!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(key)) continue;
+      const value = Number(row.value);
+      if (!Number.isFinite(value)) continue;
+      if (existsNum.get(key)) uNum += 1; else cNum += 1;
+      updNum.run(key, value, now);
+    }
+    result.counts.constructive_settings = settings.length;
+    result.created.constructive_settings = cNum;
+    result.updated.constructive_settings = uNum;
+
+    // 2. Цвета слоёв: строки (ссылка на цвет и hex).
+    const colors = data.constructive_colors ?? [];
+    const updStr = db.prepare(`INSERT INTO constructive_colors (key, value, updated_at)
+      VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+    const existsStr = db.prepare('SELECT 1 AS x FROM constructive_colors WHERE key = ?');
+    let cStr = 0;
+    let uStr = 0;
+    for (const row of colors) {
+      const key = String(row.key ?? '').trim();
+      if (!key || !/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(key)) continue;
+      const value = row.value == null ? '' : String(row.value).slice(0, 64);
+      if (existsStr.get(key)) uStr += 1; else cStr += 1;
+      updStr.run(key, value, now);
+      // Ссылка на цвет — это UUID из mat_items. Hex-значения (#RRGGBB) и
+      // пустые строки проверять не нужно.
+      if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(value)) {
+        result.colors.total += 1;
+        const hit = db.prepare('SELECT 1 AS x FROM mat_items WHERE id = ? OR legacy_ref = ?').get(value, value);
+        if (hit) result.colors.resolved += 1;
+        else missingColors.add(value);
+      }
+    }
+    result.counts.constructive_colors = colors.length;
+    result.created.constructive_colors = cStr;
+    result.updated.constructive_colors = uStr;
+    result.colors.missing = [...missingColors];
+
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return result;
 }

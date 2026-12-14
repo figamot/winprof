@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=343';
+import { normalizeRule } from './cnnRules.js?v=345';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=343';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=343';
+} from './schemaBuilder.js?v=345';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=345';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=343';
+} from './elementSpec.js?v=345';
 
 const state = {
   catalog: null,
@@ -5986,6 +5986,108 @@ async function importMaterialsFile() {
   }
 }
 
+/**
+ * Импортировать каталог фурнитуры из файла JSON.
+ *
+ * Режим берётся из селекта рядом с кнопкой:
+ *   дополнить — наборы из файла добавятся или обновятся, остальные останутся;
+ *   заменить  — каталог фурнитуры очищается и заливается из файла.
+ *
+ * Состав набора заменяется целиком, а не дополняется: строка состава — часть
+ * набора, и добавление дало бы дубли деталей в спецификации.
+ */
+async function importFurnitureFile() {
+  let picked;
+  try {
+    picked = await pickJsonFile();
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  if (!picked) return;
+
+  const bundle = picked.data;
+  const c = (bundle && bundle.counts) || {};
+  const modeSel = $('#furn-import-mode');
+  const mode = modeSel ? modeSel.value : 'merge';
+  const replace = mode === 'replace';
+
+  const ok = window.confirm(
+    `Импортировать фурнитуру из файла «${picked.name}»?\n\n`
+    + `В файле: узлов каталога ${c.furn_sets ?? 0} `
+    + `(папок ${c.folders ?? 0}, наборов ${c.kits ?? 0}, пресетов ${c.presets ?? 0}), `
+    + `строк состава ${c.furn_spec ?? 0}, правил открывания ${c.furn_open_tunes ?? 0}, `
+    + `ограничений ${c.furn_restrictions ?? 0}.\n\n`
+    + (replace
+      ? 'Режим «заменить»: весь каталог фурнитуры будет очищен, затем залит из файла. '
+        + 'Действие необратимо.'
+      : 'Режим «дополнить»: наборы из файла добавятся или обновятся вместе с составом. '
+        + 'Остальные наборы базы останутся на месте.'),
+  );
+  if (!ok) return;
+
+  try {
+    const res = await api('/api/furniture/import', { method: 'POST', body: { ...bundle, mode } });
+    const made = res.created || {};
+    const missing = res.materials?.missing?.length ?? 0;
+    toast(`Фурнитура импортирована: наборов ${made.furn_sets ?? 0} новых, `
+      + `строк состава ${made.furn_spec ?? 0}`
+      + (missing ? `. Деталей без материала в базе: ${missing} — загрузите базу материалов` : ''));
+    // Каталог фурнитуры в конструкторе собран из базы — перечитываем.
+    await loadBuilderData();
+    switchMatTab('furn');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/**
+ * Импортировать настройки конструктора из файла JSON.
+ *
+ * Настройки — это «ключ → значение»: импорт обновляет совпавшие ключи и
+ * добавляет недостающие, но не трогает те, которых нет в файле. После импорта
+ * размеры применяются к движку и холст перерисовывается.
+ */
+async function importConstructiveFile() {
+  let picked;
+  try {
+    picked = await pickJsonFile();
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  if (!picked) return;
+
+  const bundle = picked.data;
+  const c = (bundle && bundle.counts) || {};
+  const ok = window.confirm(
+    `Импортировать настройки конструктора из файла «${picked.name}»?\n\n`
+    + `В файле: размеров конструктива ${c.constructive_settings ?? 0}, `
+    + `цветов слоёв ${c.constructive_colors ?? 0}.\n\n`
+    + 'Совпавшие настройки будут заменены значениями из файла. Настройки, '
+    + 'которых нет в файле, останутся как есть. Геометрия уже сохранённых '
+    + 'заказов не пересчитывается — размеры применяются к новым расчётам.',
+  );
+  if (!ok) return;
+
+  try {
+    const res = await api('/api/constructive/import', { method: 'POST', body: bundle });
+    const made = res.created || {};
+    const upd = res.updated || {};
+    const missing = res.colors?.missing?.length ?? 0;
+    toast(`Настройки конструктора импортированы: ${made.constructive_settings ?? 0} новых, `
+      + `${upd.constructive_settings ?? 0} обновлено`
+      + (missing ? `. Цветов нет в базе материалов: ${missing}` : ''));
+    // Применяем новые размеры к движку и перерисовываем всё, что от них зависит.
+    await loadConstructive();
+    recalcCells();
+    renderCanvas();
+    renderSpecTable();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
 function renderOrdersTabs() {
   const box = $('#orders-tabs');
   if (!box) return;
@@ -7889,6 +7991,11 @@ function bind() {
   $('#btn-import-order').addEventListener('click', importOrderFile);
   $('#btn-mat-export').addEventListener('click', () => downloadByLink('/api/materials/export.json'));
   $('#btn-mat-import').addEventListener('click', importMaterialsFile);
+  // Обмен фурнитурой и настройками конструктора.
+  $('#btn-furn-export').addEventListener('click', () => downloadByLink('/api/furniture/export.json'));
+  $('#btn-furn-import').addEventListener('click', importFurnitureFile);
+  $('#btn-constructive-export').addEventListener('click', () => downloadByLink('/api/constructive/export.json'));
+  $('#btn-constructive-import').addEventListener('click', importConstructiveFile);
 
   $('#btn-close-order').addEventListener('click', () => { $('#order-detail-card').hidden = true; });
   // Новое изделие в открытом заказе: конструктор с пустым шаблоном, но
@@ -7941,11 +8048,26 @@ function bind() {
   }
   try {
     const me = await api('/api/auth/me');
+    showVersion(me.version);
     await enterApp(me.user);
   } catch {
     showLogin();
   }
 })();
+
+/**
+ * Показать версию программы в верхнем баре.
+ *
+ * Версию присылает сервер вместе с профилем: она берётся из package.json, а не
+ * из константы в интерфейсе, иначе номер на экране разошёлся бы с тем, что
+ * реально запущено. Если сервер версию не прислал (старая сборка), плашка
+ * просто не показывается — пустой бейдж хуже отсутствующего.
+ */
+function showVersion(version) {
+  const box = $('#app-version');
+  if (!box) return;
+  box.textContent = version ? `v${version}` : '';
+}
 
 function showLogin() {
   $('#login-screen').hidden = false;

@@ -37,6 +37,19 @@ body {
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
 .tagline { color: var(--muted); font-size: 12px; }
+/* Версия программы в верхнем баре: мелкая плашка рядом с названием.
+   По ней видно, какая сборка открыта — важно, когда обновляешь сервер. */
+.app-version {
+  font-size: 11px;
+  color: var(--muted);
+  background: #eef2f7;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.app-version:empty { display: none; }
 
 .tabs { display: flex; gap: 4px; margin-left: 8px; }
 .tab {
@@ -317,6 +330,20 @@ button.ghost.danger { color: #c0392b; }
 /* Обмен базой материалов: режим импорта рядом с кнопками — иначе непонятно,
    дополнит импорт базу или заменит её. */
 .mat-transfer { display: flex; align-items: center; gap: 6px; }
+/* Обмен фурнитурой и настройками конструктива: те же органы, что у базы
+   материалов, но в других местах — поэтому отдельные классы. */
+/* Обмен фурнитурой: строка на всю ширину панели, кнопки с полными
+   подписями — в узком списке слева они наезжали друг на друга. */
+.furn-transfer { margin-bottom: 10px; }
+.furn-transfer .muted { font-size: 12px; }
+.furn-transfer select,
+.constructive-transfer select {
+  display: inline-block; width: auto; padding: 4px 7px;
+  border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--muted);
+  font: inherit; font-size: 12px;
+}
+.constructive-transfer { align-items: center; gap: 8px; margin-top: 6px; }
+.constructive-transfer .muted { font-size: 12px; }
 .mat-transfer select {
   display: inline-block; width: auto; padding: 5px 8px;
   border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--muted);

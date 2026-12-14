@@ -48,9 +48,12 @@ import {
   setOnlayOutlineOptions,
 } from '../core/schemaBuilder.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
+import { appVersion } from './version.js';
 import {
   exportOrderBundle, importOrderBundle,
   exportMaterialsBundle, importMaterialsBundle,
+  exportFurnitureBundle, importFurnitureBundle,
+  exportConstructiveBundle, importConstructiveBundle,
 } from '../store/transfer.js';
 import {
   authenticate, createSession, getSession, destroySession, parseCookies,
@@ -1477,7 +1480,7 @@ export function createServer(db) {
 
     try {
       if (method === 'GET' && path === '/api/health') {
-        return json(res, 200, { ok: true, service: 'oknaprofi', version: '0.3.0', time: new Date().toISOString() });
+        return json(res, 200, { ok: true, service: 'oknaprofi', version: appVersion(), time: new Date().toISOString() });
       }
 
       // ─── Аутентификация ───
@@ -1502,7 +1505,9 @@ export function createServer(db) {
 
       if (method === 'GET' && path === '/api/auth/me') {
         if (!user) return fail(res, 401, 'unauthenticated', 'требуется вход');
-        return json(res, 200, { ok: true, user });
+        // Версия вместе с профилем: интерфейс показывает её в верхнем баре
+        // и не делает ради этого отдельный запрос.
+        return json(res, 200, { ok: true, user, version: appVersion() });
       }
 
       // ─── Защита API ───
@@ -2620,6 +2625,74 @@ export function createServer(db) {
         // Кэш визуализации и каталога мог устареть: в базу приехали новые
         // материалы, и конструктор должен их увидеть без перезапуска.
         try { resetVisualizationCache(); } catch { /* кэша может не быть */ }
+        return json(res, 200, { ok: true, ...result });
+      }
+
+      // Фурнитура: каталог систем, наборов и пресетов вместе с составом.
+      if (method === 'GET' && path === '/api/furniture/export.json') {
+        const bundle = exportFurnitureBundle(db);
+        const body = Buffer.from(JSON.stringify(bundle, null, 2), 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': contentDisposition('oknaprofi-furniture.json'),
+          'Content-Length': body.length,
+        });
+        return res.end(body);
+      }
+
+      if (method === 'POST' && path === '/api/furniture/import') {
+        requireRole('admin');
+        const body = await readBody(req, MAX_IMPORT_BODY);
+        const result = importFurnitureBundle(db, body, {
+          mode: body?.mode === 'replace' ? 'replace' : 'merge',
+        });
+        writeAudit(db, {
+          actor: user.login,
+          action: 'furniture.import',
+          entity: 'furniture',
+          entityId: null,
+          details: {
+            mode: result.mode,
+            sets: result.counts.furn_sets,
+            spec: result.counts.furn_spec,
+            created: result.created,
+            updated: result.updated,
+            missingMaterials: result.materials.missing.length,
+          },
+        });
+        return json(res, 200, { ok: true, ...result });
+      }
+
+      // Настройки конструктора: размеры конструктива, правила углов, цвета слоёв.
+      if (method === 'GET' && path === '/api/constructive/export.json') {
+        const bundle = exportConstructiveBundle(db);
+        const body = Buffer.from(JSON.stringify(bundle, null, 2), 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': contentDisposition('oknaprofi-constructive.json'),
+          'Content-Length': body.length,
+        });
+        return res.end(body);
+      }
+
+      if (method === 'POST' && path === '/api/constructive/import') {
+        requireRole('admin');
+        const body = await readBody(req, MAX_IMPORT_BODY);
+        const result = importConstructiveBundle(db, body);
+        writeAudit(db, {
+          actor: user.login,
+          action: 'constructive.import',
+          entity: 'constructive',
+          entityId: null,
+          details: {
+            settings: result.counts.constructive_settings,
+            created: result.created,
+            updated: result.updated,
+            missingColors: result.colors.missing.length,
+          },
+        });
+        // Размеры конструктива применяются к движку при каждом рендере, но
+        // заказ мог быть уже открыт — пусть клиент перерисует холст сам.
         return json(res, 200, { ok: true, ...result });
       }
 
