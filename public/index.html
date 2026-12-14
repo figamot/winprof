@@ -1,11 +1,11 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ОкнаПрофи — расчёт и заказ окон</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='4' width='24' height='24' fill='%23e8f0f9' stroke='%23233348' stroke-width='2'/><line x1='16' y1='4' x2='16' y2='28' stroke='%23233348' stroke-width='2'/></svg>">
-  <link rel="stylesheet" href="/style.css?v=342">
+  <link rel="stylesheet" href="/style.css?v=343">
 </head>
 <body>
   <header class="topbar">
@@ -166,6 +166,7 @@
           <h2>Заказы</h2>
           <div class="card-head-actions">
             <div class="seg-group" id="orders-tabs"></div>
+            <button class="ghost" id="btn-import-order" title="Создать заказ из файла JSON, выгруженного из другой базы">Импорт заказа</button>
             <button class="ghost" id="btn-refresh-orders">Обновить</button>
           </div>
         </div>
@@ -199,11 +200,21 @@
       <div class="card">
         <div class="card-head">
           <h2>База номенклатуры материалов</h2>
-          <div class="mat-tabs">
-            <button class="mat-tab" data-mat-tab="attrs">Характеристики</button>
-            <button class="mat-tab active" data-mat-tab="items">Материалы</button>
-            <button class="mat-tab" data-mat-tab="furn">Фурнитура</button>
-            <button class="mat-tab" data-mat-tab="colors">Цвета</button>
+          <div class="card-head-tools">
+            <div class="mat-tabs">
+              <button class="mat-tab" data-mat-tab="attrs">Характеристики</button>
+              <button class="mat-tab active" data-mat-tab="items">Материалы</button>
+              <button class="mat-tab" data-mat-tab="furn">Фурнитура</button>
+              <button class="mat-tab" data-mat-tab="colors">Цвета</button>
+            </div>
+            <div class="mat-transfer">
+              <select id="mat-import-mode" class="ghost" title="Что делать с материалами, которые уже есть в базе">
+                <option value="merge">дополнить</option>
+                <option value="replace">заменить</option>
+              </select>
+              <button class="ghost" id="btn-mat-import" title="Загрузить базу материалов из файла JSON">Импорт базы</button>
+              <button class="ghost" id="btn-mat-export" title="Сохранить всю базу материалов в файл JSON">Экспорт базы</button>
+            </div>
           </div>
         </div>
 
@@ -284,6 +295,6 @@
   </main>
 
   <div class="toast" id="toast" hidden></div>
-  <script type="module" src="/app.js?v=342"></script>
+  <script type="module" src="/app.js?v=343"></script>
 </body>
 </html>

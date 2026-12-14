@@ -49,6 +49,10 @@ import {
 } from '../core/schemaBuilder.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
 import {
+  exportOrderBundle, importOrderBundle,
+  exportMaterialsBundle, importMaterialsBundle,
+} from '../store/transfer.js';
+import {
   authenticate, createSession, getSession, destroySession, parseCookies,
   sessionCookie, clearCookie, roleAtLeast, SESSION_TTL_MS,
   createUser, listUsers,
@@ -67,6 +71,15 @@ const MIME = {
 };
 
 const MAX_BODY = 5 * 1024 * 1024;
+/**
+ * Предел тела для импорта.
+ *
+ * База материалов целиком (материалы, характеристики, значения) в JSON — это
+ * единицы мегабайт, а не килобайты: 5 МБ общего предела не хватало. Заказ с
+ * эскизами тоже крупнее обычного запроса. Отдельный предел держим явным, чтобы
+ * импорт не упирался в 413 на большой, но нормальной базе.
+ */
+const MAX_IMPORT_BODY = 64 * 1024 * 1024;
 
 /**
  * Content-Disposition по RFC 6266: ASCII-запасной вариант и filename* в UTF-8.
@@ -88,13 +101,13 @@ function fail(res, status, code, message, details) {
   json(res, status, { ok: false, error: { code, message, details } });
 }
 
-async function readBody(req) {
+async function readBody(req, limit = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) { reject(Object.assign(new Error('body too large'), { status: 413 })); req.destroy(); return; }
+      if (size > limit) { reject(Object.assign(new Error('body too large'), { status: 413 })); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => {
@@ -2527,6 +2540,87 @@ export function createServer(db) {
           'Content-Length': buffer.length,
         });
         return res.end(buffer);
+      }
+
+      // ─── Обмен данными: заказы и база материалов ───
+      //
+      // Экспорт отдаётся файлом (Content-Disposition), импорт принимает JSON
+      // телом запроса. Файл читает браузер и отправляет как JSON: разбор
+      // multipart ради одного поля не нужен.
+      const orderExportMatch = /^\/api\/orders\/([^/]+)\/export\.json$/.exec(path);
+      if (method === 'GET' && orderExportMatch) {
+        const key = decodeURIComponent(orderExportMatch[1]);
+        const order = store.getOrder(db, /^\d+$/.test(key) ? Number(key) : key);
+        if (!order) return fail(res, 404, 'not_found', `заказ "${key}" не найден`);
+        const bundle = exportOrderBundle(order);
+        const body = Buffer.from(JSON.stringify(bundle, null, 2), 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': contentDisposition(`${order.number}.oknaprofi.json`),
+          'Content-Length': body.length,
+        });
+        return res.end(body);
+      }
+
+      if (method === 'POST' && path === '/api/orders/import') {
+        requireRole('manager');
+        const body = await readBody(req, MAX_IMPORT_BODY);
+        const result = importOrderBundle(db, body, store, {
+          keepNumber: body?.keepNumber !== false,
+        });
+        writeAudit(db, {
+          actor: user.login,
+          action: 'order.import',
+          entity: 'order',
+          entityId: result.order.number,
+          details: {
+            items: result.order.items.length,
+            total: result.order.total,
+            renamed: result.renamed,
+            sourceNumber: body?.order?.number ?? null,
+          },
+        });
+        return json(res, 201, {
+          ok: true,
+          order: orderWithSummary(result.order),
+          number: result.number,
+          renamed: result.renamed,
+        });
+      }
+
+      if (method === 'GET' && path === '/api/materials/export.json') {
+        const bundle = exportMaterialsBundle(db);
+        const body = Buffer.from(JSON.stringify(bundle, null, 2), 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': contentDisposition('oknaprofi-materials.json'),
+          'Content-Length': body.length,
+        });
+        return res.end(body);
+      }
+
+      if (method === 'POST' && path === '/api/materials/import') {
+        requireRole('admin');
+        const body = await readBody(req, MAX_IMPORT_BODY);
+        const result = importMaterialsBundle(db, body, {
+          mode: body?.mode === 'replace' ? 'replace' : 'merge',
+        });
+        writeAudit(db, {
+          actor: user.login,
+          action: 'materials.import',
+          entity: 'materials',
+          entityId: null,
+          details: {
+            mode: result.mode,
+            items: result.items,
+            created: result.created,
+            updated: result.updated,
+          },
+        });
+        // Кэш визуализации и каталога мог устареть: в базу приехали новые
+        // материалы, и конструктор должен их увидеть без перезапуска.
+        try { resetVisualizationCache(); } catch { /* кэша может не быть */ }
+        return json(res, 200, { ok: true, ...result });
       }
 
       const orderMatch = /^\/api\/orders\/([^/]+)$/.exec(path);

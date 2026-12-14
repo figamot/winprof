@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=342';
+import { normalizeRule } from './cnnRules.js?v=343';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=342';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=342';
+} from './schemaBuilder.js?v=343';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=343';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=342';
+} from './elementSpec.js?v=343';
 
 const state = {
   catalog: null,
@@ -5852,6 +5852,140 @@ async function changeOrderStatus(order, status) {
 }
 
 /** Переключатель «Заказы / Архив». */
+/**
+ * Дать пользователю выбрать JSON-файл и прочитать его.
+ *
+ * Разбор multipart на сервере ради одного поля не нужен: браузер читает файл
+ * сам и отправляет содержимое обычным JSON-запросом. Так импорт работает и для
+ * маленького заказа, и для базы материалов в несколько мегабайт.
+ *
+ * @returns {Promise<{name:string, data:any}|null>} null — выбор отменён
+ */
+function pickJsonFile() {
+  return new Promise((resolve, reject) => {
+    const input = el('input', { type: 'file', accept: '.json,application/json', hidden: '' });
+    document.body.append(input);
+    const done = (fn, value) => { input.remove(); fn(value); };
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      if (!file) return done(resolve, null);
+      try {
+        const text = await file.text();
+        done(resolve, { name: file.name, data: JSON.parse(text) });
+      } catch (e) {
+        done(reject, new Error(`Не удалось прочитать «${file.name}»: ${e.message}`));
+      }
+    });
+    // Отмена выбора: в новых браузерах приходит событие cancel, в старых его
+    // нет — тогда промис просто останется неразрешённым, и это безвредно.
+    input.addEventListener('cancel', () => done(resolve, null));
+    input.click();
+  });
+}
+
+/** Скачать файл по ссылке, не уводя страницу с текущего экрана. */
+function downloadByLink(href) {
+  const a = el('a', { href, download: '' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+/**
+ * Импортировать заказ из файла JSON.
+ *
+ * Заказ создаётся заново: позиции, схемы, цвета и табличные части переносятся
+ * из файла. Если номер из файла уже занят, программа добавит суффикс — молча
+ * перезаписать чужой заказ нельзя.
+ */
+async function importOrderFile() {
+  let picked;
+  try {
+    picked = await pickJsonFile();
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  if (!picked) return;
+
+  const bundle = picked.data;
+  const src = bundle && bundle.order;
+  const count = Array.isArray(src && src.items) ? src.items.length : 0;
+  const ok = window.confirm(
+    `Импортировать заказ из файла «${picked.name}»?\n\n`
+    + `Номер в файле: ${(src && src.number) || '—'}\n`
+    + `Покупатель: ${(src && src.customer) || '—'}\n`
+    + `Позиций: ${count}\n\n`
+    + 'Заказ будет создан заново. Если номер уже занят, к нему добавится суффикс.',
+  );
+  if (!ok) return;
+
+  try {
+    const res = await api('/api/orders/import', { method: 'POST', body: bundle });
+    toast(`Заказ ${res.number} импортирован: ${res.order.items.length} поз.`
+      + (res.renamed ? ' (номер был занят — выдан новый)' : ''));
+    await loadOrders();
+    await showOrder(res.number);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/**
+ * Импортировать базу материалов из файла JSON.
+ *
+ * Режим берётся из селекта рядом с кнопкой:
+ *   дополнить — добавить и обновить; материалы, которых нет в файле, остаются;
+ *   заменить  — сначала очистить справочники, затем залить из файла.
+ */
+async function importMaterialsFile() {
+  let picked;
+  try {
+    picked = await pickJsonFile();
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  if (!picked) return;
+
+  const bundle = picked.data;
+  const c = (bundle && bundle.counts) || {};
+  const modeSel = $('#mat-import-mode');
+  const mode = modeSel ? modeSel.value : 'merge';
+  const replace = mode === 'replace';
+
+  const ok = window.confirm(
+    `Импортировать базу материалов из файла «${picked.name}»?\n\n`
+    + `В файле: материалов ${c.mat_items ?? 0}, характеристик ${c.mat_attrs ?? 0}, `
+    + `значений ${c.mat_values ?? 0}.\n\n`
+    + (replace
+      ? 'Режим «заменить»: текущие справочники материалов, характеристик и групп '
+        + 'будут очищены, затем залиты из файла. Действие необратимо.'
+      : 'Режим «дополнить»: материалы из файла добавятся, совпадающие по коду — '
+        + 'обновятся. Остальные материалы базы останутся на месте.'),
+  );
+  if (!ok) return;
+
+  try {
+    const res = await api('/api/materials/import', {
+      method: 'POST', body: { ...bundle, mode },
+    });
+    const made = res.created || {};
+    const upd = res.updated || {};
+    toast(`База материалов импортирована: материалов ${made.mat_items ?? 0} новых, `
+      + `${upd.mat_items ?? 0} обновлено, характеристик ${made.mat_attrs ?? 0}`);
+    // Каталог в конструкторе собран из базы — перечитываем, иначе новые
+    // материалы появятся только после перезагрузки страницы.
+    await loadBuilderData();
+    // И перерисовываем открытую вкладку «Материалов»: она показывает данные
+    // из базы, которую мы только что изменили.
+    const activeTab = document.querySelector('.mat-tab.active');
+    switchMatTab(activeTab ? activeTab.dataset.matTab : 'items');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
 function renderOrdersTabs() {
   const box = $('#orders-tabs');
   if (!box) return;
@@ -6484,7 +6618,11 @@ function renderOrderDetail(o) {
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/pdf?sketches=0`, target: '_blank' }, 'КП без эскизов'),
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/spec.pdf`, target: '_blank' }, 'Спецификация'),
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/glass.pdf`, target: '_blank' }, 'Стеклопакеты'),
-    el('a', { class: 'ghost', href: `/api/orders/${o.number}/export.csv` }, 'CSV для Excel')));
+    el('a', { class: 'ghost', href: `/api/orders/${o.number}/export.csv` }, 'CSV для Excel'),
+    // Заказ целиком в JSON: со схемами изделий, цветами и табличными частями.
+    // CSV — плоская таблица для Excel, из неё заказ обратно не собрать; JSON
+    // переносится в другую базу и открывается в конструкторе.
+    el('a', { class: 'ghost', href: `/api/orders/${o.number}/export.json` }, 'Заказ в JSON')));
   $('#order-detail-card').hidden = false;
 }
 
@@ -7747,6 +7885,10 @@ function bind() {
   });
   $('#btn-refresh-orders').addEventListener('click', () => loadOrders().catch((e) => toast(e.message, true)));
   $('#btn-refresh-audit').addEventListener('click', () => loadAudit().catch((e) => toast(e.message, true)));
+  // Обмен данными: заказ целиком (со схемами) и база материалов.
+  $('#btn-import-order').addEventListener('click', importOrderFile);
+  $('#btn-mat-export').addEventListener('click', () => downloadByLink('/api/materials/export.json'));
+  $('#btn-mat-import').addEventListener('click', importMaterialsFile);
 
   $('#btn-close-order').addEventListener('click', () => { $('#order-detail-card').hidden = true; });
   // Новое изделие в открытом заказе: конструктор с пустым шаблоном, но
