@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=354';
+import { normalizeRule } from './cnnRules.js?v=355';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=354';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=354';
+} from './schemaBuilder.js?v=355';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=355';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=354';
+} from './elementSpec.js?v=355';
 
 const state = {
   catalog: null,
@@ -7902,7 +7902,12 @@ function renderItemList() {
       photo
         ? el('img', {
           class: 'mat-thumb', src: photo.url, alt: it.name, loading: 'lazy',
-          title: it.photos?.length > 1 ? `Фото: ${it.photos.length}` : 'Фото материала',
+          // Размеры нужны окну увеличения: по ним считаются пропорции, и
+          // увеличенное фото не растягивается. Заодно браузер резервирует
+          // место под картинку и список не прыгает при подгрузке.
+          ...(photo.width && photo.height
+            ? { width: String(photo.width), height: String(photo.height) } : {}),
+          title: it.photos?.length > 1 ? `Фото: ${it.photos.length} — наведите, чтобы увеличить` : 'Наведите, чтобы увеличить',
           onclick: () => openItemForm(it),
         })
         : el('span', { class: 'mat-thumb-empty', title: 'Нет фото' }, '—'),
@@ -7933,6 +7938,147 @@ function renderItemList() {
  * что уже заведены, и вписывает значения. Обязательные помечены.
  */
 // ─── Фотографии материала ────────────────────────────────────────────
+
+/**
+ * Увеличенное фото при наведении.
+ *
+ * В списке материалов миниатюра 44 px — по ней деталь не разглядеть, а
+ * открывать карточку ради «посмотреть поближе» слишком долго. Поэтому при
+ * наведении рядом с курсором всплывает увеличенное фото.
+ *
+ * Почему всплывающее окно, а не CSS-увеличение на месте:
+ *   • в таблице увеличенная картинка обрезалась бы соседними ячейками —
+ *     overflow у строки таблицы не работает так, как ждёшь;
+ *   • сдвиг строки при наведении раздражает: список «прыгает» под курсором.
+ * Всплывающее окно ничего не сдвигает и всегда влезает в экран.
+ *
+ * Обработчики вешаются на document, а не на каждую картинку: список
+ * перерисовывается целиком после каждой правки, и вешать заново на 800 строк
+ * было бы и медленно, и легко забыть.
+ */
+const PHOTO_ZOOM_MAX = 360;   // предел стороны увеличенного фото, px
+const PHOTO_ZOOM_DELAY = 160; // задержка появления, мс
+
+let photoZoomBox = null;
+let photoZoomTimer = null;
+
+/** Есть ли у устройства настоящий курсор: на тач-экране наведения нет. */
+function hasHoverPointer() {
+  return typeof matchMedia === 'function' ? matchMedia('(hover: hover)').matches : true;
+}
+
+/** Создать (один раз) всплывающее окно и положить его в body. */
+function ensurePhotoZoom() {
+  if (photoZoomBox) return photoZoomBox;
+  photoZoomBox = el('div', { class: 'photo-zoom', hidden: 'hidden' },
+    el('img', { alt: '' }),
+  );
+  document.body.append(photoZoomBox);
+  return photoZoomBox;
+}
+
+/** Спрятать увеличенное фото. */
+function hidePhotoZoom() {
+  clearTimeout(photoZoomTimer);
+  photoZoomTimer = null;
+  if (photoZoomBox) photoZoomBox.hidden = true;
+}
+
+/**
+ * Поставить окно рядом с курсором так, чтобы оно целиком влезло в экран.
+ *
+ * Смещение 18 px — чтобы курсор не оказался на самом фото: иначе при
+ * движении мыши окно «убегало» бы из-под курсора рывками.
+ */
+function placePhotoZoom(x, y) {
+  const box = photoZoomBox;
+  if (!box) return;
+  const pad = 18;
+  const rect = box.getBoundingClientRect();
+  let left = x + pad;
+  let top = y + pad;
+  // Не влезло справа — показываем слева от курсора.
+  if (left + rect.width > window.innerWidth - 8) left = x - pad - rect.width;
+  // Не влезло снизу — показываем выше курсора.
+  if (top + rect.height > window.innerHeight - 8) top = y - pad - rect.height;
+  // И не вылезаем за верхний/левый край.
+  left = Math.max(8, left);
+  top = Math.max(8, top);
+  box.style.left = `${Math.round(left)}px`;
+  box.style.top = `${Math.round(top)}px`;
+}
+
+/**
+ * Показать увеличенное фото для картинки под курсором.
+ *
+ * Размер считаем по пропорциям, которые пришли с сервера (width/height
+ * атрибуты). Если их нет — окно останется в пределах, заданных CSS.
+ */
+function showPhotoZoom(img, x, y) {
+  const src = img.getAttribute('src');
+  if (!src) return;
+  const box = ensurePhotoZoom();
+  const big = box.querySelector('img');
+  big.src = src;
+  big.alt = img.getAttribute('alt') ?? '';
+
+  const w = Number(img.getAttribute('width')) || 0;
+  const h = Number(img.getAttribute('height')) || 0;
+  if (w > 0 && h > 0) {
+    // Вписываем в квадрат PHOTO_ZOOM_MAX с сохранением пропорций: у
+    // вертикального снимка ширина будет меньше, и окно не станет пустым.
+    const k = Math.min(PHOTO_ZOOM_MAX / w, PHOTO_ZOOM_MAX / h);
+    big.style.width = `${Math.round(w * k)}px`;
+    big.style.height = `${Math.round(h * k)}px`;
+  } else {
+    big.style.width = '';
+    big.style.height = '';
+  }
+
+  box.hidden = false;
+  placePhotoZoom(x, y);
+}
+
+/**
+ * Включить увеличение фото при наведении. Вызывается один раз при входе.
+ */
+function installPhotoZoom() {
+  if (installPhotoZoom.done) return;
+  installPhotoZoom.done = true;
+  if (!hasHoverPointer()) return;
+
+  // Картинки, которые увеличиваем: миниатюры в списке и плитки галереи.
+  const selector = 'img.mat-thumb, .photo-tile img';
+
+  document.addEventListener('mouseover', (ev) => {
+    const img = ev.target instanceof Element ? ev.target.closest(selector) : null;
+    if (!img) return;
+    // Уже показано для этой же картинки — только двигаем.
+    clearTimeout(photoZoomTimer);
+    const x = ev.clientX;
+    const y = ev.clientY;
+    photoZoomTimer = setTimeout(() => showPhotoZoom(img, x, y), PHOTO_ZOOM_DELAY);
+  });
+
+  document.addEventListener('mousemove', (ev) => {
+    if (!photoZoomBox || photoZoomBox.hidden) return;
+    placePhotoZoom(ev.clientX, ev.clientY);
+  });
+
+  document.addEventListener('mouseout', (ev) => {
+    const img = ev.target instanceof Element ? ev.target.closest(selector) : null;
+    if (!img) return;
+    // Перешли на дочерний элемент той же картинки — не прячем.
+    if (ev.relatedTarget instanceof Node && img.contains(ev.relatedTarget)) return;
+    hidePhotoZoom();
+  });
+
+  // Ушли со страницы или переключили вкладку — окно не должно висеть.
+  window.addEventListener('blur', hidePhotoZoom);
+  document.addEventListener('scroll', hidePhotoZoom, true);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hidePhotoZoom(); });
+}
+
 
 /**
  * Уменьшить снимок перед отправкой на сервер.
@@ -8006,6 +8152,7 @@ function photoGallery(itemId) {
       el('img', {
         src: p.url, alt: p.name ?? 'фото материала', loading: 'lazy',
         width: String(p.width ?? ''), height: String(p.height ?? ''),
+        title: 'Наведите, чтобы увеличить; клик — открыть целиком',
         onclick: () => window.open(p.url, '_blank', 'noopener'),
       }),
       el('figcaption', {},
@@ -9146,6 +9293,8 @@ async function enterApp(user) {
       });
       state.builder.resizeObs.observe(wrap);
     }
+    // Увеличение фото при наведении: один обработчик на всю страницу.
+    installPhotoZoom();
     // Ссылка ?order=/?item= открывается последней: к этому моменту загружены
     // каталог, системы и настройки конструктива — без них окно не построить.
     await handleDeepLink();

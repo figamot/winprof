@@ -405,3 +405,67 @@ test('фото: галерея в карточке позволяет добав
   assert.match(css, /\.photo-tile img \{[^}]*object-fit: contain/, 'фото целиком');
   assert.match(css, /\.mat-thumb \{[^}]*object-fit: contain/, 'миниатюра целиком');
 });
+
+// ─── Увеличение при наведении ──────────────────────────────────────────
+
+test('наведение: увеличение включается один раз и не дублирует обработчики', () => {
+  // Обработчики вешаются на document, а не на каждую картинку: список
+  // перерисовывается целиком после каждой правки, и вешать заново на 800
+  // строк было бы и медленно, и легко забыть.
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /function installPhotoZoom\(/, 'есть установка обработчиков');
+  assert.match(app, /installPhotoZoom\.done/, 'повторный вызов ничего не делает');
+  assert.match(app, /installPhotoZoom\(\)/, 'вызывается при входе');
+  // Селектор покрывает и миниатюры списка, и плитки галереи.
+  const fn = app.slice(app.indexOf('function installPhotoZoom('));
+  assert.match(fn.slice(0, 1200), /img\.mat-thumb, \.photo-tile img/, 'обе разновидности фото');
+});
+
+test('наведение: на тач-экране увеличение не включается', () => {
+  // На тач-экране наведения нет, и всплывающее окно только мешало бы.
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /matchMedia\('\(hover: hover\)'\)/, 'проверка устройства с курсором');
+});
+
+test('наведение: окно влезает в экран при любом положении курсора', () => {
+  // У края экрана увеличение не должно уезжать за границу: иначе видна
+  // только часть фото, а именно у края списка оно и нужно чаще всего.
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const fn = app.slice(app.indexOf('function placePhotoZoom('));
+  assert.match(fn.slice(0, 1200), /window\.innerWidth/, 'учитывает ширину окна');
+  assert.match(fn.slice(0, 1200), /window\.innerHeight/, 'учитывает высоту окна');
+  // Не влезло справа — показываем слева; не влезло снизу — выше курсора.
+  assert.match(fn.slice(0, 1200), /left = x - pad - rect\.width/, 'перенос влево');
+  assert.match(fn.slice(0, 1200), /top = y - pad - rect\.height/, 'перенос вверх');
+});
+
+test('наведение: пропорции фото сохраняются', () => {
+  // Растянутое фото искажает деталь: широкий профиль выглядел бы как
+  // квадрат. Размер считается по width/height, которые пришли с сервера.
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const fn = app.slice(app.indexOf('function showPhotoZoom('));
+  assert.match(fn.slice(0, 1600), /Math\.min\(PHOTO_ZOOM_MAX \/ w/, 'вписывание с сохранением пропорций');
+  assert.match(fn.slice(0, 1600), /getAttribute\('width'\)/, 'ширина из атрибута');
+});
+
+test('наведение: окно не перехватывает мышь и не мигает', () => {
+  // pointer-events: none обязателен: иначе окно само оказывается под
+  // курсором, вызывает mouseout у картинки, и оно начинает мигать.
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const block = css.slice(css.indexOf('.photo-zoom {'), css.indexOf('.photo-zoom {') + 600);
+  assert.match(block, /pointer-events: none/, 'окно прозрачно для мыши');
+  assert.match(block, /position: fixed/, 'позиция от окна, а не от страницы');
+  // Скрывается при прокрутке, потере фокуса и Escape — иначе висело бы
+  // поверх страницы после ухода курсора.
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /addEventListener\('scroll', hidePhotoZoom, true\)/, 'прячется при прокрутке');
+  assert.match(app, /addEventListener\('blur', hidePhotoZoom\)/, 'прячется при потере фокуса');
+  assert.match(app, /'Escape'/, 'прячется по Escape');
+});
+
+test('наведение: миниатюра подсказывает, что увеличится', () => {
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.mat-thumb \{[^}]*cursor: zoom-in/, 'курсор zoom-in');
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /Наведите, чтобы увеличить/, 'подсказка в title');
+});

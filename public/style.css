@@ -359,10 +359,45 @@ button.ghost.danger { color: #c0392b; }
   /* contain: в списке тоже нужно узнать деталь, а не её середину. */
   object-fit: contain; border-radius: 6px;
   border: 1px solid var(--line); background: var(--surface);
-  cursor: pointer;
+  /* zoom-in: подсказывает, что при наведении фото увеличится. */
+  cursor: zoom-in;
 }
 .mat-thumb:hover { border-color: var(--accent); }
 .mat-thumb-empty { display: block; width: 44px; text-align: center; color: var(--line); }
+
+/* Увеличенное фото при наведении: всплывает рядом с курсором.
+   pointer-events: none обязателен — иначе окно само попадает под курсор,
+   вызывает mouseout у картинки, и оно начинает мигать. */
+.photo-zoom {
+  position: fixed;
+  z-index: 1200;
+  pointer-events: none;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(15, 30, 50, 0.24);
+  animation: photo-zoom-in 120ms ease-out;
+}
+.photo-zoom[hidden] { display: none; }
+.photo-zoom img {
+  display: block;
+  border-radius: 7px;
+  /* Запасные границы: если пропорции не пришли с сервера, окно всё равно
+     не вылезет за разумный размер. */
+  max-width: 360px;
+  max-height: 360px;
+  object-fit: contain;
+  background: #fff;
+}
+@keyframes photo-zoom-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+/* Кому анимация мешает — показываем сразу. */
+@media (prefers-reduced-motion: reduce) {
+  .photo-zoom { animation: none; }
+}
 
 /* Галерея в карточке материала. */
 .photo-gallery { margin: 6px 0 4px; }
