@@ -13,6 +13,24 @@
 import { expandFurnSpec, furnLimitRanges, checkSashLimits } from '../core/furniture.js';
 import { unitLabel } from '../core/elementSpec.js';
 import { listUnits } from './materials.js';
+import { furnitureSystemIds } from './systems.js';
+
+/**
+ * Есть ли в базе таблица принадлежности фурнитуры системам.
+ *
+ * Минимальные схемы в тестах собираются без миграций: там этих таблиц нет.
+ * Принадлежность системам — надстройка, и её отсутствие не должно ломать
+ * чтение каталога.
+ */
+function hasSystemFurniture(db) {
+  try {
+    return Boolean(db.prepare(
+      "SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='system_furniture'",
+    ).get());
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Загрузить каталог фурнитуры для расчёта.
@@ -291,7 +309,22 @@ export function resolveFurnPreset(db, presetRef) {
  * @param {object} db
  * @returns {object[]}
  */
-export function listFurnPresets(db) {
+export function listFurnPresets(db, systemId = null) {
+  // Система не задана — отдаём весь каталог: так вёл себя прежний код, и на
+  // этом держатся вызовы без контекста (печать, отчёты).
+  if (!systemId || !hasSystemFurniture(db)) {
+    return db.prepare(`
+      SELECT p.ref, p.code, p.name, p.system_name, p.open_type,
+             p.flap_weight_max, p.furn_set_ref,
+             s.name  AS set_name,
+             s.code  AS set_code,
+             (SELECT COUNT(*) FROM furn_spec f WHERE f.set_ref = s.ref) AS rows_count
+        FROM furn_sets p
+        LEFT JOIN furn_sets s ON s.ref = p.furn_set_ref
+       WHERE p.is_set = 0 AND p.is_folder = 0
+       ORDER BY p.system_name, p.name
+    `).all();
+  }
   return db.prepare(`
     SELECT p.ref, p.code, p.name, p.system_name, p.open_type,
            p.flap_weight_max, p.furn_set_ref,
@@ -301,8 +334,9 @@ export function listFurnPresets(db) {
       FROM furn_sets p
       LEFT JOIN furn_sets s ON s.ref = p.furn_set_ref
      WHERE p.is_set = 0 AND p.is_folder = 0
+       AND EXISTS (SELECT 1 FROM system_furniture sf WHERE sf.set_ref = p.ref AND sf.system_id = ?)
      ORDER BY p.system_name, p.name
-  `).all();
+  `).all(systemId);
 }
 
 /**
@@ -315,15 +349,51 @@ export function listFurnPresets(db) {
  * @param {object} db
  * @returns {object[]}
  */
-export function listFurnNodes(db) {
-  return db.prepare(`
-    SELECT s.ref, s.code, s.name, s.system_name, s.is_folder, s.is_set,
-           s.open_type, s.furn_set_ref,
-           (SELECT COUNT(*) FROM furn_spec f WHERE f.set_ref = s.ref) AS rows_count,
-           (SELECT COUNT(*) FROM furn_sets p WHERE p.furn_set_ref = s.ref) AS used_by_presets
-      FROM furn_sets s
-     ORDER BY s.is_folder DESC, s.is_set ASC, s.system_name, s.name
-  `).all();
+export function listFurnNodes(db, systemId = null) {
+  if (systemId && !hasSystemFurniture(db)) systemId = null;
+  const rows = systemId
+    ? db.prepare(`
+        SELECT s.ref, s.code, s.name, s.system_name, s.is_folder, s.is_set,
+               s.open_type, s.furn_set_ref,
+               (SELECT COUNT(*) FROM furn_spec f WHERE f.set_ref = s.ref) AS rows_count,
+               (SELECT COUNT(*) FROM furn_sets p WHERE p.furn_set_ref = s.ref) AS used_by_presets
+          FROM furn_sets s
+         WHERE EXISTS (SELECT 1 FROM system_furniture sf WHERE sf.set_ref = s.ref AND sf.system_id = ?)
+         ORDER BY s.is_folder DESC, s.is_set ASC, s.system_name, s.name
+      `).all(systemId)
+    : db.prepare(`
+        SELECT s.ref, s.code, s.name, s.system_name, s.is_folder, s.is_set,
+               s.open_type, s.furn_set_ref,
+               (SELECT COUNT(*) FROM furn_spec f WHERE f.set_ref = s.ref) AS rows_count,
+               (SELECT COUNT(*) FROM furn_sets p WHERE p.furn_set_ref = s.ref) AS used_by_presets
+          FROM furn_sets s
+         ORDER BY s.is_folder DESC, s.is_set ASC, s.system_name, s.name
+      `).all();
+
+  // Системы каждого узла: в карточке это список галочек. Одним запросом на
+  // весь каталог, иначе на 97 узлов ушло бы 97 запросов.
+  if (rows.length) {
+    const refs = rows.map((r) => r.ref);
+    const placeholders = refs.map(() => '?').join(',');
+    try {
+      const sysRows = db.prepare(`
+        SELECT sf.set_ref, s.id AS system_id, s.name AS system_name
+          FROM system_furniture sf
+          JOIN systems s ON s.id = sf.system_id
+         WHERE sf.set_ref IN (${placeholders})
+         ORDER BY s.sorting, s.name
+      `).all(...refs);
+      const byRef = new Map();
+      for (const r of sysRows) {
+        if (!byRef.has(r.set_ref)) byRef.set(r.set_ref, []);
+        byRef.get(r.set_ref).push({ id: r.system_id, name: r.system_name });
+      }
+      for (const r of rows) r.systems = byRef.get(r.ref) || [];
+    } catch {
+      for (const r of rows) r.systems = [];
+    }
+  }
+  return rows;
 }
 
 /**

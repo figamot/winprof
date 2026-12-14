@@ -7,6 +7,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { itemSystems, setItemSystems, defaultSystemId } from './systems.js';
 import { normalizeAttrName, attrCodeFromName, nameSimilarity } from './attrNames.js';
 
 /** Поля характеристики, которые можно записывать */
@@ -284,6 +285,13 @@ export function listItems(db, opts = {}) {
   const cond = [];
   const params = [];
   if (opts.group) { cond.push('i.group_id = ?'); params.push(opts.group); }
+  // Фильтр по системе: материал попадает в каталог, только если он привязан
+  // к этой системе. Связь многие-ко-многим, поэтому EXISTS, а не JOIN:
+  // JOIN размножил бы строки по числу систем.
+  if (opts.system) {
+    cond.push('EXISTS (SELECT 1 FROM system_items si WHERE si.item_id = i.id AND si.system_id = ?)');
+    params.push(opts.system);
+  }
   const where = cond.length ? `WHERE ${cond.join(' AND ')}` : '';
   const limit = Number.isFinite(opts.limit) ? Math.max(1, opts.limit) : 2000;
   // Поиск по наименованию — в JS, а не в SQL: SQLite не сворачивает регистр
@@ -327,6 +335,28 @@ export function listItems(db, opts = {}) {
       byItem.get(v.item_id).push(v);
     }
     for (const r of rows) r.values = byItem.get(r.id) || [];
+
+    // Системы материала: в карточке видно, где он применяется. Одним
+    // запросом на весь список — иначе на 800 материалов ушло бы 800 запросов.
+    // В базе без таблицы систем (минимальная схема в тестах) просто нет
+    // принадлежности — материал считается общим.
+    try {
+      const sysRows = db.prepare(`
+        SELECT si.item_id, s.id AS system_id, s.name AS system_name
+          FROM system_items si
+          JOIN systems s ON s.id = si.system_id
+         WHERE si.item_id IN (${placeholders})
+         ORDER BY s.sorting, s.name
+      `).all(...ids);
+      const byItemSystems = new Map();
+      for (const r of sysRows) {
+        if (!byItemSystems.has(r.item_id)) byItemSystems.set(r.item_id, []);
+        byItemSystems.get(r.item_id).push({ id: r.system_id, name: r.system_name });
+      }
+      for (const r of rows) r.systems = byItemSystems.get(r.id) || [];
+    } catch {
+      for (const r of rows) r.systems = [];
+    }
   }
   return rows;
 }
@@ -373,6 +403,10 @@ export function getItem(db, id) {
      WHERE v.item_id = ?
      ORDER BY a.name
   `).all(id);
+  // Системы материала: в карточке это список галочек, в котором видно, где
+  // материал применяется. Формат тот же, что в списке материалов, — иначе
+  // клиенту пришлось бы помнить, где id, а где объект.
+  row.systems = itemSystems(db, id);
   return row;
 }
 
@@ -399,6 +433,11 @@ export function createItem(db, data) {
     now(), now(),
   );
   if (Array.isArray(data?.values)) setItemValues(db, id, data.values);
+  // Системы, в которых состоит материал. Не заданы — материал общий: в этом
+  // случае привязываем к системе по умолчанию, иначе он не попадёт ни в один
+  // каталог и его нельзя будет выбрать в конструкторе.
+  if (Array.isArray(data?.systems)) setItemSystems(db, id, data.systems);
+  else if (data?.systems === undefined) setItemSystems(db, id, [defaultSystemId(db)].filter(Boolean));
   return { ok: true, item: getItem(db, id) };
 }
 
@@ -420,6 +459,7 @@ export function updateItem(db, id, data) {
     db.prepare(`UPDATE mat_items SET ${sets.join(', ')} WHERE id = ?`).run(...params);
   }
   if (Array.isArray(data?.values)) setItemValues(db, id, data.values);
+  if (Array.isArray(data?.systems)) setItemSystems(db, id, data.systems);
   return { ok: true, item: getItem(db, id) };
 }
 
@@ -490,7 +530,118 @@ export function listAttrGroups(db) {
 
 /** Группы материалов */
 export function listMatGroups(db) {
-  return db.prepare('SELECT * FROM mat_groups ORDER BY sorting, name').all();
+  // С числом материалов: по нему видно, пустая группа или нет, и понятно,
+  // что произойдёт при удалении.
+  return db.prepare(`
+    SELECT g.*, (SELECT COUNT(*) FROM mat_items i WHERE i.group_id = g.id) AS items_count
+      FROM mat_groups g
+     ORDER BY g.sorting, g.name
+  `).all();
+}
+
+/**
+ * Создать группу материалов.
+ *
+ * Код группы — машинный идентификатор, по нему конструктор ищет «профили»,
+ * «фурнитуру», «заполнения», «цвета». Поэтому у новой группы код
+ * латиницей: кириллический код сломал бы поиск по группе.
+ *
+ * @param {object} db
+ * @param {{code?:string, name:string, sorting?:number, note?:string}} data
+ * @returns {{ok:boolean, group?:object, error?:string}}
+ */
+export function createMatGroup(db, data) {
+  const name = String(data?.name ?? '').trim();
+  if (!name) return { ok: false, error: 'Укажите название группы' };
+
+  let code = String(data?.code ?? '').trim().toLowerCase();
+  if (!code) {
+    // Код из названия: «Доборные профили» → «dobornye-profili».
+    code = translitCode(name);
+  }
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(code)) {
+    return { ok: false, error: 'Код группы: латиница, цифры и дефис, начинается с буквы' };
+  }
+  if (db.prepare('SELECT 1 AS x FROM mat_groups WHERE code = ?').get(code)) {
+    return { ok: false, error: `Группа с кодом «${code}» уже есть` };
+  }
+  const sameName = db.prepare('SELECT code FROM mat_groups WHERE name = ? COLLATE NOCASE').get(name);
+  if (sameName) return { ok: false, error: `Группа «${name}» уже есть` };
+
+  const id = `mg-${code}`;
+  if (db.prepare('SELECT 1 AS x FROM mat_groups WHERE id = ?').get(id)) {
+    return { ok: false, error: `Группа «${name}» уже есть` };
+  }
+  db.prepare('INSERT INTO mat_groups (id, code, name, sorting, note) VALUES (?,?,?,?,?)').run(
+    id,
+    code,
+    name,
+    Number.isFinite(Number(data?.sorting)) ? Math.trunc(Number(data.sorting)) : 100,
+    data?.note ? String(data.note) : null,
+  );
+  return { ok: true, group: db.prepare('SELECT * FROM mat_groups WHERE id = ?').get(id) };
+}
+
+/**
+ * Изменить группу: название, порядок, примечание. Код не меняется — на него
+ * завязаны запросы каталога и поиск в конструкторе.
+ *
+ * @param {object} db
+ * @param {string} id
+ * @param {object} data
+ * @returns {{ok:boolean, group?:object, error?:string}}
+ */
+export function updateMatGroup(db, id, data) {
+  const cur = db.prepare('SELECT * FROM mat_groups WHERE id = ?').get(id);
+  if (!cur) return { ok: false, error: 'Группа не найдена' };
+  const name = data?.name === undefined ? cur.name : String(data.name).trim();
+  if (!name) return { ok: false, error: 'Название группы не может быть пустым' };
+  if (name !== cur.name) {
+    const same = db.prepare('SELECT id FROM mat_groups WHERE name = ? COLLATE NOCASE AND id <> ?').get(name, id);
+    if (same) return { ok: false, error: `Группа «${name}» уже есть` };
+  }
+  db.prepare('UPDATE mat_groups SET name = ?, sorting = ?, note = ? WHERE id = ?').run(
+    name,
+    data?.sorting === undefined ? cur.sorting : Math.trunc(Number(data.sorting) || 0),
+    data?.note === undefined ? cur.note : (data.note ? String(data.note) : null),
+    id,
+  );
+  return { ok: true, group: db.prepare('SELECT * FROM mat_groups WHERE id = ?').get(id) };
+}
+
+/**
+ * Удалить группу.
+ *
+ * Материалы не удаляются: у них `ON DELETE SET NULL`, они остаются в базе
+ * «без группы». Иначе удаление группы уносило бы с собой материалы, которые
+ * уже посчитаны в заказах и напечатаны в спецификациях.
+ *
+ * @param {object} db
+ * @param {string} id
+ * @returns {{ok:boolean, error?:string, detached?:number}}
+ */
+export function deleteMatGroup(db, id) {
+  const cur = db.prepare('SELECT * FROM mat_groups WHERE id = ?').get(id);
+  if (!cur) return { ok: false, error: 'Группа не найдена' };
+  const count = db.prepare('SELECT COUNT(*) AS c FROM mat_items WHERE group_id = ?').get(id).c;
+  db.prepare('DELETE FROM mat_groups WHERE id = ?').run(id);
+  return { ok: true, detached: count };
+}
+
+/** Код из русского названия: «Доборные профили» → «dobornye-profili». */
+function translitCode(name) {
+  const map = {
+    а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i',
+    й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't',
+    у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '',
+    э: 'e', ю: 'yu', я: 'ya',
+  };
+  const base = String(name).toLowerCase()
+    .split('').map((ch) => (ch in map ? map[ch] : ch)).join('')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28);
+  return base || 'group';
 }
 
 /** Единицы измерения */

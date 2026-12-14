@@ -6,6 +6,9 @@
   --muted: #6b7c90;
   --accent: #1f6feb;
   --accent-ink: #ffffff;
+  /* Мягкая подложка акцента: плашки, подсветка выбранного, бейджи. */
+  --accent-soft: #e8f0fe;
+  --accent-line: #cddffb;
   --warn: #b45309;
   --ok: #15803d;
   --radius: 10px;
@@ -330,6 +333,27 @@ button.ghost.danger { color: #c0392b; }
 /* Обмен базой материалов: режим импорта рядом с кнопками — иначе непонятно,
    дополнит импорт базу или заменит её. */
 .mat-transfer { display: flex; align-items: center; gap: 6px; }
+/* Системы в карточках: галочки принадлежности. Один материал может работать
+   в нескольких системах, поэтому это список, а не один выбранный пункт. */
+.mat-systems-pick { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 10px; }
+.mat-check {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; color: var(--ink); margin: 0; cursor: pointer;
+}
+.mat-check input[type="checkbox"] { width: auto; margin: 0; }
+.mat-systems { font-size: 12px; color: var(--muted); max-width: 220px; }
+/* Системы в карточке фурнитуры: та же идея, но в строку с кнопкой. */
+.furn-systems {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+  margin: 4px 0 12px; padding: 8px 10px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+}
+.furn-systems-title { font-size: 12px; color: var(--muted); }
+/* Плашка «по умолчанию» у системы: по ней считаются запросы без выбора. */
+.system-badge {
+  font-size: 10px; color: var(--accent); background: var(--accent-soft);
+  border-radius: 5px; padding: 1px 6px; margin-left: 6px; white-space: nowrap;
+}
 /* Обмен фурнитурой и настройками конструктива: те же органы, что у базы
    материалов, но в других местах — поэтому отдельные классы. */
 /* Обмен фурнитурой: строка на всю ширину панели, кнопки с полными
@@ -1203,11 +1227,27 @@ table.data .note { color: var(--muted); font-size: 11px; }
 .tb-system {
   font-size: 12px;
   color: var(--muted);
-  max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  align-items: center;
 }
+/* Переключатель системы в панели конструктора. Ширина по содержимому:
+   названия систем короткие («ОДА 13/30»), растягивать список на пол-панели
+   незачем, но и обрезать подпись нельзя — по ней видно, в чём считаешь. */
+.tb-system-select {
+  display: inline-block;
+  width: auto;
+  max-width: 320px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.tb-system-select:hover { border-color: var(--accent-line); }
+.tb-system-select:focus { outline: 2px solid var(--accent-line); outline-offset: 1px; }
 
 /* Текущий заказ и позиция: видно, что именно правим, а не «новое изделие».
    Кликом открывается список позиций заказа — переход между окнами. */

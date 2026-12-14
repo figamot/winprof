@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=345';
+import { normalizeRule } from './cnnRules.js?v=350';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=345';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=345';
+} from './schemaBuilder.js?v=350';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=350';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=345';
+} from './elementSpec.js?v=350';
 
 const state = {
   catalog: null,
@@ -377,10 +377,24 @@ function iconButton(name, label, onclick, opts = {}) {
 // ─── Каталог ────────────────────────────────────────────────────────
 
 async function loadCatalog() {
+  await loadCatalogForSystem(state.builder.systemRef || null);
+}
+
+/**
+ * Загрузить каталог одной системы: профили, фурнитуру, заполнения, цвета.
+ *
+ * Каталог конструктора строится по системе — у ПВХ свои профили и заполнения.
+ * Цвета и палитры грузятся отдельно (loadConstructive), потому что палитра
+ * зависит ещё и от настроек отображения.
+ *
+ * @param {string|null} systemId — система; null — система по умолчанию
+ */
+async function loadCatalogForSystem(systemId = null) {
   // Данные из базы номенклатуры материалов (прежние справочники MDM)
   let data;
   try {
-    const mdm = await api('/api/catalog/db');
+    const qs = systemId ? `?system=${encodeURIComponent(systemId)}` : '';
+    const mdm = await api('/api/catalog/db' + qs);
     // source = 'materials' — новая база материалов; 'mdm' — прежний источник
     if (mdm && (mdm.source === 'materials' || mdm.source === 'mdm')) {
       data = {
@@ -416,13 +430,18 @@ async function loadCatalog() {
   state.systemsList = data.profileSystems || [];
   state.colorsList = data.colors || [];
   
-  // Профильная система: поле выбора убрано из интерфейса, значение живёт в
-  // состоянии конструктора. Берём id — именно его ждёт сервер в расчёте.
+  // Система: если она уже выбрана — не перетираем её первой из списка.
+  // Раньше значение бралось из profileSystems[0], и после переключения
+  // системы каталог «возвращал» прежнюю.
   const systems = data.profileSystems || [];
-  if (systems.length > 0) {
+  if (!state.builder.systemRef && systems.length > 0) {
     const first = systems[0];
     state.builder.systemRef = first.id || first.ref || '';
     state.builder.systemName = first.name || '';
+  } else if (systemId) {
+    const known = systemCache.find((s) => s.id === systemId);
+    state.builder.systemRef = systemId;
+    state.builder.systemName = known?.name ?? state.builder.systemName ?? '';
   }
 
   // Заполняем select цветов
@@ -437,8 +456,8 @@ async function loadCatalog() {
     state.builder.colorRef = data.colors[0].ref || data.colors[0].id || '';
   }
 
-  // Загружаем полные списки фурнитуры и заполнений из API
-  await loadBuilderData();
+  // Загружаем полные списки фурнитуры и заполнений из API — своей системы
+  await loadBuilderData(systemId);
 }
 
 /** Загрузить данные конструктора (фурнитура, заполнения, ручки) из базы материалов */
@@ -556,15 +575,18 @@ function furnPresetRefs() {
   return set;
 }
 
-async function loadBuilderData() {
+async function loadBuilderData(systemId = null) {
+  // Фурнитура и заполнения — своей системы: у ПВХ своя фурнитура, у дерева своя.
+  const sysQ = systemId ? `&system=${encodeURIComponent(systemId)}` : '';
+  const sysQonly = systemId ? `?system=${encodeURIComponent(systemId)}` : '';
   try {
     const [furnData, insertData, presetData] = await Promise.all([
-      api('/api/materials/items?group=mg-hardware&limit=2000'),
-      api('/api/materials/items?group=mg-glazing&limit=2000'),
+      api('/api/materials/items?group=mg-hardware&limit=2000' + sysQ),
+      api('/api/materials/items?group=mg-glazing&limit=2000' + sysQ),
       // Пресеты фурнитуры — то, что конструктор ставит на створку. Это не
       // материалы, а узлы каталога фурнитуры: у пресета есть тип открывания
       // и ссылка на набор, состав которого разворачивается в спецификацию.
-      api('/api/furniture/presets'),
+      api('/api/furniture/presets' + sysQonly),
     ]);
     // Поля приводим к тому виду, который ждёт панель: ref, id, name
     const toRow = (it) => {
@@ -1104,9 +1126,12 @@ function renderVisualSettings() {
 }
 
 /** Загрузить размеры конструктива и цвета слоёв с сервера (если сохранены). */
-async function loadConstructive() {
+async function loadConstructive(systemId = null) {
   try {
-    const data = await api('/api/constructive');
+    // Настройки принадлежат системе: у ПВХ и дерева разные ширины профилей.
+    // Без параметра сервер отдаёт систему по умолчанию.
+    const qs = systemId ? `?system=${encodeURIComponent(systemId)}` : '';
+    const data = await api('/api/constructive' + qs);
     const values = data.values || {};
     // Настройки визуализации хранятся в той же таблице (числа), но живут
     // отдельным состоянием: это множители, а не размеры в мм.
@@ -1134,9 +1159,10 @@ async function loadConstructive() {
   } catch {
     // нет сохранённых значений — остаются значения по умолчанию
   }
-  // Палитры цветов из справочника cat.clrs (RAL / Sikkens / породы)
+  // Палитры цветов: у каждой системы свой набор (в ПВХ породы дерева не нужны)
   try {
-    state.palettes = await api('/api/palettes');
+    const pq = systemId ? `?system=${encodeURIComponent(systemId)}` : '';
+    state.palettes = await api('/api/palettes' + pq);
   } catch {
     state.palettes = { ral: [], sikkens: [], wood: [], textures: [] };
   }
@@ -6981,7 +7007,8 @@ function switchMatTab(name) {
   for (const p of document.querySelectorAll('.mat-pane')) {
     p.classList.toggle('active', p.dataset.matPane === name);
   }
-  if (name === 'attrs') loadAttrList().catch((e) => toast(e.message, true));
+  if (name === 'systems') loadSystemList().catch((e) => toast(e.message, true));
+  else if (name === 'attrs') loadAttrList().catch((e) => toast(e.message, true));
   else if (name === 'furn') loadFurnNodes().catch((e) => toast(e.message, true));
   else if (name === 'colors') loadColorList().catch((e) => toast(e.message, true));
   else loadItemList().catch((e) => toast(e.message, true));
@@ -7242,6 +7269,255 @@ async function removeAttr(a) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
+//  СИСТЕМЫ
+// ══════════════════════════════════════════════════════════════════════
+
+/**
+ * Список систем для вкладки и переключателя в конструкторе.
+ *
+ * Система — единица производства: ОДА 13/30, ПВХ 70 мм. Она объединяет
+ * настройки конструктива, материалы, цвета и фурнитуру, поэтому её список
+ * нужен сразу в двух местах: на вкладке «Системы» и в панели конструктора.
+ */
+let systemCache = [];
+
+async function loadSystemList() {
+  const data = await api('/api/systems');
+  systemCache = data.systems ?? [];
+  state.systemsList = systemCache;
+  state.defaultSystemId = data.defaultId ?? systemCache[0]?.id ?? null;
+  // Система ещё не выбрана — берём систему по умолчанию, иначе переключатель
+  // показывал бы первое значение списка, а расчёт шёл бы по другому.
+  if (!state.builder.systemRef) {
+    const def = systemCache.find((s) => s.id === state.defaultSystemId) ?? systemCache[0];
+    if (def) {
+      state.builder.systemRef = def.id;
+      state.builder.systemName = def.name;
+    }
+  }
+  renderSystemList();
+  fillSystemSelects();
+}
+
+/** Заполнить все выпадающие списки систем (конструктор и фильтр материалов). */
+function fillSystemSelects() {
+  const builderSel = $('#tb-system-select');
+  if (builderSel) {
+    const current = state.builder.systemRef || state.defaultSystemId || '';
+    builderSel.replaceChildren(...systemCache.map((s) => el('option', { value: s.id }, s.name)));
+    if (current) builderSel.value = current;
+    // Если сохранённой системы в списке нет (удалили), падаем на первую —
+    // иначе выбор выглядит пустым, а расчёт идёт по умолчанию.
+    if (!builderSel.value && systemCache.length) builderSel.value = systemCache[0].id;
+  }
+  const matSel = $('#item-system-filter');
+  if (matSel && matSel.options.length <= 1) {
+    for (const s of systemCache) matSel.append(el('option', { value: s.id }, s.name));
+  }
+}
+
+/** Отрисовать таблицу систем. */
+function renderSystemList() {
+  const box = $('#system-list');
+  if (!box) return;
+  if (!systemCache.length) {
+    box.replaceChildren(el('p', { class: 'muted' }, 'Систем пока нет.'));
+    return;
+  }
+  const table = el('table', { class: 'data mat-table' });
+  table.append(el('tr', {},
+    el('th', {}, 'Название'),
+    el('th', {}, 'Артикул'),
+    el('th', {}, 'Материалов'),
+    el('th', {}, 'Фурнитуры'),
+    el('th', {}, 'Настроек'),
+    el('th', {}, 'Примечание'),
+    el('th', {}, ''),
+  ));
+  for (const s of systemCache) {
+    const isDefault = s.id === state.defaultSystemId;
+    const actions = el('td', { class: 'mat-actions' },
+      el('button', { class: 'ghost', title: 'Изменить систему', onclick: () => openSystemForm(s) }, '✎'),
+      el('button', {
+        class: 'ghost danger',
+        title: 'Удалить систему',
+        onclick: () => removeSystem(s),
+      }, '✕'),
+    );
+    table.append(el('tr', {},
+      el('td', {},
+        el('strong', {}, s.name),
+        isDefault ? el('span', { class: 'system-badge', title: 'Система по умолчанию: по ней считаются запросы без явного выбора' }, ' по умолчанию') : null),
+      el('td', { class: 'muted' }, s.code || '—'),
+      el('td', { class: 'num' }, String(s.itemsCount ?? 0)),
+      el('td', { class: 'num' }, String(s.furnitureCount ?? 0)),
+      el('td', { class: 'num' }, String(s.settingsCount ?? 0)),
+      el('td', { class: 'muted' }, s.note || '—'),
+      actions,
+    ));
+  }
+  box.replaceChildren(table);
+}
+
+/**
+ * Форма создания и правки системы.
+ *
+ * При создании предлагается скопировать настройки конструктива из
+ * существующей системы: новая система обычно начинается с той же технологии,
+ * и заводить 37 размеров вручную с нуля незачем. Материалы и фурнитуру не
+ * копируем — у новой системы они свои.
+ */
+function openSystemForm(system = null) {
+  const wrap = $('#system-form-wrap');
+  if (!wrap) return;
+  const isNew = !system;
+
+  const nameInput = el('input', { type: 'text', name: 'name', value: system?.name ?? '', required: 'required' });
+  const sysCodeInput = el('input', { type: 'text', name: 'code', value: system?.code ?? '', placeholder: 'необязательно' });
+  const noteInput = el('input', { type: 'text', name: 'note', value: system?.note ?? '' });
+  const sortingInput = el('input', { type: 'number', name: 'sorting', value: String(system?.sorting ?? 100), step: '10' });
+  const minW = el('input', { type: 'number', name: 'minWidth', value: String(system?.minWidth ?? 0), step: '10' });
+  const minH = el('input', { type: 'number', name: 'minHeight', value: String(system?.minHeight ?? 0), step: '10' });
+  const maxW = el('input', { type: 'number', name: 'maxSashWeight', value: String(system?.maxSashWeight ?? 0), step: '5' });
+
+  // Образец для копирования настроек — только при создании.
+  let copySel = null;
+  let copyCatalogInput = null;
+  if (isNew && systemCache.length) {
+    copySel = el('select', { name: 'copyFrom' },
+      el('option', { value: '' }, '— не копировать (дефолты движка) —'),
+      ...systemCache.map((s) => el('option', { value: s.id, ...(s.id === state.defaultSystemId ? { selected: 'selected' } : {}) }, s.name)),
+    );
+    // Материалы и фурнитуру тоже копируем по умолчанию: новая система обычно
+    // начинается с той же технологии, и привязывать 800 материалов вручную
+    // незачем. Связи идут на те же записи — справочник не дублируется.
+    copyCatalogInput = el('input', { type: 'checkbox', checked: 'checked' });
+  }
+
+  const form = el('form', { class: 'mat-form' },
+    el('h3', {}, isNew ? 'Новая система' : `Система «${system.name}»`),
+    el('div', { class: 'mat-form-grid' },
+      el('label', {}, 'Название *', nameInput),
+      el('label', {}, 'Артикул', sysCodeInput),
+      el('label', {}, 'Порядок в списке', sortingInput),
+      el('label', {}, 'Мин. ширина, мм', minW),
+      el('label', {}, 'Мин. высота, мм', minH),
+      el('label', {}, 'Макс. вес створки, кг', maxW),
+      el('label', { class: 'mat-form-wide' }, 'Примечание', noteInput),
+      copySel ? el('label', { class: 'mat-form-wide' }, 'Скопировать настройки конструктива из', copySel) : null,
+      copyCatalogInput ? el('label', { class: 'mat-check mat-form-wide' }, copyCatalogInput,
+        ' Скопировать материалы и фурнитуру образца') : null,
+    ),
+    isNew ? el('p', { class: 'muted' },
+      'Без образца система начнётся с пустого каталога и дефолтных размеров движка. '
+      + 'Материалы и фурнитура копируются связями: сами записи остаются одни на базу, '
+      + 'поэтому правка цены видна во всех системах, где материал применяется.') : null,
+    el('div', { class: 'actions' },
+      el('button', { class: 'primary', type: 'submit' }, isNew ? 'Создать' : 'Сохранить'),
+      el('button', { class: 'ghost', type: 'button', onclick: () => { wrap.hidden = true; wrap.replaceChildren(); } }, 'Отмена'),
+    ),
+  );
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const body = {
+      name: nameInput.value.trim(),
+      code: sysCodeInput.value.trim(),
+      note: noteInput.value.trim(),
+      sorting: Number(sortingInput.value) || 100,
+      minWidth: Number(minW.value) || 0,
+      minHeight: Number(minH.value) || 0,
+      maxSashWeight: Number(maxW.value) || 0,
+    };
+    try {
+      if (isNew) {
+        if (copySel && copySel.value) {
+          body.copyFrom = copySel.value;
+          body.copyCatalog = Boolean(copyCatalogInput?.checked);
+        }
+        const res = await api('/api/systems', { method: 'POST', body });
+        toast(`Система «${res.system.name}» создана`);
+      } else {
+        await api(`/api/systems/${encodeURIComponent(system.id)}`, { method: 'PUT', body });
+        toast(`Система «${body.name}» сохранена`);
+      }
+      wrap.hidden = true;
+      wrap.replaceChildren();
+      await loadSystemList();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+
+  wrap.replaceChildren(form);
+  wrap.hidden = false;
+  nameInput.focus();
+}
+
+/**
+ * Удалить систему.
+ *
+ * Справочники (материалы, фурнитура, цвета) остаются в базе — удаляется только
+ * принадлежность им системы. Систему, по которой посчитаны изделия, удалить
+ * нельзя: заказы перестали бы открываться.
+ */
+async function removeSystem(system) {
+  const ok = window.confirm(
+    `Удалить систему «${system.name}»?\n\n`
+    + 'Материалы, фурнитура и цвета останутся в базе — удалится только '
+    + 'принадлежность им этой системы. Настройки конструктива системы будут удалены.\n\n'
+    + 'Если по системе уже посчитаны изделия, удалить её нельзя.',
+  );
+  if (!ok) return;
+  try {
+    await api(`/api/systems/${encodeURIComponent(system.id)}`, { method: 'DELETE' });
+    toast(`Система «${system.name}» удалена`);
+    await loadSystemList();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/**
+ * Переключить систему в конструкторе.
+ *
+ * Вместе с системой меняется всё: настройки конструктива (ширины профилей,
+ * зазоры, правила углов), каталог материалов, палитра цветов и пресеты
+ * фурнитуры. Окно после переключения пересчитывается — иначе спецификация
+ * осталась бы от прежней системы.
+ */
+async function switchBuilderSystem(systemId) {
+  if (!systemId) return;
+  const sys = systemCache.find((s) => s.id === systemId);
+  state.builder.systemRef = systemId;
+  state.builder.systemName = sys?.name ?? '';
+  try {
+    await loadConstructive(systemId);
+    await loadBuilderData(systemId);
+    // Цвета и палитры — свои у каждой системы.
+    await loadCatalogForSystem(systemId);
+    recalcCells();
+    renderCanvas();
+    renderSpecTable();
+    updateCanvasCaption();
+    // Система без материалов посчитается в ноль строк: это не ошибка расчёта,
+    // а незаполненный каталог. Говорим об этом прямо, иначе пользователь
+    // решит, что сломался конструктор.
+    const empty = [];
+    if (!sys?.itemsCount) empty.push('материалы');
+    if (!sys?.furnitureCount) empty.push('фурнитуру');
+    if (empty.length) {
+      toast(`Система «${sys?.name ?? systemId}»: не привязаны ${empty.join(' и ')} — `
+        + 'спецификация будет пустой. Привяжите их в карточках материалов и в разделе «Фурнитура».', true);
+    } else {
+      toast(`Система: ${sys?.name ?? systemId}`);
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════
 //  МАТЕРИАЛЫ
 // ══════════════════════════════════════════════════════════════════════
 
@@ -7253,9 +7529,11 @@ async function loadItemList() {
   await loadMatMeta();
   const q = ($('#item-search')?.value ?? '').trim();
   const g = $('#item-group-filter')?.value ?? '';
+  const sys = $('#item-system-filter')?.value ?? '';
   const qs = new URLSearchParams();
   if (q) qs.set('query', q);
   if (g) qs.set('group', g);
+  if (sys) qs.set('system', sys);
   const data = await api('/api/materials/items' + (qs.toString() ? '?' + qs : ''));
   itemCache = data.items ?? [];
   renderItemList();
@@ -7292,6 +7570,7 @@ function renderItemList() {
     el('th', {}, 'Код'),
     el('th', {}, 'Артикул поставщика'),
     el('th', {}, 'Группа'),
+    el('th', {}, 'Системы'),
     el('th', {}, 'Ед.'),
     el('th', {}, 'Цена'),
     el('th', {}, 'Характеристики'),
@@ -7316,6 +7595,9 @@ function renderItemList() {
       el('td', { class: 'muted' }, it.code || '—'),
       el('td', { class: 'mat-art', title: supplierArticle }, supplierArticle || '—'),
       el('td', {}, it.group_name || '—'),
+      el('td', { class: 'mat-systems' }, (it.systems ?? []).length
+        ? (it.systems ?? []).map((x) => x.name).join(', ')
+        : el('span', { class: 'muted' }, 'общий')),
       el('td', {}, it.unit_name || '—'),
       el('td', { class: 'num' }, it.price_cents != null ? money(it.price_cents) : '—'),
       el('td', { class: 'mat-vals' }, vals.length ? vals.join('; ') : el('span', { class: 'muted' }, 'не заполнены')),
@@ -7331,6 +7613,118 @@ function renderItemList() {
  * Пользователь не придумывает поля заново — он видит те характеристики,
  * что уже заведены, и вписывает значения. Обязательные помечены.
  */
+/**
+ * Форма создания и правки группы материалов.
+ *
+ * Группа — раздел справочника: профили, фурнитура, заполнения, цвета.
+ * Код группы неизменяем: по нему конструктор ищет материалы (`mg-profiles`,
+ * `mg-glazing`), и переименование кода сломало бы этот поиск.
+ */
+function openGroupForm(group = null) {
+  const wrap = $('#group-form-wrap');
+  if (!wrap) return;
+  const isNew = !group;
+
+  const nameInput = el('input', { type: 'text', name: 'name', value: group?.name ?? '', required: 'required' });
+  const codeInput = el('input', {
+    type: 'text', name: 'code', value: group?.code ?? '',
+    placeholder: isNew ? 'из названия' : '',
+    ...(isNew ? {} : { disabled: 'disabled' }),
+  });
+  const sortingInput = el('input', { type: 'number', name: 'sorting', value: String(group?.sorting ?? 100), step: '10' });
+  const noteInput = el('input', { type: 'text', name: 'note', value: group?.note ?? '' });
+
+  const form = el('form', { class: 'mat-form' },
+    el('h3', {}, isNew ? 'Новая группа' : `Группа «${group.name}»`),
+    el('div', { class: 'mat-form-grid' },
+      el('label', {}, 'Название *', nameInput),
+      el('label', {}, 'Код (латиницей)', codeInput),
+      el('label', {}, 'Порядок в списке', sortingInput),
+      el('label', { class: 'mat-form-wide' }, 'Примечание', noteInput),
+    ),
+    !isNew ? el('p', { class: 'muted' },
+      'Код группы менять нельзя: по нему конструктор находит профили, фурнитуру '
+      + 'и заполнения.') : null,
+    el('div', { class: 'actions' },
+      el('button', { class: 'primary', type: 'submit' }, isNew ? 'Создать' : 'Сохранить'),
+      el('button', { class: 'ghost', type: 'button', onclick: () => { wrap.hidden = true; wrap.replaceChildren(); } }, 'Отмена'),
+    ),
+  );
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const body = {
+      name: nameInput.value.trim(),
+      code: codeInput.value.trim(),
+      sorting: Number(sortingInput.value) || 100,
+      note: noteInput.value.trim(),
+    };
+    try {
+      if (isNew) {
+        await api('/api/materials/groups', { method: 'POST', body });
+        toast(`Группа «${body.name}» создана`);
+      } else {
+        delete body.code;
+        await api(`/api/materials/groups/${encodeURIComponent(group.id)}`, { method: 'PUT', body });
+        toast(`Группа «${body.name}» сохранена`);
+      }
+      wrap.hidden = true;
+      wrap.replaceChildren();
+      matMeta.loaded = false;
+      await loadMatMeta();
+      fillGroupSelect();
+      await loadItemList();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+
+  wrap.replaceChildren(form);
+  wrap.hidden = false;
+  nameInput.focus();
+}
+
+/**
+ * Удалить группу материалов.
+ *
+ * Материалы не удаляются: они остаются в базе без группы. Иначе удаление
+ * группы уносило бы с собой позиции, которые уже посчитаны в заказах.
+ */
+async function removeGroup(group) {
+  const n = Number(group.items_count ?? 0);
+  const ok = window.confirm(
+    `Удалить группу «${group.name}»?\n\n`
+    + (n
+      ? `В группе материалов: ${n}. Они НЕ удалятся — останутся в базе без группы, `
+        + 'и их можно будет перенести в другую группу.'
+      : 'Группа пустая.'),
+  );
+  if (!ok) return;
+  try {
+    const res = await api(`/api/materials/groups/${encodeURIComponent(group.id)}`, { method: 'DELETE' });
+    toast(`Группа «${group.name}» удалена`
+      + (res.detached ? `, материалы без группы: ${res.detached}` : ''));
+    matMeta.loaded = false;
+    await loadMatMeta();
+    fillGroupSelect();
+    await loadItemList();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/** Заполнить выпадающий список групп (с кнопками правки в подсказке). */
+function fillGroupSelect() {
+  const sel = $('#item-group-filter');
+  if (!sel) return;
+  const current = sel.value;
+  sel.replaceChildren(el('option', { value: '' }, 'Все группы'));
+  for (const g of matMeta.matGroups ?? []) {
+    sel.append(el('option', { value: g.id }, g.name + (g.items_count != null ? ` (${g.items_count})` : '')));
+  }
+  sel.value = current;
+}
+
 async function openItemForm(item = null) {
   await loadMatMeta();
   const wrap = $('#item-form-wrap');
@@ -7391,6 +7785,23 @@ async function openItemForm(item = null) {
     valuesBox.append(label);
   }
 
+  // Системы, в которых применяется материал. Один и тот же уплотнитель или
+  // ручка может работать и в дереве, и в ПВХ — поэтому это галочки, а не
+  // один выбранный пункт.
+  // systems приходят объектами {id, name} — берём из них id. Раньше здесь
+  // сравнивались id с объектами, и галочки не отмечались.
+  const itemSystemIds = new Set((item?.systems ?? []).map((x) => (typeof x === 'string' ? x : x.id)));
+  const systemChecks = systemCache.map((sys) => ({
+    id: sys.id,
+    input: el('input', { type: 'checkbox', ...(itemSystemIds.has(sys.id) ? { checked: 'checked' } : {}) }),
+    name: sys.name,
+  }));
+  const systemsBox = el('div', { class: 'mat-systems-pick' },
+    systemChecks.length
+      ? systemChecks.map(({ input, name }) => el('label', { class: 'mat-check' }, input, ' ' + name))
+      : el('p', { class: 'muted' }, 'Систем пока нет — заведите их на вкладке «Системы».'),
+  );
+
   const form = el('form', { class: 'mat-form' },
     el('h3', {}, item ? 'Материал «' + item.name + '»' : 'Новый материал'),
     el('label', {}, 'Наименование', nameInput),
@@ -7403,6 +7814,11 @@ async function openItemForm(item = null) {
       el('label', {}, 'Цена, руб', priceInput),
     ),
     el('label', {}, 'Примечание', noteInput),
+    el('h4', {}, 'Системы'),
+    el('p', { class: 'muted mat-hint' },
+      'Отметьте системы, в которых применяется материал. Материал без систем '
+      + 'не попадёт в каталог конструктора.'),
+    systemsBox,
     el('h4', {}, 'Характеристики'),
     valuesBox,
     el('div', { class: 'mat-form-actions' },
@@ -7425,6 +7841,7 @@ async function openItemForm(item = null) {
       price_cents: priceInput.value === '' ? null : Math.round(Number(priceInput.value) * 100),
       note: noteInput.value.trim() || null,
       values,
+      systems: systemChecks.filter((c) => c.input.checked).map((c) => c.id),
     };
     try {
       let res = null;
@@ -7726,10 +8143,9 @@ async function refreshPalettes() {
 /** Первичная отрисовка вкладки «Материалы». */
 async function initMaterialsTab() {
   await loadMatMeta();
-  const sel = $('#item-group-filter');
-  if (sel && sel.options.length <= 1) {
-    for (const g of matMeta.matGroups) sel.append(el('option', { value: g.id }, g.name));
-  }
+  // Системы нужны и фильтру материалов, и карточкам (галочки принадлежности).
+  try { await loadSystemList(); } catch { /* вкладка работает и без них */ }
+  fillGroupSelect();
   // Вкладка называется «Материалы», поэтому и открываем список материалов,
   // а не справочник характеристик: раньше при переходе показывались
   // характеристики, и казалось, что материалов в базе нет.
@@ -7757,6 +8173,17 @@ function bind() {
     bind._itemTimer = setTimeout(() => loadItemList().catch((e) => toast(e.message, true)), 250);
   });
   $('#item-group-filter')?.addEventListener('change', () => loadItemList().catch((e) => toast(e.message, true)));
+  $('#item-system-filter')?.addEventListener('change', () => loadItemList().catch((e) => toast(e.message, true)));
+  // Группы материалов: создать и удалить. Удаление группы не удаляет
+  // материалы — они остаются в базе без группы.
+  $('#btn-group-new')?.addEventListener('click', () => openGroupForm(null));
+  // Системы: вкладка «Системы».
+  $('#btn-system-new')?.addEventListener('click', () => openSystemForm(null));
+  // Переключатель системы в конструкторе: меняет настройки, материалы,
+  // цвета и фурнитуру разом.
+  $('#tb-system-select')?.addEventListener('change', (ev) => {
+    switchBuilderSystem(ev.target.value).catch((e) => toast(e.message, true));
+  });
 
   // ─── Вкладка «Цвета» ───
   $('#btn-color-new')?.addEventListener('click', () => openColorForm(null));
@@ -8102,7 +8529,13 @@ async function loadCnnRules() {
 async function enterApp(user) {
   await loadCnnRules();
   await loadDefaultMaterials();
-  await loadConstructive();
+  // Системы — раньше настроек конструктива: система определяет, чьи настройки
+  // грузить. Без списка переключатель в панели был бы пустым, а расчёт пошёл
+  // бы по системе по умолчанию молча.
+  try {
+    await loadSystemList();
+  } catch { /* работаем с системой по умолчанию */ }
+  await loadConstructive(state.builder.systemRef || null);
   await loadSpecifications();
   if (state.builder.selectedItem) renderItemProps(state.builder.selectedItem);
   state.user = user;
@@ -8168,11 +8601,14 @@ const furnState = {
 // гоняли бы друг друга и список мигал.
 let furnNodesInFlight = null;
 
-async function loadFurnNodes() {
+async function loadFurnNodes(systemId = null) {
   if (furnNodesInFlight) return furnNodesInFlight;
   furnNodesInFlight = (async () => {
+    // Без systemId отдаём весь каталог: на вкладке «Фурнитура» видно всё,
+    // что есть в базе. Конструктор запрашивает узлы своей системы.
+    const qs = systemId ? `?system=${encodeURIComponent(systemId)}` : '';
     const [data, parts] = await Promise.all([
-      api('/api/furniture/nodes'),
+      api('/api/furniture/nodes' + qs),
       api('/api/furniture/parts'),
     ]);
     furnState.nodes = data.nodes ?? [];
@@ -8430,6 +8866,39 @@ function renderFurnDetail() {
   if (set.open_type) meta.push(set.open_type);
   if (set.flap_weight_max) meta.push(`до ${set.flap_weight_max} кг`);
   frag.append(el('p', { class: 'muted' }, meta.join(' · ')));
+
+  // Системы, в которых применяется узел. Один и тот же комплект может
+  // работать в нескольких системах, поэтому это галочки. Сохраняются сразу:
+  // отдельной кнопки «сохранить системы» тут не нужно — их немного.
+  if (systemCache.length) {
+    const own = new Set((set.systems ?? []).map((x) => x.id));
+    const checks = systemCache.map((sys) => ({
+      id: sys.id,
+      input: el('input', { type: 'checkbox', ...(own.has(sys.id) ? { checked: 'checked' } : {}) }),
+      name: sys.name,
+    }));
+    const save = el('button', {
+      class: 'ghost mini',
+      type: 'button',
+      onclick: async () => {
+        try {
+          const ids = checks.filter((c) => c.input.checked).map((c) => c.id);
+          await api(`/api/furniture/nodes/${encodeURIComponent(set.ref)}/systems`, {
+            method: 'PUT', body: { systems: ids },
+          });
+          toast(`Системы фурнитуры «${set.name}» сохранены`);
+          await loadFurnNodes();
+        } catch (e) {
+          toast(e.message, true);
+        }
+      },
+    }, 'Сохранить системы');
+    frag.append(el('div', { class: 'furn-systems' },
+      el('span', { class: 'furn-systems-title' }, 'Системы:'),
+      ...checks.map(({ input, name }) => el('label', { class: 'mat-check' }, input, ' ' + name)),
+      save,
+    ));
+  }
 
   // Папка — это раздел каталога, а не набор: у неё нет состава и ссылаться
   // на неё из пресета нельзя. Показываем её содержимое, чтобы было понятно,

@@ -44,6 +44,7 @@ const MIGRATIONS = [
   '028_code_and_supplier_article.sql',
   '029_onlay_corner_joint.sql',
   '030_onlay_outline.sql',
+  '031_systems.sql',
 ];
 
 export const DELIVERY_STATES = ['Шаблон', 'Черновик', 'Согласован', 'В производстве', 'Готов', 'Отгружен'];

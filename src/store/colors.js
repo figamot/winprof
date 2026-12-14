@@ -135,6 +135,8 @@ export function toColor(item) {
     texture: a.has(COLOR_ATTR.texture) ? Boolean(Number(a.get(COLOR_ATTR.texture))) : null,
     isActive: Number(item.is_active) !== 0,
     note: item.note ?? '',
+    // Системы, в которых применяется цвет: в карточке это список галочек.
+    systems: item.systems ?? [],
   };
 }
 
@@ -149,13 +151,40 @@ export function toColor(item) {
  * @param {{includeHidden?:boolean}} [opts]
  * @returns {Object[]}
  */
+/**
+ * Есть ли в базе таблицы систем.
+ *
+ * Часть тестов собирает минимальную схему вручную, без миграций: таблиц
+ * `systems` и `system_items` там нет. Принадлежность системам — надстройка,
+ * и её отсутствие не должно ломать чтение справочника.
+ */
+function hasSystemTables(db) {
+  try {
+    return Boolean(db.prepare(
+      "SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='system_items'",
+    ).get());
+  } catch {
+    return false;
+  }
+}
+
 export function listColors(db, opts = {}) {
+  // Фильтр по системе: палитра конструктора — это цвета текущей системы.
+  // Без фильтра в списке ПВХ висели бы породы дерева. В базе без таблицы
+  // систем (минимальная схема в тестах) фильтровать нечем — отдаём всё.
+  const canFilter = Boolean(opts.system) && hasSystemTables(db);
+  const sysCond = canFilter
+    ? 'AND EXISTS (SELECT 1 FROM system_items si WHERE si.item_id = mat_items.id AND si.system_id = ?)'
+    : '';
+  const params = [COLOR_GROUP_ID];
+  if (canFilter) params.push(opts.system);
   const rows = db.prepare(`
     SELECT id FROM mat_items
      WHERE group_id = ?
        ${opts.includeHidden ? '' : 'AND is_active = 1'}
+       ${sysCond}
      ORDER BY name
-  `).all(COLOR_GROUP_ID);
+  `).all(...params);
   const out = [];
   for (const r of rows) {
     const item = getItem(db, r.id);

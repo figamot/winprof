@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ОкнаПрофи — расчёт и заказ окон</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='4' width='24' height='24' fill='%23e8f0f9' stroke='%23233348' stroke-width='2'/><line x1='16' y1='4' x2='16' y2='28' stroke='%23233348' stroke-width='2'/></svg>">
-  <link rel="stylesheet" href="/style.css?v=345">
+  <link rel="stylesheet" href="/style.css?v=350">
 </head>
 <body>
   <header class="topbar">
@@ -102,7 +102,12 @@
         </div>
         <div class="tb-spacer"></div>
         <div class="tb-order" id="tb-order-name" title="Текущий заказ и позиция">Новое изделие</div>
-        <div class="tb-system" id="tb-system-name">—</div>
+        <!-- Система: у каждой свои настройки конструктива, материалы, цвета и
+             фурнитура. Переключение перезагружает всё это — окно считается по
+             профилям и фурнитуре выбранной системы. -->
+        <label class="tb-system" title="Система: профили, фурнитура, материалы и настройки конструктива">
+          <select id="tb-system-select" class="tb-system-select"></select>
+        </label>
       </div>
 
       <div class="builder-main">
@@ -210,6 +215,7 @@
           <h2>База номенклатуры материалов</h2>
           <div class="card-head-tools">
             <div class="mat-tabs">
+              <button class="mat-tab" data-mat-tab="systems">Системы</button>
               <button class="mat-tab" data-mat-tab="attrs">Характеристики</button>
               <button class="mat-tab active" data-mat-tab="items">Материалы</button>
               <button class="mat-tab" data-mat-tab="furn">Фурнитура</button>
@@ -224,6 +230,22 @@
               <button class="ghost" id="btn-mat-export" title="Сохранить всю базу материалов в файл JSON">Экспорт базы</button>
             </div>
           </div>
+        </div>
+
+        <!-- ── Системы ── -->
+        <div class="mat-pane" data-mat-pane="systems">
+          <p class="muted mat-hint">
+            Система — это отдельное производство: дерево-алюминиевые окна (ОДА 13/30),
+            ПВХ 70 мм и так далее. У каждой системы свои настройки конструктива, свои
+            материалы, цвета и фурнитура — считать ПВХ по настройкам дерева нельзя.
+            В конструкторе система выбирается в верхней панели: вместе с ней
+            подгружаются её настройки, материалы и фурнитура.
+          </p>
+          <div class="mat-toolbar">
+            <button class="primary" id="btn-system-new">+ Новая система</button>
+          </div>
+          <div id="system-form-wrap" hidden></div>
+          <div id="system-list"></div>
         </div>
 
         <!-- ── Характеристики ── -->
@@ -249,8 +271,11 @@
           <div class="mat-toolbar">
             <input type="search" id="item-search" class="mat-search" placeholder="Поиск по наименованию, коду, артикулу или группе…">
             <select id="item-group-filter" class="ghost"><option value="">Все группы</option></select>
+            <select id="item-system-filter" class="ghost" title="Показать материалы одной системы"><option value="">Все системы</option></select>
+            <button class="ghost" id="btn-group-new" title="Создать группу материалов">+ Группа</button>
             <button class="primary" id="btn-item-new">+ Новый материал</button>
           </div>
+          <div id="group-form-wrap" hidden></div>
           <div id="item-form-wrap" hidden></div>
           <div id="item-list"></div>
         </div>
@@ -315,6 +340,6 @@
   </main>
 
   <div class="toast" id="toast" hidden></div>
-  <script type="module" src="/app.js?v=345"></script>
+  <script type="module" src="/app.js?v=350"></script>
 </body>
 </html>

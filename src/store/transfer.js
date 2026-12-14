@@ -26,6 +26,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { sumCents } from '../core/money.js';
+import { defaultSystemId, resolveSystemId } from './systems.js';
 
 /** Маркер и версия формата заказа. */
 export const ORDER_FORMAT = 'oknaprofi-order';
@@ -208,6 +209,9 @@ const MATERIAL_TABLES = [
   'mat_attr_aliases',
   'mat_items',
   'mat_values',
+  // Принадлежность материалов системам: без неё импортированный справочник
+  // не попал бы ни в один каталог, и в конструкторе было бы пусто.
+  'system_items',
 ];
 
 /**
@@ -223,6 +227,10 @@ const MATERIAL_TABLES = [
 export function exportMaterialsBundle(db) {
   const data = {};
   const counts = {};
+  // Справочник систем: связи system_items ссылаются на них, и без него
+  // импорт не смог бы создать связи в базе, где этих систем ещё нет.
+  data.systems = db.prepare('SELECT id, code, name, note, sorting FROM systems ORDER BY sorting, name').all();
+  counts.systems = data.systems.length;
   for (const table of MATERIAL_TABLES) {
     const rows = db.prepare(`SELECT * FROM ${table}`).all();
     data[table] = rows;
@@ -268,12 +276,16 @@ export function validateMaterialsBundle(raw) {
   if (!Array.isArray(data.mat_attrs)) throw badRequest('в файле нет раздела характеристик (mat_attrs)');
 
   const counts = {};
+  counts.systems = Array.isArray(data.systems) ? data.systems.length : 0;
   for (const table of MATERIAL_TABLES) {
     const rows = data[table];
     counts[table] = Array.isArray(rows) ? rows.length : 0;
     if (rows !== undefined && !Array.isArray(rows)) {
       throw badRequest(`раздел ${table} должен быть массивом`);
     }
+  }
+  if (data.systems !== undefined && !Array.isArray(data.systems)) {
+    throw badRequest('раздел systems должен быть массивом');
   }
   return { data, counts };
 }
@@ -359,6 +371,8 @@ const MATERIAL_KEYS = {
   mat_items: ['id'],
   // Значение характеристики — это пара «материал + характеристика».
   mat_values: ['item_id', 'attr_id'],
+  // Принадлежность материала системе — пара «система + материал».
+  system_items: ['system_id', 'item_id'],
 };
 
 /**
@@ -419,6 +433,22 @@ export function importMaterialsBundle(db, raw, opts = {}) {
     if (mode === 'replace') {
       // Порядок обратный вставке: сначала зависимые таблицы.
       for (const table of [...MATERIAL_TABLES].reverse()) db.exec(`DELETE FROM ${table}`);
+    }
+
+    // Системы из файла: создаём недостающие, существующие не трогаем. Связи
+    // system_items ссылаются на них, и без этого шага импорт в чистую базу
+    // потерял бы принадлежность материалов системам.
+    const nowSys = new Date().toISOString();
+    for (const sys of data.systems ?? []) {
+      const id = String(sys?.id ?? '').trim();
+      const name = String(sys?.name ?? '').trim();
+      if (!id || !name) continue;
+      if (db.prepare('SELECT 1 AS x FROM systems WHERE id = ?').get(id)) continue;
+      db.prepare(`INSERT INTO systems (id, code, name, note, sorting, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?)`).run(
+        id, sys.code ?? null, name, sys.note ?? null,
+        Number.isFinite(Number(sys.sorting)) ? Number(sys.sorting) : 100, nowSys, nowSys,
+      );
     }
 
     for (const table of MATERIAL_TABLES) {
@@ -543,7 +573,12 @@ export function importOrderBundle(db, raw, store, opts = {}) {
  * три роли, различаются флагами is_folder / is_set. Состав набора и правила
  * открывания лежат в отдельных таблицах и ссылаются на набор по ref.
  */
-const FURNITURE_TABLES = ['furn_sets', 'furn_spec', 'furn_open_tunes', 'furn_restrictions'];
+const FURNITURE_TABLES = [
+  'furn_sets', 'furn_spec', 'furn_open_tunes', 'furn_restrictions',
+  // Принадлежность узлов каталога системам: без неё импортированная
+  // фурнитура не попала бы в конструктор ни одной системы.
+  'system_furniture',
+];
 
 /** Таблицы состава: их содержимое принадлежит набору целиком. */
 const FURNITURE_CHILD_TABLES = ['furn_spec', 'furn_open_tunes', 'furn_restrictions'];
@@ -566,6 +601,9 @@ const FURNITURE_KEYS = {
 export function exportFurnitureBundle(db) {
   const data = {};
   const counts = {};
+  // Системы: связи system_furniture ссылаются на них.
+  data.systems = db.prepare('SELECT id, code, name, note, sorting FROM systems ORDER BY sorting, name').all();
+  counts.systems = data.systems.length;
   for (const table of FURNITURE_TABLES) {
     const rows = db.prepare(`SELECT * FROM ${table}`).all();
     data[table] = rows;
@@ -614,12 +652,16 @@ export function validateFurnitureBundle(raw) {
   if (!sets.length) throw badRequest('в файле нет ни одного узла каталога фурнитуры');
 
   const counts = {};
+  counts.systems = Array.isArray(data.systems) ? data.systems.length : 0;
   for (const table of FURNITURE_TABLES) {
     const rows = data[table];
     counts[table] = Array.isArray(rows) ? rows.length : 0;
     if (rows !== undefined && !Array.isArray(rows)) {
       throw badRequest(`раздел ${table} должен быть массивом`);
     }
+  }
+  if (data.systems !== undefined && !Array.isArray(data.systems)) {
+    throw badRequest('раздел systems должен быть массивом');
   }
   return { data, counts };
 }
@@ -705,6 +747,21 @@ export function importFurnitureBundle(db, raw, opts = {}) {
       for (const table of [...FURNITURE_TABLES].reverse()) db.exec(`DELETE FROM ${table}`);
     }
 
+    // Системы из файла: создаём недостающие. Связи system_furniture ссылаются
+    // на них, и без этого шага фурнитура не попала бы ни в одну систему.
+    const nowSys = new Date().toISOString();
+    for (const sys of data.systems ?? []) {
+      const id = String(sys?.id ?? '').trim();
+      const name = String(sys?.name ?? '').trim();
+      if (!id || !name) continue;
+      if (db.prepare('SELECT 1 AS x FROM systems WHERE id = ?').get(id)) continue;
+      db.prepare(`INSERT INTO systems (id, code, name, note, sorting, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?)`).run(
+        id, sys.code ?? null, name, sys.note ?? null,
+        Number.isFinite(Number(sys.sorting)) ? Number(sys.sorting) : 100, nowSys, nowSys,
+      );
+    }
+
     // 1. Узлы каталога: папки, наборы, пресеты.
     const setRows = data.furn_sets ?? [];
     result.counts.furn_sets = setRows.length;
@@ -756,7 +813,32 @@ export function importFurnitureBundle(db, raw, opts = {}) {
       result.skipped[table] = (result.skipped[table] ?? 0) + (rows.length - written);
     }
 
-    // 3. Сверка состава с базой материалов — после вставки, по фактическим
+    // 3. Принадлежность узлов каталога системам. Заменяем по каждому узлу из
+    //    файла: как и состав, это часть узла, а не отдельная сущность.
+    const linkRows = data.system_furniture ?? [];
+    result.counts.system_furniture = linkRows.length;
+    if (linkRows.length) {
+      const touched = new Set(linkRows.map((r) => r?.set_ref).filter(Boolean));
+      const del = db.prepare('DELETE FROM system_furniture WHERE set_ref = ?');
+      const ins = db.prepare('INSERT OR IGNORE INTO system_furniture (system_id, set_ref) VALUES (?, ?)');
+      let linked = 0;
+      for (const ref of touched) del.run(ref);
+      for (const r of linkRows) {
+        if (!r?.set_ref || !r?.system_id) continue;
+        // Узел и система могли не приехать (или уже быть) — связь создастся
+        // только если обе записи существуют.
+        const setOk = db.prepare('SELECT 1 AS x FROM furn_sets WHERE ref = ?').get(r.set_ref);
+        const sysOk = db.prepare('SELECT 1 AS x FROM systems WHERE id = ?').get(r.system_id);
+        if (!setOk || !sysOk) continue;
+        ins.run(r.system_id, r.set_ref);
+        linked += 1;
+      }
+      result.created.system_furniture = linked;
+      result.updated.system_furniture = 0;
+      result.skipped.system_furniture = linkRows.length - linked;
+    }
+
+    // 4. Сверка состава с базой материалов — после вставки, по фактическим
     //    строкам: так видно и то, что приехало, и то, чего не хватает.
     const specRows = db.prepare('SELECT nom_ref FROM furn_spec').all();
     result.materials = unresolvedFurnitureMaterials(db, specRows);
@@ -788,8 +870,12 @@ const CONSTRUCTIVE_TABLES = ['constructive_settings', 'constructive_colors'];
 export function exportConstructiveBundle(db) {
   const data = {};
   const counts = {};
+  // Настройки принадлежат системе, поэтому выгружаем их вместе с системами:
+  // без списка систем импорт не знал бы, куда класть настройки чужой системы.
+  data.systems = db.prepare('SELECT id, code, name, note, sorting FROM systems ORDER BY sorting, name').all();
+  counts.systems = data.systems.length;
   for (const table of CONSTRUCTIVE_TABLES) {
-    const rows = db.prepare(`SELECT key, value FROM ${table} ORDER BY key`).all();
+    const rows = db.prepare(`SELECT system_id, key, value FROM ${table} ORDER BY system_id, key`).all();
     data[table] = rows;
     counts[table] = rows.length;
   }
@@ -830,6 +916,9 @@ export function validateConstructiveBundle(raw) {
   if (!Array.isArray(settings) || !settings.length) {
     throw badRequest('в файле нет настроек конструктива (constructive_settings)');
   }
+  if (data.systems !== undefined && !Array.isArray(data.systems)) {
+    throw badRequest('раздел systems должен быть массивом');
+  }
   for (const table of CONSTRUCTIVE_TABLES) {
     const rows = data[table];
     if (rows !== undefined && !Array.isArray(rows)) {
@@ -847,6 +936,7 @@ export function validateConstructiveBundle(raw) {
     }
   }
   const counts = {};
+  counts.systems = Array.isArray(data.systems) ? data.systems.length : 0;
   for (const table of CONSTRUCTIVE_TABLES) {
     counts[table] = Array.isArray(data[table]) ? data[table].length : 0;
   }
@@ -873,18 +963,42 @@ export function importConstructiveBundle(db, raw) {
     // Цвета слоёв ссылаются на цвета базы материалов: если такого цвета нет,
     // конструктор нарисует профиль без окраски.
     colors: { total: 0, resolved: 0, missing: [] },
+    systems: { created: 0, existing: 0 },
   };
 
   const now = new Date().toISOString();
   const missingColors = new Set();
+  const fallback = defaultSystemId(db);
 
   db.exec('BEGIN');
   try {
-    // 1. Размеры и параметры: числа.
+    // 0. Системы из файла: создаём недостающие, чтобы настройки было куда
+    //    положить. Существующие не трогаем — их правит пользователь.
+    for (const sys of data.systems ?? []) {
+      const id = String(sys?.id ?? '').trim();
+      const name = String(sys?.name ?? '').trim();
+      if (!id || !name) continue;
+      if (db.prepare('SELECT 1 AS x FROM systems WHERE id = ?').get(id)) {
+        result.systems.existing += 1;
+        continue;
+      }
+      db.prepare(`INSERT INTO systems (id, code, name, note, sorting, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?)`).run(
+        id, sys.code ?? null, name, sys.note ?? null,
+        Number.isFinite(Number(sys.sorting)) ? Number(sys.sorting) : 100, now, now,
+      );
+      result.systems.created += 1;
+    }
+
+    // 1. Размеры и параметры: числа, по системам.
+    //
+    // Старые файлы (без system_id) писались, когда настройки были одни на
+    // всех: такие строки кладём в систему по умолчанию — ровно туда, где они
+    // и были до появления систем.
     const settings = data.constructive_settings ?? [];
-    const updNum = db.prepare(`INSERT INTO constructive_settings (key, value, updated_at)
-      VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
-    const existsNum = db.prepare('SELECT 1 AS x FROM constructive_settings WHERE key = ?');
+    const updNum = db.prepare(`INSERT INTO constructive_settings (system_id, key, value, updated_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT(system_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+    const existsNum = db.prepare('SELECT 1 AS x FROM constructive_settings WHERE system_id = ? AND key = ?');
     let cNum = 0;
     let uNum = 0;
     for (const row of settings) {
@@ -894,26 +1008,30 @@ export function importConstructiveBundle(db, raw) {
       if (!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(key)) continue;
       const value = Number(row.value);
       if (!Number.isFinite(value)) continue;
-      if (existsNum.get(key)) uNum += 1; else cNum += 1;
-      updNum.run(key, value, now);
+      const sid = resolveSystemId(db, row.system_id) ?? fallback;
+      if (!sid) continue;
+      if (existsNum.get(sid, key)) uNum += 1; else cNum += 1;
+      updNum.run(sid, key, value, now);
     }
     result.counts.constructive_settings = settings.length;
     result.created.constructive_settings = cNum;
     result.updated.constructive_settings = uNum;
 
-    // 2. Цвета слоёв: строки (ссылка на цвет и hex).
+    // 2. Цвета слоёв: строки (ссылка на цвет и hex), тоже по системам.
     const colors = data.constructive_colors ?? [];
-    const updStr = db.prepare(`INSERT INTO constructive_colors (key, value, updated_at)
-      VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
-    const existsStr = db.prepare('SELECT 1 AS x FROM constructive_colors WHERE key = ?');
+    const updStr = db.prepare(`INSERT INTO constructive_colors (system_id, key, value, updated_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT(system_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+    const existsStr = db.prepare('SELECT 1 AS x FROM constructive_colors WHERE system_id = ? AND key = ?');
     let cStr = 0;
     let uStr = 0;
     for (const row of colors) {
       const key = String(row.key ?? '').trim();
       if (!key || !/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(key)) continue;
       const value = row.value == null ? '' : String(row.value).slice(0, 64);
-      if (existsStr.get(key)) uStr += 1; else cStr += 1;
-      updStr.run(key, value, now);
+      const sid = resolveSystemId(db, row.system_id) ?? fallback;
+      if (!sid) continue;
+      if (existsStr.get(sid, key)) uStr += 1; else cStr += 1;
+      updStr.run(sid, key, value, now);
       // Ссылка на цвет — это UUID из mat_items. Hex-значения (#RRGGBB) и
       // пустые строки проверять не нужно.
       if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(value)) {

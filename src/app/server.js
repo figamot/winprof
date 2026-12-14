@@ -48,6 +48,12 @@ import {
   setOnlayOutlineOptions,
 } from '../core/schemaBuilder.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
+import {
+  listSystems, getSystem, createSystem, updateSystem, deleteSystem,
+  defaultSystemId, resolveSystemId, getConstructive, saveConstructive,
+  copyConstructive, setSystemItems, setSystemFurniture,
+  setFurnitureSystems, furnitureSystemIds,
+} from '../store/systems.js';
 import { appVersion } from './version.js';
 import {
   exportOrderBundle, importOrderBundle,
@@ -408,12 +414,14 @@ export function adaptGeometry(geo, schema) {
  * заполнения как словари «ref → карточка с ценой». Источник — mat_items
  * по группам, цены уже в копейках.
  */
-function buildCatalogFromMaterials(db) {
+function buildCatalogFromMaterials(db, systemId = null) {
   const profiles = {};
   const hardware = {};
   const glazing = {};
 
-  const load = (groupId) => mat.listItems(db, { group: groupId, limit: 10000 });
+  // Каталог системы: у ПВХ свои профили и заполнения. Без systemId — весь
+  // справочник, как было до появления систем.
+  const load = (groupId) => mat.listItems(db, { group: groupId, limit: 10000, system: systemId });
 
   // Артикул поставщика — характеристика «Артикул поставщика». Это отдельная
   // величина от кода: код (`code`) — идентификатор номенклатуры, артикул —
@@ -740,9 +748,14 @@ export function expandFurnitureLines(schema, db, opts = {}) {
 }
 
 function calcProduct(db, product, orderCtx = null) {
+  // Система изделия: по ней выбираются настройки конструктива, материалы и
+  // фурнитура. Пришла из конструктора в product.system; если её нет — работаем
+  // с системой по умолчанию, как до появления систем.
+  const productSystemId = resolveSystemId(db, product?.system);
   // Размеры конструктива — из базы, а не встроенные: иначе спецификация
-  // расходится с эскизом (импост, штапик, отступы).
-  applyConstructiveFromDb(db);
+  // расходится с эскизом (импост, штапик, отступы). Для своей системы — её
+  // настройки: у ПВХ и дерева разные ширины профилей.
+  applyConstructiveFromDb(db, undefined, productSystemId);
   // Правило «считать габарит с доборами» — глобальная настройка конструктива.
   // Из базы она уже применена выше; но если конструктор прислал своё значение
   // (галочку только что переключили и ещё не сохранили), оно важнее — иначе
@@ -763,7 +776,7 @@ function calcProduct(db, product, orderCtx = null) {
 
   // Каталог: база номенклатуры материалов (профили, фурнитура, заполнения).
   // Демо-каталог catalog_item — только как запасной вариант, если база пуста.
-  let catalog = buildCatalogFromMaterials(db);
+  let catalog = buildCatalogFromMaterials(db, productSystemId);
   const countProfiles = Object.keys(catalog.profiles || {}).length;
   if (countProfiles === 0) {
     catalog = store.getCatalogMap(db);
@@ -1556,7 +1569,10 @@ export function createServer(db) {
       // значения характеристик расшифровываются в плоские поля — клиенту
       // удобнее, и он не зависит от устройства справочника характеристик.
       if (method === 'GET' && path === '/api/catalog/db') {
-        const loadGroup = (groupId) => mat.listItems(db, { group: groupId, limit: 5000 });
+        // Каталог строится по системе: у ПВХ свои профили, заполнения и цвета.
+        // Без ?system берём систему по умолчанию — прежнее поведение.
+        const catalogSystemId = resolveSystemId(db, url.searchParams.get('system'));
+        const loadGroup = (groupId) => mat.listItems(db, { group: groupId, limit: 5000, system: catalogSystemId });
 
         const flatten = (it) => {
           const out = {
@@ -2123,45 +2139,26 @@ export function createServer(db) {
       // Правила соединений (cat.cnns) — для движка соединений конструктора.
       // Шаблоны конструктора убраны: схема строится с нуля, соединения по правилам.
       // Размеры конструктива (мм): чтение — любому вошедшему, запись — администратору.
+      //
+      // Настройки принадлежат системе: ?system=<id> выбирает её. Без параметра
+      // отдаём систему по умолчанию — так вёл себя прежний код, когда настройки
+      // были одни на всех.
       if (method === 'GET' && path === '/api/constructive') {
-        const rows = db.prepare('SELECT key, value FROM constructive_settings').all();
-        const values = {};
-        for (const r of rows) values[r.key] = r.value;
-        // Цвета слоёв хранятся отдельно: здесь текстовые значения
-        const colors = {};
-        try {
-          for (const r of db.prepare('SELECT key, value FROM constructive_colors').all()) {
-            colors[r.key] = r.value ?? '';
-          }
-        } catch { /* таблицы ещё нет — отдаём пустые значения */ }
-        return json(res, 200, { ok: true, values, colors });
+        const systemId = resolveSystemId(db, url.searchParams.get('system'));
+        const { values, colors } = getConstructive(db, systemId);
+        const system = systemId ? getSystem(db, systemId) : null;
+        return json(res, 200, { ok: true, system, systemId, values, colors });
       }
       if (method === 'PUT' && path === '/api/constructive') {
         requireRole('admin');
         const body = await readBody(req);
-        const values = body.values || {};
-        const colors = body.colors || null;
-        const upd = db.prepare(`INSERT INTO constructive_settings (key, value, updated_at) VALUES (?, ?, ?)
-          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
-        const now = new Date().toISOString();
-        let saved = 0;
-        for (const [k, v] of Object.entries(values)) {
-          const n = Number(v);
-          if (!Number.isFinite(n)) continue;
-          upd.run(k, n, now);
-          saved++;
-        }
-        // Цвета слоёв: значения текстовые (ссылка на cat.clrs и hex)
-        if (colors && typeof colors === 'object') {
-          const updClr = db.prepare(`INSERT INTO constructive_colors (key, value, updated_at) VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
-          for (const [k, v] of Object.entries(colors)) {
-            if (!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(k)) continue;
-            updClr.run(k, v == null ? '' : String(v).slice(0, 64), now);
-            saved++;
-          }
-        }
-        writeAudit(db, { actor: user.login, action: 'constructive.save', entity: 'constructive', entityId: 'settings', details: { saved } });
+        const systemId = resolveSystemId(db, body.system ?? url.searchParams.get('system'));
+        if (!systemId) return fail(res, 400, 'bad_request', 'в базе нет ни одной системы');
+        const saved = saveConstructive(db, systemId, body);
+        writeAudit(db, {
+          actor: user.login, action: 'constructive.save', entity: 'constructive',
+          entityId: systemId, details: { saved, system: systemId },
+        });
         // Размеры конструктива входят в расчёт: ширина профиля меняет размеры
         // стекла и штапика, а значит и цену. После сохранения пересчитываем
         // черновики, иначе в заказах остались бы суммы по прежним размерам —
@@ -2195,7 +2192,9 @@ export function createServer(db) {
         const wood = [];
         const textures = [];
         const seenTexture = new Set();
-        for (const c of colors.listColors(db)) {
+        // Палитра — цвета текущей системы: в ПВХ породы дерева не нужны.
+        const paletteSystemId = resolveSystemId(db, url.searchParams.get('system'));
+        for (const c of colors.listColors(db, { system: paletteSystemId })) {
           const name = String(c.name || '').trim();
           if (!name || SERVICE.test(name)) continue;
           const item = { ref: c.id, id: c.code, name, hex: c.hex, ral: c.ral };
@@ -2593,6 +2592,149 @@ export function createServer(db) {
         });
       }
 
+      // ─── Системы ───
+      //
+      // Система — единица производства: ОДА 13/30, ПВХ 70 мм и т.д. Она
+      // объединяет настройки конструктива, материалы, цвета и фурнитуру.
+      // Чтение — любому вошедшему (конструктору нужен список для переключателя),
+      // запись — администратору: система переписывает справочники, по которым
+      // считаются все изделия.
+      if (method === 'GET' && path === '/api/systems') {
+        return json(res, 200, {
+          ok: true,
+          systems: listSystems(db),
+          defaultId: defaultSystemId(db),
+        });
+      }
+
+      if (method === 'POST' && path === '/api/systems') {
+        requireRole('admin');
+        const body = await readBody(req);
+        const r = createSystem(db, body);
+        if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+        writeAudit(db, {
+          actor: user.login, action: 'system.create', entity: 'systems', entityId: r.system.id,
+          details: { name: r.system.name, copyFrom: body.copyFrom ?? null },
+        });
+        return json(res, 201, { ok: true, system: r.system });
+      }
+
+      const sysMatch = /^\/api\/systems\/([^/]+)$/.exec(path);
+      if (sysMatch) {
+        const key = decodeURIComponent(sysMatch[1]);
+        const found = getSystem(db, key);
+        if (!found) return fail(res, 404, 'not_found', `система "${key}" не найдена`);
+
+        if (method === 'GET') {
+          return json(res, 200, {
+            ok: true,
+            system: found,
+            constructive: getConstructive(db, found.id),
+          });
+        }
+        if (method === 'PUT') {
+          requireRole('admin');
+          const body = await readBody(req);
+          const r = updateSystem(db, found.id, body);
+          if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+          writeAudit(db, {
+            actor: user.login, action: 'system.update', entity: 'systems', entityId: found.id,
+            details: { name: r.system.name },
+          });
+          return json(res, 200, { ok: true, system: r.system });
+        }
+        if (method === 'DELETE') {
+          requireRole('admin');
+          const r = deleteSystem(db, found.id);
+          if (!r.ok) {
+            return fail(res, r.usedByOrders ? 409 : 400, r.usedByOrders ? 'system_in_use' : 'bad_request',
+              r.error, r.usedByOrders ? { usedByOrders: r.usedByOrders } : undefined);
+          }
+          writeAudit(db, {
+            actor: user.login, action: 'system.delete', entity: 'systems', entityId: found.id,
+            details: { name: found.name },
+          });
+          return json(res, 200, { ok: true });
+        }
+      }
+
+      // Состав системы: какие материалы, цвета и фурнитура к ней привязаны.
+      const sysComposeMatch = /^\/api\/systems\/([^/]+)\/(items|furniture|constructive)$/.exec(path);
+      if (sysComposeMatch && method === 'PUT') {
+        requireRole('admin');
+        const key = decodeURIComponent(sysComposeMatch[1]);
+        const what = sysComposeMatch[2];
+        const found = getSystem(db, key);
+        if (!found) return fail(res, 404, 'not_found', `система "${key}" не найдена`);
+        const body = await readBody(req);
+
+        if (what === 'constructive') {
+          // Скопировать настройки из другой системы: новая система обычно
+          // начинается с той же технологии.
+          if (body.copyFrom) {
+            const from = resolveSystemId(db, body.copyFrom);
+            if (!from) return fail(res, 400, 'bad_request', 'система-образец не найдена');
+            copyConstructive(db, from, found.id);
+            return json(res, 200, { ok: true, copiedFrom: from });
+          }
+          return fail(res, 400, 'bad_request', 'укажите copyFrom или используйте PUT /api/constructive');
+        }
+        if (what === 'items') {
+          const n = setSystemItems(db, found.id, Array.isArray(body.ids) ? body.ids : []);
+          writeAudit(db, {
+            actor: user.login, action: 'system.items', entity: 'systems', entityId: found.id,
+            details: { items: n },
+          });
+          return json(res, 200, { ok: true, items: n });
+        }
+        const n = setSystemFurniture(db, found.id, Array.isArray(body.refs) ? body.refs : []);
+        writeAudit(db, {
+          actor: user.login, action: 'system.furniture', entity: 'systems', entityId: found.id,
+          details: { furniture: n },
+        });
+        return json(res, 200, { ok: true, furniture: n });
+      }
+
+      // ─── Группы материалов ───
+      //
+      // Группа — раздел справочника: профили, фурнитура, заполнения, цвета.
+      // Конструктор ищет материалы по коду группы, поэтому код неизменяем.
+      if (method === 'POST' && path === '/api/materials/groups') {
+        requireRole('manager');
+        const body = await readBody(req);
+        const r = mat.createMatGroup(db, body);
+        if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+        writeAudit(db, {
+          actor: user.login, action: 'mat.group.create', entity: 'mat_groups', entityId: r.group.id,
+          details: { name: r.group.name, code: r.group.code },
+        });
+        return json(res, 201, { ok: true, group: r.group });
+      }
+
+      const matGroupMatch = /^\/api\/materials\/groups\/([^/]+)$/.exec(path);
+      if (matGroupMatch) {
+        const gid = decodeURIComponent(matGroupMatch[1]);
+        if (method === 'PUT') {
+          requireRole('manager');
+          const body = await readBody(req);
+          const r = mat.updateMatGroup(db, gid, body);
+          if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+          writeAudit(db, { actor: user.login, action: 'mat.group.update', entity: 'mat_groups', entityId: gid });
+          return json(res, 200, { ok: true, group: r.group });
+        }
+        if (method === 'DELETE') {
+          requireRole('admin');
+          const r = mat.deleteMatGroup(db, gid);
+          if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+          writeAudit(db, {
+            actor: user.login, action: 'mat.group.delete', entity: 'mat_groups', entityId: gid,
+            details: { detachedItems: r.detached },
+          });
+          // Материалы не удалены — они остались без группы.
+          return json(res, 200, { ok: true, detached: r.detached });
+        }
+      }
+
       if (method === 'GET' && path === '/api/materials/export.json') {
         const bundle = exportMaterialsBundle(db);
         const body = Buffer.from(JSON.stringify(bundle, null, 2), 'utf8');
@@ -2845,12 +2987,38 @@ export function createServer(db) {
       // наборе, на который пресет ссылается. Поэтому списков два: пресеты
       // для выбора в свойствах створки и узлы каталога для редактора.
 
+      // Фурнитура системы: ?system=<id> отбирает узлы каталога этой системы.
+      // Без параметра — весь каталог (инструмент «Фурнитура»).
       if (method === 'GET' && path === '/api/furniture/presets') {
-        return json(res, 200, { ok: true, presets: listFurnPresets(db) });
+        const furnSystemId = url.searchParams.get('system')
+          ? resolveSystemId(db, url.searchParams.get('system')) : null;
+        return json(res, 200, { ok: true, presets: listFurnPresets(db, furnSystemId) });
       }
 
       if (method === 'GET' && path === '/api/furniture/nodes') {
-        return json(res, 200, { ok: true, nodes: listFurnNodes(db), stats: furnStats(db) });
+        const furnSystemId = url.searchParams.get('system')
+          ? resolveSystemId(db, url.searchParams.get('system')) : null;
+        return json(res, 200, { ok: true, nodes: listFurnNodes(db, furnSystemId), stats: furnStats(db) });
+      }
+
+      // Системы узла фурнитуры: набор галочек в карточке. Один и тот же
+      // комплект может применяться в нескольких системах.
+      const furnSystemsMatch = /^\/api\/furniture\/nodes\/([^/]+)\/systems$/.exec(path);
+      if (furnSystemsMatch && method === 'PUT') {
+        requireRole('admin');
+        const ref = decodeURIComponent(furnSystemsMatch[1]);
+        const node = db.prepare('SELECT ref, name FROM furn_sets WHERE ref = ?').get(ref);
+        if (!node) return fail(res, 404, 'not_found', 'узел каталога не найден');
+        const body = await readBody(req);
+        setFurnitureSystems(db, ref, Array.isArray(body.systems) ? body.systems : []);
+        writeAudit(db, {
+          actor: user.login, action: 'furniture.systems', entity: 'furn_sets', entityId: ref,
+          details: { systems: body.systems ?? [] },
+        });
+        return json(res, 200, {
+          ok: true,
+          systems: furnitureSystemIds(db, ref),
+        });
       }
 
       if (method === 'GET' && path === '/api/furniture/parts') {
@@ -3043,10 +3211,14 @@ export function createServer(db) {
       }
 
       if (method === 'GET' && path === '/api/materials/items') {
+        // ?system — материалы системы. Без параметра отдаём весь справочник:
+        // инструмент «Материалы» показывает базу целиком, а конструктор
+        // запрашивает по своей системе.
         const rows = mat.listItems(db, {
           group: url.searchParams.get('group') || undefined,
           query: url.searchParams.get('query') || undefined,
           limit: Number(url.searchParams.get('limit')) || undefined,
+          system: url.searchParams.get('system') || undefined,
         });
         return json(res, 200, { ok: true, total: rows.length, items: rows });
       }

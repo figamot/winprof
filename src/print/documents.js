@@ -408,7 +408,7 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes, handleSvg, know
  * Отдельные страницы, а не колонка в таблице: эскиз с размерами требует
  * места, иначе размерные линии и подписи полостей становятся нечитаемыми.
  */
-function sketchPages(order, furnTypes, furnNames, handleSvg, knownFurn) {
+function sketchPages(order, furnTypes, furnNames, handleSvg, knownFurn, opts = {}) {
   const items = order.items ?? [];
   if (!items.length) return [];
   const pages = [];
@@ -435,8 +435,15 @@ function sketchPages(order, furnTypes, furnNames, handleSvg, knownFurn) {
 
       for (let i = 0; i < chunk.length; i += 1) {
         const idx = start + i;
-        const desc = itemDescription(chunk[i], idx, furnNames);
-        y = drawItemBlock(page, chunk[i], idx, y, desc, furnTypes, handleSvg, knownFurn);
+        const item = chunk[i];
+        // У каждой позиции своя система, а значит свои ширины профилей и
+        // правила обрезки углов. В заказе могут встретиться изделия разных
+        // систем, поэтому настройки применяем перед КАЖДЫМ эскизом, а не один
+        // раз на документ: иначе эскиз ПВХ-окна печатался бы по настройкам
+        // дерева.
+        if (opts.db) applyConstructiveFromDb(opts.db, PRINT_ENGINE, item?.spec?.system ?? null);
+        const desc = itemDescription(item, idx, furnNames);
+        y = drawItemBlock(page, item, idx, y, desc, furnTypes, handleSvg, knownFurn);
         y -= SKETCH_BLOCK_GAP;
       }
     });
@@ -512,7 +519,7 @@ export function renderProposalPdf(order, opts = {}) {
     totals: [['ИТОГО:', `${formatCents(order.total)} ₽`]],
     extraPages: withSketches
       ? sketchPages(enriched, opts.furnTypes ?? null, opts.furnNames ?? null,
-        opts.handleSvg ?? null, opts.furnPresets ?? null)
+        opts.handleSvg ?? null, opts.furnPresets ?? null, { db: opts.db ?? null })
       : [],
     fontPath: opts.fontPath,
   });
