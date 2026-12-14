@@ -365,6 +365,22 @@ button.ghost.danger { color: #c0392b; }
 .mat-thumb:hover { border-color: var(--accent); }
 .mat-thumb-empty { display: block; width: 44px; text-align: center; color: var(--line); }
 
+/* Характеристики в списке: длинное описание обрезается в одну строку,
+   полный текст — в подсказке. Иначе строка таблицы вырастает втрое. */
+.mat-vals {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Колонка «Системы»: у универсального материала систем много, поэтому
+   перечень ограничен тремя и счётчиком. Полный список — в подсказке. */
+.mat-systems-list { display: inline; line-height: 1.45; }
+.mat-systems-more { color: var(--muted); font-size: 12px; }
+
 /* Увеличенное фото при наведении: всплывает рядом с курсором.
    pointer-events: none обязателен — иначе окно само попадает под курсор,
    вызывает mouseout у картинки, и оно начинает мигать. */

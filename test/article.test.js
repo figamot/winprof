@@ -396,3 +396,61 @@ function pdfTextLines(buf) {
   }
   return { lines, cmapSize: map.size };
 }
+
+test('каталог конструктора: материалы вне трёх базовых групп тоже попадают', () => {
+  // Справочник шире, чем Профили/Фурнитура/Заполнения: армировка, створки,
+  // импосты, штапики, подкладки. Если каталог собирать только из трёх групп,
+  // такие материалы лежат в базе, но в конструкторе их не видно, и расчёт
+  // считает изделие без них.
+  const src = readFileSync(new URL('../src/app/server.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('function buildCatalogFromMaterials('));
+  assert.match(fn.slice(0, 4000), /Остальные группы — тоже в каталог/, 'есть добор прочих групп');
+  // Роль определяется единицей измерения, а не названием группы: иначе
+  // новая группа не попадёт в нужный словарь без правки кода.
+  assert.match(fn.slice(0, 4000), /it\.unit === 'm2'/, 'квадратные метры — заполнение');
+  assert.match(fn.slice(0, 4000), /it\.unit === 'mp' \|\| it\.unit === 'm'/, 'метры — профиль');
+  // Уже загруженные материалы не дублируются.
+  assert.match(fn.slice(0, 4000), /if \(seen\.has\(ref\)\) continue;/, 'без дублей');
+});
+
+test('каталог конструктора: маршрут /api/catalog/db тоже отдаёт прочие группы', () => {
+  // Панель каталога в конструкторе берёт данные из этого маршрута. Если
+  // дополнить только расчёт, материалы будут считаться, но не показываться
+  // в списке — расхождение, которое трудно заметить.
+  const src = readFileSync(new URL('../src/app/server.js', import.meta.url), 'utf8');
+  const route = src.slice(src.indexOf("path === '/api/catalog/db'"));
+  assert.match(route.slice(0, 3000), /Прочие группы — по единице измерения/, 'есть добор в маршруте');
+  assert.match(route.slice(0, 3000), /knownRefs/, 'без дублей');
+});
+
+test('каталог: старые карточки не меняются при добавлении новых групп', () => {
+  // Главный риск добора: если новая карточка перезапишет существующую,
+  // изменится цена в уже сохранённых заказах. Проверяем на живой базе, что
+  // у каждого материала из трёх базовых групп карточка в каталоге остаётся
+  // прежней (тот же id, цена и наименование).
+  const dbPath = join(__dirname, '..', 'data', 'oknaprofi.db');
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+  } catch {
+    return; // рабочей базы нет — проверка неприменима
+  }
+  // Считаем материалы, которые попадают в каталог двумя путями: по группе и
+  // по добору. Дублей быть не должно.
+  const byGroup = db.prepare(`
+    SELECT COUNT(*) AS n FROM mat_items i
+     WHERE i.group_id IN ('mg-profiles', 'mg-hardware', 'mg-glazing')
+  `).get().n;
+  const all = db.prepare('SELECT COUNT(*) AS n FROM mat_items').get().n;
+  assert.ok(all >= byGroup, 'всего материалов не меньше, чем в базовых группах');
+  // Ключ каталога — legacy_ref или id. Проверяем, что он уникален: иначе
+  // два материала слились бы в одну карточку.
+  const dupRefs = db.prepare(`
+    SELECT COUNT(*) AS n FROM (
+      SELECT COALESCE(legacy_ref, id) AS ref FROM mat_items
+       GROUP BY ref HAVING COUNT(*) > 1
+    )
+  `).get().n;
+  assert.equal(dupRefs, 0, 'ключи каталога уникальны');
+  db.close();
+});

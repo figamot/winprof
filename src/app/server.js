@@ -483,6 +483,41 @@ function buildCatalogFromMaterials(db, systemId = null) {
       weightPerM2: weightOf(it),
     };
   }
+
+  // Остальные группы — тоже в каталог, по единице измерения.
+  //
+  // Три группы выше (Профили, Фурнитура, Заполнения) — те, что завёл
+  // конструктор изначально. Но справочник материалов шире: армировка,
+  // створки, импосты, штапики, подкладки, соединители, пороги. В прайсе
+  // поставщика это отдельные группы, и без этого шага 233 материала лежали
+  // бы в базе, но в конструкторе их не было видно вообще.
+  //
+  // Роль определяется единицей измерения, а не названием группы: профиль
+  // продаётся метрами, фурнитура — штуками, заполнение — квадратными
+  // метрами. Так новая группа попадает в нужный словарь без правки кода.
+  const seen = new Set([
+    ...Object.keys(profiles), ...Object.keys(hardware), ...Object.keys(glazing),
+  ]);
+  const others = mat.listItems(db, { limit: 10000, system: systemId });
+  for (const it of others) {
+    const ref = it.legacy_ref || it.id;
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    const base = {
+      id: ref,
+      name: it.name,
+      article: it.code || '',
+      articleSupplier: articleOf(it),
+      priceCents: it.price_cents,
+    };
+    if (it.unit === 'm2') {
+      glazing[ref] = { ...base, pricePerM2: it.price_cents ?? 0, weightPerM2: weightOf(it) };
+    } else if (it.unit === 'mp' || it.unit === 'm') {
+      profiles[ref] = { ...base, pricePerMeter: it.price_cents ?? 0, weightPerMeter: 0, elmType: '' };
+    } else {
+      hardware[ref] = { ...base, pricePerItem: it.price_cents ?? 0 };
+    }
+  }
   return { profiles, hardware, glazing };
 }
 
@@ -1658,6 +1693,29 @@ export function createServer(db) {
         const hardware = loadGroup('mg-hardware').map(flatten);
         const inserts = loadGroup('mg-glazing').map(flatten);
         const colors = loadGroup('mg-colors').map(flatten);
+
+        // Прочие группы — по единице измерения.
+        //
+        // Справочник материалов шире трёх групп, которые конструктор знал
+        // изначально: армировка, створки, импосты, штапики, подкладки,
+        // соединители, пороги. В прайсе поставщика это отдельные группы, и
+        // без этого шага такие материалы лежали бы в базе, но в панели
+        // каталога и в расчёте их не было бы видно.
+        //
+        // Роль — по единице, а не по названию группы: профиль продаётся
+        // метрами, фурнитура — штуками, заполнение — квадратными метрами.
+        // Так новая группа попадает в нужный раздел без правки кода.
+        const knownRefs = new Set(
+          [...profiles, ...hardware, ...inserts, ...colors].map((r) => r.ref),
+        );
+        for (const it of mat.listItems(db, { limit: 10000, system: catalogSystemId })) {
+          const row = flatten(it);
+          if (knownRefs.has(row.ref)) continue;
+          knownRefs.add(row.ref);
+          if (it.unit === 'm2') inserts.push(row);
+          else if (it.unit === 'mp' || it.unit === 'm') profiles.push(row);
+          else hardware.push(row);
+        }
 
         return json(res, 200, {
           ok: true,

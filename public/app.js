@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=355';
+import { normalizeRule } from './cnnRules.js?v=357';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=355';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=355';
+} from './schemaBuilder.js?v=357';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=357';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=355';
+} from './elementSpec.js?v=357';
 
 const state = {
   catalog: null,
@@ -7860,6 +7860,25 @@ function supplierArticleOf(item) {
   return String(v?.value_text ?? '').trim();
 }
 
+/**
+ * Ячейка «Системы» в списке материалов.
+ *
+ * Универсальный материал (армировка, подкладки, крепёж) привязан ко всем
+ * системам сразу — их 26, и полный перечень занимал пол-экрана, растягивая
+ * строку на сотни пикселей. Показываем первые три и счётчик остальных;
+ * полный список виден в карточке галочками.
+ */
+function systemsCell(systems) {
+  if (!systems.length) return el('span', { class: 'muted' }, 'общий');
+  const shown = systems.slice(0, 3).map((x) => x.name);
+  const rest = systems.length - shown.length;
+  const title = systems.map((x) => x.name).join(', ');
+  return el('span', { class: 'mat-systems-list', title },
+    shown.join(', '),
+    rest > 0 ? el('span', { class: 'mat-systems-more' }, ` ещё ${rest}`) : null,
+  );
+}
+
 function renderItemList() {
   const box = $('#item-list');
   if (!box) return;
@@ -7886,12 +7905,26 @@ function renderItemList() {
   for (const it of itemCache) {
     // Артикул поставщика вынесен в свою колонку — второй раз в общем списке
     // характеристик он не нужен, иначе значение повторяется в двух столбцах.
+    //
+    // Длинные значения обрезаем. В прайсе поставщика «Описание» — это абзац
+    // на 500 знаков; показанный целиком, он растягивал строку на 150 px, и в
+    // списке помещалось шесть материалов вместо двадцати. Полный текст
+    // виден в подсказке и в карточке.
+    const SHORT = 60;
     const vals = (it.values ?? [])
       .filter((v) => v.attr_code !== 'artikul_postavshchika')
       .map((v) => {
-        const val = v.value_num ?? v.value_text ?? (v.value_bool ? 'да' : 'нет');
-        return v.attr_name + ': ' + val + (v.unit_name ? ' ' + v.unit_name : '');
+        const raw = String(v.value_num ?? v.value_text ?? (v.value_bool ? 'да' : 'нет'));
+        const short = raw.length > SHORT ? raw.slice(0, SHORT).trimEnd() + '…' : raw;
+        return {
+          text: v.attr_name + ': ' + short + (v.unit_name ? ' ' + v.unit_name : ''),
+          full: v.attr_name + ': ' + raw + (v.unit_name ? ' ' + v.unit_name : ''),
+        };
       });
+    const valsCell = vals.length
+      ? el('td', { class: 'mat-vals', title: vals.map((x) => x.full).join('; ') },
+        vals.map((x) => x.text).join('; '))
+      : el('td', { class: 'mat-vals' }, el('span', { class: 'muted' }, 'не заполнены'));
     const supplierArticle = supplierArticleOf(it);
     const actions = el('td', { class: 'mat-actions' },
       el('button', { class: 'ghost', title: 'Изменить', onclick: () => openItemForm(it) }, '✎'),
@@ -7919,12 +7952,10 @@ function renderItemList() {
       el('td', { class: 'muted' }, it.code || '—'),
       el('td', { class: 'mat-art', title: supplierArticle }, supplierArticle || '—'),
       el('td', {}, it.group_name || '—'),
-      el('td', { class: 'mat-systems' }, (it.systems ?? []).length
-        ? (it.systems ?? []).map((x) => x.name).join(', ')
-        : el('span', { class: 'muted' }, 'общий')),
+      el('td', { class: 'mat-systems' }, systemsCell(it.systems ?? [])),
       el('td', {}, it.unit_name || '—'),
       el('td', { class: 'num' }, it.price_cents != null ? money(it.price_cents) : '—'),
-      el('td', { class: 'mat-vals' }, vals.length ? vals.join('; ') : el('span', { class: 'muted' }, 'не заполнены')),
+      valsCell,
       actions,
     ));
   }
