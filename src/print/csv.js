@@ -26,7 +26,12 @@ const rub = (cents) => fromCents(cents).replace('.', ',');
 // «Артикул» здесь — именно артикул поставщика: по нему позицию закупают, и
 // в выгрузке для Excel нужно то же значение, что в прайсе поставщика. Код
 // остаётся отдельной колонкой — он идентифицирует позицию в своей базе.
-const HEADER = ['Заказ', 'Позиция', 'Вид', 'Наименование', 'Код', 'Артикул поставщика', 'Ед.', 'Кол-во', 'Цена, руб', 'Сумма, руб', 'Примечание'];
+// «Система» — рядом с «Вид»: в выгрузке для закупки видно, к какому
+// производству относится строка. В заказе бывают окна разных систем.
+const HEADER = ['Заказ', 'Позиция', 'Вид', 'Система', 'Наименование', 'Код', 'Артикул поставщика', 'Ед.', 'Кол-во', 'Цена, руб', 'Сумма, руб', 'Примечание'];
+
+/** Название системы позиции: в заказе хранится только id, название готовит сервер. */
+const systemOf = (item) => item?.systemName ?? '';
 
 /**
  * Строки заказа: одна строка на позицию изделия и по одной на строку спецификации.
@@ -41,7 +46,7 @@ export function renderOrderCsv(order) {
     const times = Math.max(1, Number(it.quantity) || 1);
     // Строка изделия (итог позиции)
     out.push([
-      order.number, String(i + 1), 'изделие', it.name, '', '', 'шт',
+      order.number, String(i + 1), 'изделие', systemOf(it), it.name, '', '', 'шт',
       String(it.quantity), rub(it.unitPrice), rub(it.total),
       `${it.width}×${it.height} мм`,
     ].map(csvField).join(';'));
@@ -49,14 +54,15 @@ export function renderOrderCsv(order) {
     for (const l of it.spec?.lines ?? []) {
       const qty = (Number(l.qty) || 0) * times;
       out.push([
-        order.number, String(i + 1), kindLabel(l.kind), l.name, l.article ?? '', l.articleSupplier ?? '', l.unit,
+        order.number, String(i + 1), kindLabel(l.kind), systemOf(it),
+        l.name, l.article ?? '', l.articleSupplier ?? '', l.unit,
         l.unit === 'м' || l.unit === 'м²' || l.unit === 'м.п.' ? num(qty, 3) : num(qty, 0),
         rub(l.unitPrice), rub(Math.round(qty * (Number(l.unitPrice) || 0))), l.note ?? '',
       ].map(csvField).join(';'));
     }
   });
 
-  out.push([order.number, '', 'итого', 'Итого по заказу', '', '', '', '', '', rub(order.total), ''].map(csvField).join(';'));
+  out.push([order.number, '', 'итого', '', 'Итого по заказу', '', '', '', '', '', rub(order.total), ''].map(csvField).join(';'));
 
   // Сводная спецификация заказа отдельным блоком: одинаковый материал из всех
   // позиций одной строкой. Excel-выгрузку берут для закупки, и ей нужен

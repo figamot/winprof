@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { newUid, looksLikeUid } from './uids.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = join(__dirname, 'migrations');
@@ -45,6 +46,7 @@ const MIGRATIONS = [
   '029_onlay_corner_joint.sql',
   '030_onlay_outline.sql',
   '031_systems.sql',
+  '032_uid_and_authors.sql',
 ];
 
 export const DELIVERY_STATES = ['Шаблон', 'Черновик', 'Согласован', 'В производстве', 'Готов', 'Отгружен'];
@@ -216,19 +218,27 @@ export function getCatalogMap(db) {
 
 export function createOrder(db, order) {
   const now = new Date().toISOString();
-  db.prepare(`INSERT INTO orders (number, customer, status, note, total, created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?)`)
-    .run(order.number, order.customer ?? null, order.status ?? 'draft', order.note ?? null, order.total ?? 0, now, now);
+  // uid — постоянная ссылка на заказ. Генерируется при создании и больше не
+  // меняется: /?order=<uid> должен открывать этот заказ и после
+  // переименования.
+  const uid = order.uid ?? newUid();
+  db.prepare(`INSERT INTO orders (number, customer, status, note, total, created_at, updated_at, uid, created_by)
+    VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run(order.number, order.customer ?? null, order.status ?? 'draft', order.note ?? null,
+      order.total ?? 0, now, now, uid, order.createdBy ?? null);
   const row = db.prepare('SELECT id FROM orders WHERE number = ?').get(order.number);
   return row.id;
 }
 
 export function addOrderItem(db, orderId, item) {
+  // uid изделия — постоянная ссылка /?item=<uid> на это окно в конструкторе.
+  const uid = item.uid ?? newUid();
   db.prepare(`INSERT INTO order_item
-    (order_id, product_id, name, width, height, quantity, unit_price, total, payload)
-    VALUES (?,?,?,?,?,?,?,?,?)`)
+    (order_id, product_id, name, width, height, quantity, unit_price, total, payload, uid, created_by)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
     .run(orderId, item.productId, item.name, item.width, item.height,
-      item.quantity, item.unitPrice, item.total, JSON.stringify(item.spec ?? null));
+      item.quantity, item.unitPrice, item.total, JSON.stringify(item.spec ?? null),
+      uid, item.createdBy ?? null);
   return db.prepare('SELECT last_insert_rowid() AS id').get().id;
 }
 
@@ -327,16 +337,19 @@ export function updateOrderItemMeta(db, orderId, itemId, { name, quantity }) {
  * @param {number} targetOrderId заказ-получатель
  * @returns {number|null} id новой позиции
  */
-export function copyOrderItem(db, orderId, itemId, targetOrderId) {
+export function copyOrderItem(db, orderId, itemId, targetOrderId, opts = {}) {
   const src = db.prepare('SELECT * FROM order_item WHERE id = ? AND order_id = ?')
     .get(itemId, orderId);
   if (!src) return null;
 
+  // Копия — это ДРУГОЕ изделие, поэтому свой uid: иначе две ссылки /?item=<uid>
+  // вели бы в разные окна, и было бы неясно, какое открывать.
   db.prepare(`INSERT INTO order_item
-    (order_id, product_id, name, width, height, quantity, unit_price, total, payload)
-    VALUES (?,?,?,?,?,?,?,?,?)`)
+    (order_id, product_id, name, width, height, quantity, unit_price, total, payload, uid, created_by)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
     .run(targetOrderId, src.product_id, src.name, src.width, src.height,
-      src.quantity, src.unit_price, src.total, src.payload);
+      src.quantity, src.unit_price, src.total, src.payload, newUid(),
+      opts.createdBy ?? null);
   return db.prepare('SELECT last_insert_rowid() AS id').get().id;
 }
 
@@ -362,6 +375,45 @@ export function recalcOrderTotal(db, orderId) {
   return total;
 }
 
+/**
+ * Заказ по постоянной ссылке (uid).
+ *
+ * Отдельно от getOrder: uid — не номер и не id, и разбирать его «на глаз»
+ * внутри getOrder значило бы смешать три разных ключа в одном месте.
+ *
+ * @param {object} db
+ * @param {string} uid
+ * @returns {object|null}
+ */
+export function getOrderByUid(db, uid) {
+  const key = String(uid ?? '').trim();
+  if (!key) return null;
+  const row = db.prepare('SELECT id FROM orders WHERE uid = ?').get(key);
+  return row ? getOrder(db, row.id) : null;
+}
+
+/**
+ * Изделие (позиция заказа) по постоянной ссылке (uid).
+ *
+ * Возвращает позицию вместе с заказом: чтобы открыть окно в конструкторе,
+ * клиенту нужны и схема изделия, и контекст заказа (номер, статус).
+ *
+ * @param {object} db
+ * @param {string} uid
+ * @returns {{order: object, item: object, index: number}|null}
+ */
+export function getOrderItemByUid(db, uid) {
+  const key = String(uid ?? '').trim();
+  if (!key) return null;
+  const row = db.prepare('SELECT order_id, id FROM order_item WHERE uid = ?').get(key);
+  if (!row) return null;
+  const order = getOrder(db, row.order_id);
+  if (!order) return null;
+  const index = order.items.findIndex((it) => it.id === row.id);
+  if (index < 0) return null;
+  return { order, item: order.items[index], index };
+}
+
 export function getOrder(db, idOrNumber) {
   const order = typeof idOrNumber === 'number'
     ? db.prepare('SELECT * FROM orders WHERE id = ?').get(idOrNumber)
@@ -371,6 +423,9 @@ export function getOrder(db, idOrNumber) {
   return {
     id: order.id,
     number: order.number,
+    // Постоянные ссылки: /?order=<uid> открывает заказ, /?item=<uid> — окно.
+    uid: order.uid ?? null,
+    createdBy: order.created_by ?? null,
     customer: order.customer,
     status: order.status,
     statusLabel: statusLabel(order.status),
@@ -394,11 +449,15 @@ export function getOrder(db, idOrNumber) {
     archivedAt: order.archived_at ?? null,
     archivedBy: order.archived_by ?? null,
     archiveReason: order.archive_reason ?? null,
-    items: items.map((i) => ({
-      id: i.id, productId: i.product_id, name: i.name,
-      width: i.width, height: i.height, quantity: i.quantity,
-      unitPrice: i.unit_price, total: i.total, spec: i.payload ? JSON.parse(i.payload) : null,
-    })),
+    items: items.map((i) => {
+      const spec = i.payload ? JSON.parse(i.payload) : null;
+      return {
+        id: i.id, uid: i.uid ?? null, productId: i.product_id, name: i.name,
+        width: i.width, height: i.height, quantity: i.quantity,
+        unitPrice: i.unit_price, total: i.total, spec,
+        createdBy: i.created_by ?? null,
+      };
+    }),
   };
 }
 

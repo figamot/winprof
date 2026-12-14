@@ -369,6 +369,9 @@ function drawItemBlock(page, item, index, yTop, desc, furnTypes, handleSvg, know
   const money2 = (v) => `${formatCents(v)} ₽`;
   // Цвет одной строкой: снаружи и изнутри — так описание короче на строку,
   // и оба значения видно рядом, что удобнее для сравнения.
+  // Система — первой строкой: она определяет, по каким профилям и фурнитуре
+  // посчитано окно, и её ищут в документе в первую очередь.
+  line('Система:', desc.system || '—');
   line('Цвет:', `снаружи — ${desc.colorOutside}; изнутри — ${desc.colorInside}`);
   line('Фурнитура:', desc.furniture);
   line('Габарит:', `${desc.size} мм · площадь ${desc.area.toFixed(3)} м²`);
@@ -476,6 +479,7 @@ export function renderProposalPdf(order, opts = {}) {
   const enriched = opts.db ? enrichOrderColors(order, opts.db) : order;
   const rows = order.items.map((it, i) => ({
     idx: String(i + 1),
+    system: systemLabel(it),
     name: it.name,
     size: `${it.width}×${it.height}`,
     qty: String(it.quantity),
@@ -508,7 +512,11 @@ export function renderProposalPdf(order, opts = {}) {
     ],
     columns: [
       { key: 'idx', label: '№', width: 4, align: 'center' },
-      { key: 'name', label: 'Наименование', width: 34 },
+      // Система — рядом с наименованием: по ней видно, по каким профилям и
+      // фурнитуре посчитано окно. Ширину наименования уменьшили, чтобы
+      // колонка системы не отняла места у остальных.
+      { key: 'system', label: 'Система', width: 16, size: 8 },
+      { key: 'name', label: 'Наименование', width: 26 },
       { key: 'size', label: 'Размер, мм', width: 13, align: 'center' },
       { key: 'qty', label: 'Кол-во', width: 7, align: 'right' },
       { key: 'price', label: 'Цена, ₽', width: 12, align: 'right' },
@@ -534,12 +542,32 @@ export function renderProposalPdf(order, opts = {}) {
  * несколько — количество умножаем на число штук, иначе в документе окажется
  * материал на одно окно вместо пяти.
  */
+/**
+ * Название системы изделия для отчёта.
+ *
+ * Позиция хранит id системы (spec.system), а в документе нужно название:
+ * «oda-13-30» в КП бесполезно, заказчик и производство знают «ОДА 13/30».
+ * Название приходит с сервера (attachSystemNames) — отчёт не должен сам
+ * лазить в базу за справочником.
+ *
+ * Пусто — значит система не записана (заказ старше систем) или справочника
+ * нет. Печатаем «—», а не выдумываем название по умолчанию: документ не
+ * должен утверждать того, чего нет в заказе.
+ */
+function systemLabel(item) {
+  const name = item?.systemName ?? null;
+  return name ? String(name) : '—';
+}
+
 export function specificationRows(order) {
   const rows = [];
   order.items.forEach((it, i) => {
     const lines = it.spec?.lines ?? [];
     if (!lines.length) {
-      rows.push({ pos: String(i + 1), name: it.name, article: '', articleSupplier: '', unit: '', qty: '', price: '', sum: '' });
+      rows.push({
+        pos: String(i + 1), system: systemLabel(it), name: it.name,
+        article: '', articleSupplier: '', unit: '', qty: '', price: '', sum: '',
+      });
       return;
     }
     const times = Math.max(1, Number(it.quantity) || 1);
@@ -547,6 +575,7 @@ export function specificationRows(order) {
       const qty = (Number(l.qty) || 0) * times;
       rows.push({
         pos: String(i + 1),
+        system: systemLabel(it),
         name: l.name,
         article: l.article ?? '',
         articleSupplier: l.articleSupplier ?? '',
@@ -598,7 +627,10 @@ export function renderSpecificationPdf(order, opts = {}) {
     ],
     columns: [
       { key: 'pos', label: 'Поз.', width: 5, align: 'center' },
-      { key: 'name', label: 'Наименование', width: 26 },
+      // Система у каждой строки: в одном заказе бывают окна разных систем,
+      // и закупщик должен видеть, к какому производству относится материал.
+      { key: 'system', label: 'Система', width: 14, size: 8 },
+      { key: 'name', label: 'Наименование', width: 21 },
       // Код и артикул — кеглем мельче: коды номенклатуры это 11–12 знаков
       // без пробелов, и при общем кегле они не влезали в колонку целиком
       // («PRDR00000…» вместо «PRDR0000022»). Обрезанный код бесполезен:
@@ -661,6 +693,7 @@ export function glassRows(order) {
         rows.push({
           n: String(n),
           pos: String(i + 1),
+          system: systemLabel(it),
           glass: l.name,
           panel: m.panel ?? '',
           size: m.width && m.height ? `${m.width}×${m.height}` : '',
@@ -689,7 +722,8 @@ export function renderGlassSpecificationPdf(order, opts = {}) {
     columns: [
       { key: 'n', label: '№', width: 4, align: 'center' },
       { key: 'pos', label: 'Изд.', width: 5, align: 'center' },
-      { key: 'glass', label: 'Стеклопакет', width: 30 },
+      { key: 'system', label: 'Система', width: 14, size: 8 },
+      { key: 'glass', label: 'Стеклопакет', width: 24 },
       { key: 'panel', label: 'Створка', width: 9 },
       { key: 'size', label: 'Размер, мм', width: 12, align: 'center' },
       { key: 'area', label: 'Площадь, м²', width: 10, align: 'right' },

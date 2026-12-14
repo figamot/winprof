@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=351';
+import { normalizeRule } from './cnnRules.js?v=352';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=351';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=351';
+} from './schemaBuilder.js?v=352';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=352';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=351';
+} from './elementSpec.js?v=352';
 
 const state = {
   catalog: null,
@@ -284,6 +284,9 @@ const ICON_PATHS = {
   // Стрелка назад — «восстановить из архива» / «вернуть в черновик»
   restore: '<path d="M2.5 6.5h7a3.5 3.5 0 0 1 0 7H6"/>'
     + '<path d="M5.5 3L2.5 6.5 5.5 10"/>',
+  // Звенья цепи — «скопировать постоянную ссылку» на заказ или окно
+  link: '<path d="M6.4 9.6a2.4 2.4 0 0 1 0-3.4l1.8-1.8a2.4 2.4 0 0 1 3.4 3.4l-.8.8"/>'
+    + '<path d="M9.6 6.4a2.4 2.4 0 0 1 0 3.4l-1.8 1.8a2.4 2.4 0 0 1-3.4-3.4l.8-.8"/>',
   // Черновик — лист с карандашом (заказ ещё правится)
   draft: '<path d="M9 1.5H3.5A1.5 1.5 0 0 0 2 3v10a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 14 13V6.5"/>'
     + '<path d="M12 1.5l2.5 2.5-6 6-3 .5.5-3 6-6z"/>',
@@ -6507,6 +6510,51 @@ function itemFurnCell(order, item, canEdit) {
   return cell;
 }
 
+/**
+ * Скопировать ссылку в буфер обмена.
+ *
+ * navigator.clipboard работает только в защищённом контексте (https или
+ * localhost). Программа ставится и на обычный http в локальной сети, поэтому
+ * нужен запасной путь через скрытое поле и execCommand — иначе кнопка молча
+ * не работала бы там, где она нужнее всего.
+ *
+ * @param {string} url — полный адрес
+ * @param {string} what — что копируем, для сообщения («заказ», «окно»)
+ */
+async function copyLink(url, what = 'ссылка') {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(url);
+    } else {
+      const ta = el('textarea', { style: 'position:fixed;left:-9999px;top:0' });
+      ta.value = url;
+      document.body.append(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast(`Ссылка на ${what} скопирована: ${url}`);
+  } catch (e) {
+    // Не смогли скопировать — показываем адрес, чтобы его можно было
+    // выделить руками. Молчать нельзя: пользователь решит, что скопировалось.
+    window.prompt(`Ссылка на ${what} — скопируйте вручную:`, url);
+  }
+}
+
+/**
+ * Постоянная ссылка на заказ или на окно.
+ *
+ * Адрес строится от текущего origin: программа живёт и на localhost, и на
+ * сервере в сети, а ссылка должна открываться у того, кому её передали.
+ */
+function orderLink(uid) {
+  return `${location.origin}${location.pathname}?order=${encodeURIComponent(uid)}`;
+}
+
+function itemLink(uid) {
+  return `${location.origin}${location.pathname}?item=${encodeURIComponent(uid)}`;
+}
+
 function renderOrderDetail(o) {
   $('#order-title').textContent = `Заказ ${o.number}`;
   // Запоминаем открытый заказ целиком: кнопке «Новое изделие» нужен его
@@ -6522,7 +6570,8 @@ function renderOrderDetail(o) {
 
   box.append(el('p', { class: 'muted' },
     `Клиент: ${o.customer ?? '—'} · Статус: `, statusBadge(o.status),
-    ` · Создан: ${new Date(o.createdAt).toLocaleString('ru-RU')}`));
+    ` · Создан: ${new Date(o.createdAt).toLocaleString('ru-RU')}`,
+    o.createdBy ? ` · Завёл: ${o.createdBy}` : ''));
 
   if (locked) {
     box.append(el('p', { class: 'locked-note' },
@@ -6538,6 +6587,10 @@ function renderOrderDetail(o) {
   const table = el('table', { class: 'data order-items' });
   table.append(el('tr', {},
     el('th', {}, '№'), el('th', {}, 'Эскиз'), el('th', {}, 'Позиция'),
+    // Система — только для чтения. Менять её из карточки нельзя: от неё
+    // зависят размеры профилей и состав спецификации, то есть изделие
+    // пришлось бы пересчитывать. Система выбирается в конструкторе.
+    el('th', { class: 'col-system' }, 'Система'),
     el('th', { class: 'col-colors' }, 'Цвет снаружи / изнутри'),
     el('th', { class: 'col-furn' }, 'Тип фурнитуры'),
     el('th', { class: 'num' }, 'Габарит, мм'), el('th', { class: 'num' }, 'Площадь, м²'),
@@ -6560,6 +6613,14 @@ function renderOrderDetail(o) {
       () => openItemInBuilder(o, it),
       { disabled: !hasSchema },
     ));
+
+    // Постоянная ссылка на это окно: /?item=<uid> открывает его в
+    // конструкторе. Доступна всем, у кого есть доступ к заказу, — это
+    // способ передать конкретное окно коллеге, не описывая его словами.
+    if (it.uid) {
+      actions.append(iconButton('link', 'Скопировать ссылку на это окно',
+        () => copyLink(itemLink(it.uid), 'окно')));
+    }
 
     if (isManager) {
       // Копирование разрешено и в закрытом заказе: копия уходит в новый
@@ -6636,6 +6697,8 @@ function renderOrderDetail(o) {
         // Плашка «Есть ошибки» рядом: проблемное окно видно в списке сразу,
         // без открытия конструктора.
         itemErrors.count ? itemErrorsBadge(itemErrors) : null),
+      el('td', { class: 'item-system', title: 'Система производства — меняется только в конструкторе' },
+        it.systemName || el('span', { class: 'muted' }, '—')),
       itemColorsCell(o, it, canEdit),
       itemFurnCell(o, it, canEdit),
       el('td', { class: 'num' }, `${it.width}×${it.height}`),
@@ -6964,6 +7027,7 @@ function switchTab(name) {
   document.querySelector('main')?.classList.toggle('builder-full', name === 'builder');
   if (name === 'orders') loadOrders().catch((e) => toast(e.message, true));
   if (name === 'audit') loadAudit().catch((e) => toast(e.message, true));
+  if (name === 'users') loadUserList().catch((e) => toast(e.message, true));
   if (name === 'catalog') initMaterialsTab().catch((e) => toast(e.message, true));
 }
 
@@ -7591,6 +7655,167 @@ async function switchBuilderSystem(systemId) {
     } else {
       toast(`Система: ${sys?.name ?? systemId}`);
     }
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+//  ПОЛЬЗОВАТЕЛИ
+// ══════════════════════════════════════════════════════════════════════
+
+/**
+ * Названия ролей для интерфейса.
+ *
+ * Роли в базе — латиницей (admin/manager/viewer), это машинные значения.
+ * Человеку показываем русские слова: «администратор», а не «admin».
+ */
+const ROLE_LABELS = {
+  admin: 'администратор',
+  manager: 'менеджер',
+  viewer: 'наблюдатель',
+};
+
+let userCache = [];
+
+async function loadUserList() {
+  const data = await api('/api/users');
+  userCache = data.users ?? [];
+  renderUserList();
+}
+
+function renderUserList() {
+  const box = $('#user-list');
+  if (!box) return;
+  if (!userCache.length) {
+    box.replaceChildren(el('p', { class: 'muted' }, 'Пользователей нет.'));
+    return;
+  }
+  const table = el('table', { class: 'data mat-table' });
+  table.append(el('tr', {},
+    el('th', {}, 'Логин'),
+    el('th', {}, 'Имя'),
+    el('th', {}, 'Роль'),
+    el('th', {}, 'Состояние'),
+    el('th', {}, 'Создан'),
+    el('th', {}, ''),
+  ));
+  for (const u of userCache) {
+    // Свою учётную запись не даём деактивировать или разжаловать кнопкой:
+    // администратор иначе закрыл бы себе доступ в этот же раздел. Сервер
+    // тоже это запрещает, но кнопку лучше не показывать вовсе.
+    const self = u.id === state.user?.id;
+    const actions = el('td', { class: 'mat-actions' },
+      el('button', { class: 'ghost', title: 'Изменить пользователя', onclick: () => openUserForm(u) }, '✎'),
+      el('button', {
+        class: 'ghost' + (u.active ? ' danger' : ''),
+        title: u.active ? 'Запретить вход' : 'Разрешить вход',
+        disabled: self ? 'disabled' : null,
+        onclick: () => toggleUserActive(u),
+      }, u.active ? '⊘' : '✓'),
+    );
+    table.append(el('tr', {},
+      el('td', {}, el('strong', {}, u.login), self ? el('span', { class: 'system-badge' }, ' это вы') : null),
+      el('td', {}, u.name || '—'),
+      el('td', {}, ROLE_LABELS[u.role] ?? u.role),
+      el('td', {}, u.active
+        ? el('span', { class: 'user-state-ok' }, 'вход разрешён')
+        : el('span', { class: 'user-state-off' }, 'вход запрещён')),
+      el('td', { class: 'muted' }, u.createdAt ? new Date(u.createdAt).toLocaleDateString('ru-RU') : '—'),
+      actions,
+    ));
+  }
+  box.replaceChildren(table);
+}
+
+/**
+ * Форма создания и правки пользователя.
+ *
+ * Пароль при создании обязателен, при правке — нет: смена роли не должна
+ * требовать придумывать новый пароль. Пустое поле при правке означает
+ * «оставить прежний».
+ */
+function openUserForm(user = null) {
+  const wrap = $('#user-form-wrap');
+  if (!wrap) return;
+  const isNew = !user;
+
+  const loginInput = el('input', {
+    type: 'text', name: 'login', value: user?.login ?? '',
+    required: 'required', autocomplete: 'off',
+    ...(isNew ? {} : { disabled: 'disabled' }),
+  });
+  const nameInput = el('input', { type: 'text', name: 'name', value: user?.name ?? '' });
+  const roleSel = el('select', { name: 'role' },
+    ...Object.entries(ROLE_LABELS).map(([code, label]) =>
+      el('option', { value: code, ...((user?.role ?? 'manager') === code ? { selected: 'selected' } : {}) }, label)),
+  );
+  const pwdInput = el('input', {
+    type: 'password', name: 'password', autocomplete: 'new-password',
+    minlength: '8', ...(isNew ? { required: 'required' } : {}),
+    placeholder: isNew ? 'не короче 8 символов' : 'оставьте пустым, чтобы не менять',
+  });
+  const activeInput = el('input', { type: 'checkbox', ...((user?.active ?? true) ? { checked: 'checked' } : {}) });
+
+  const form = el('form', { class: 'mat-form' },
+    el('h3', {}, isNew ? 'Новый пользователь' : `Пользователь «${user.login}»`),
+    el('div', { class: 'mat-form-grid' },
+      el('label', {}, 'Логин *', loginInput),
+      el('label', {}, 'Имя', nameInput),
+      el('label', {}, 'Роль', roleSel),
+      el('label', {}, isNew ? 'Пароль *' : 'Новый пароль', pwdInput),
+      el('label', { class: 'mat-check mat-form-wide' }, activeInput, ' Вход разрешён'),
+    ),
+    !isNew ? el('p', { class: 'muted' },
+      'Логин менять нельзя: по нему пользователь входит, и он записан автором '
+      + 'в уже созданных заказах.') : null,
+    el('div', { class: 'actions' },
+      el('button', { class: 'primary', type: 'submit' }, isNew ? 'Создать' : 'Сохранить'),
+      el('button', { class: 'ghost', type: 'button', onclick: () => { wrap.hidden = true; wrap.replaceChildren(); } }, 'Отмена'),
+    ),
+  );
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const body = {
+      name: nameInput.value.trim(),
+      role: roleSel.value,
+      active: activeInput.checked,
+    };
+    if (pwdInput.value) body.password = pwdInput.value;
+    try {
+      if (isNew) {
+        await api('/api/users', {
+          method: 'POST',
+          body: { ...body, login: loginInput.value.trim() },
+        });
+        toast(`Пользователь «${loginInput.value.trim()}» создан`);
+      } else {
+        await api(`/api/users/${user.id}`, { method: 'PUT', body });
+        toast(`Пользователь «${user.login}» сохранён`);
+      }
+      wrap.hidden = true;
+      wrap.replaceChildren();
+      await loadUserList();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+
+  wrap.replaceChildren(form);
+  wrap.hidden = false;
+  (isNew ? loginInput : nameInput).focus();
+}
+
+/** Запретить или разрешить вход пользователю. */
+async function toggleUserActive(user) {
+  const next = !user.active;
+  if (!next && !window.confirm(`Запретить вход пользователю «${user.login}»?\n\n`
+    + 'Его открытые сессии закроются, заказы останутся.')) return;
+  try {
+    await api(`/api/users/${user.id}`, { method: 'PUT', body: { active: next } });
+    toast(next ? `Вход для «${user.login}» разрешён` : `Вход для «${user.login}» запрещён`);
+    await loadUserList();
   } catch (e) {
     toast(e.message, true);
   }
@@ -8493,6 +8718,28 @@ function bind() {
   });
   $('#btn-refresh-orders').addEventListener('click', () => loadOrders().catch((e) => toast(e.message, true)));
   $('#btn-refresh-audit').addEventListener('click', () => loadAudit().catch((e) => toast(e.message, true)));
+  // Пользователи: завести нового и обновить список.
+  $('#btn-user-new')?.addEventListener('click', () => openUserForm(null));
+  $('#btn-refresh-users')?.addEventListener('click', () => loadUserList().catch((e) => toast(e.message, true)));
+  // Свой пароль. Отдельная форма, а не карточка пользователя: свой пароль
+  // меняет любой, чужой — только администратор.
+  $('#own-password-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/auth/password', {
+        method: 'POST',
+        body: {
+          currentPassword: $('#own-pwd-current').value,
+          newPassword: $('#own-pwd-new').value,
+        },
+      });
+      $('#own-pwd-current').value = '';
+      $('#own-pwd-new').value = '';
+      toast('Пароль изменён. Вход на других устройствах закрыт.');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
   // Обмен данными: заказ целиком (со схемами) и база материалов.
   $('#btn-import-order').addEventListener('click', importOrderFile);
   $('#btn-mat-export').addEventListener('click', () => downloadByLink('/api/materials/export.json'));
@@ -8504,6 +8751,16 @@ function bind() {
   $('#btn-constructive-import').addEventListener('click', importConstructiveFile);
 
   $('#btn-close-order').addEventListener('click', () => { $('#order-detail-card').hidden = true; });
+  // Ссылка на открытый заказ. uid берём из state.orderDetail: он приходит с
+  // сервера вместе с заказом, отдельный запрос не нужен.
+  $('#btn-order-link')?.addEventListener('click', () => {
+    const uid = state.orderDetail?.uid;
+    if (!uid) {
+      toast('У этого заказа нет постоянной ссылки: он сохранён до появления ссылок', true);
+      return;
+    }
+    copyLink(orderLink(uid), 'заказ');
+  });
   // Новое изделие в открытом заказе: конструктор с пустым шаблоном, но
   // контекст заказа сохраняется — «Сохранить» добавит окно именно в него.
   $('#btn-new-item').addEventListener('click', () => {
@@ -8605,6 +8862,46 @@ async function loadCnnRules() {
   return state.cnnRules;
 }
 
+/**
+ * Открыть то, на что указывает ссылка в адресной строке.
+ *
+ * Два вида постоянных адресов:
+ *   ?order=<uid> — заказ: открываем вкладку «Заказы» и карточку заказа;
+ *   ?item=<uid>  — окно: сразу открываем его в конструкторе, ведь ссылку
+ *                  дают именно чтобы посмотреть или поправить это изделие.
+ *
+ * Адрес после открытия не чистим: если страницу перезагрузят, ссылка должна
+ * сработать снова. Пользователь уходит из ссылки обычной навигацией.
+ */
+async function handleDeepLink() {
+  const params = new URLSearchParams(location.search);
+  const orderUid = params.get('order');
+  const itemUid = params.get('item');
+  if (!orderUid && !itemUid) return;
+  try {
+    if (itemUid) {
+      const data = await api(`/api/items/by-uid/${encodeURIComponent(itemUid)}`);
+      // Карточку заказа тоже показываем: из неё видно, в каком заказе окно,
+      // и кнопка «Сохранить» в конструкторе обновит именно эту позицию.
+      renderOrderDetail(data.order);
+      state.orderDetailNumber = data.order.number;
+      const it = data.order.items.find((x) => x.id === data.itemId);
+      if (!it) {
+        toast('Ссылка устарела: это окно больше не входит в заказ', true);
+        return;
+      }
+      await openItemInBuilder(data.order, it);
+      toast(`Открыто окно «${it.name}» из заказа ${data.order.number}`);
+      return;
+    }
+    const data = await api(`/api/orders/by-uid/${encodeURIComponent(orderUid)}`);
+    switchTab('orders');
+    await showOrder(data.order.number);
+  } catch (e) {
+    toast(`Ссылка не открылась: ${e.message}`, true);
+  }
+}
+
 async function enterApp(user) {
   await loadCnnRules();
   await loadDefaultMaterials();
@@ -8650,6 +8947,9 @@ async function enterApp(user) {
       });
       state.builder.resizeObs.observe(wrap);
     }
+    // Ссылка ?order=/?item= открывается последней: к этому моменту загружены
+    // каталог, системы и настройки конструктива — без них окно не построить.
+    await handleDeepLink();
   } catch (e) {
     setStatus('ошибка');
     toast(`Не удалось загрузить справочники: ${e.message}`, true);

@@ -35,6 +35,7 @@ import { renderProposalPdf, renderSpecificationPdf, renderGlassSpecificationPdf 
 import { renderOrderCsv } from '../print/csv.js';
 import { parsePriceList } from '../import/priceList.js';
 import * as store from '../store/db.js';
+import { looksLikeUid } from '../store/uids.js';
 import { writeAudit } from '../store/db.js';
 import * as mat from '../store/materials.js';
 import * as colors from '../store/colors.js';
@@ -64,7 +65,7 @@ import {
 import {
   authenticate, createSession, getSession, destroySession, parseCookies,
   sessionCookie, clearCookie, roleAtLeast, SESSION_TTL_MS,
-  createUser, listUsers,
+  createUser, listUsers, updateUser, changeOwnPassword, getUserById, COOKIE_NAME,
 } from '../auth/auth.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1430,11 +1431,51 @@ export function collectSpecElements(geo, spec, schema, nameOf = null) {
  * каждой позиции отдельно, и «сколько всего саморезов» приходится складывать
  * вручную.
  */
-function orderWithSummary(order) {
+function orderWithSummary(order, db = null) {
+  // Название системы у каждой позиции.
+  //
+  // В заказе хранится только id системы (spec.system): название может
+  // измениться, и дублировать его в payload значит однажды показать старое.
+  // Но карточке заказа и отчётам нужно именно название — и запрещено
+  // менять систему из карточки, поэтому оно приходит готовым и только на
+  // чтение.
+  const withSystem = db ? attachSystemNames(db, order) : order;
+  return {
+    ...withSystem,
+    totalRub: fromCents(withSystem.total),
+    specSummary: aggregateOrderSpec(withSystem),
+  };
+}
+
+/**
+ * Проставить позициям заказа id и название системы.
+ *
+ * Одна выборка систем на весь заказ: у заказа из 20 окон не должно уходить
+ * 20 запросов в базу. Позиция без системы (старый заказ) получает систему по
+ * умолчанию — до появления систем все настройки были её, и карточка должна
+ * показывать то же, по чему изделие считалось.
+ */
+function attachSystemNames(db, order) {
+  let byId = new Map();
+  let defId = null;
+  try {
+    byId = new Map(listSystems(db).map((s) => [s.id, s.name]));
+    defId = defaultSystemId(db);
+  } catch {
+    // База без таблицы систем — карточка работает без колонки системы.
+    return order;
+  }
+  const nameOf = (sid) => byId.get(sid) ?? null;
   return {
     ...order,
-    totalRub: fromCents(order.total),
-    specSummary: aggregateOrderSpec(order),
+    items: (order.items ?? []).map((it) => {
+      // spec.system может быть id, артикулом или названием — resolveSystemId
+      // разбирает все три, поэтому сначала пробуем прямое совпадение (это
+      // обычный случай), и только потом разрешаем.
+      const raw = it.spec?.system ?? null;
+      const sid = (raw && byId.has(raw)) ? raw : (resolveSystemId(db, raw) ?? defId);
+      return { ...it, systemId: sid, systemName: nameOf(sid) };
+    }),
   };
 }
 
@@ -1690,7 +1731,7 @@ export function createServer(db) {
           details: { reason: body.reason ?? null, items: order.items.length },
         });
         const updated = store.getOrder(db, order.id);
-        return json(res, 200, { ok: true, order: orderWithSummary(updated) });
+        return json(res, 200, { ok: true, order: orderWithSummary(updated, db) });
       }
 
       // Вернуть заказ из архива
@@ -1707,7 +1748,7 @@ export function createServer(db) {
           actor: user.login, action: 'order.restore', entity: 'order', entityId: order.number,
         });
         const updated = store.getOrder(db, order.id);
-        return json(res, 200, { ok: true, order: orderWithSummary(updated) });
+        return json(res, 200, { ok: true, order: orderWithSummary(updated, db) });
       }
 
       // Смена статуса заказа: черновик ↔ согласовано ↔ в производство.
@@ -1737,7 +1778,7 @@ export function createServer(db) {
         return json(res, 200, {
           ok: true,
           changed,
-          order: orderWithSummary(updated),
+          order: orderWithSummary(updated, db),
         });
       }
 
@@ -1754,14 +1795,17 @@ export function createServer(db) {
         const id = store.tx(db, () => {
           const number = store.createOrder(db, {
             number: store.nextOrderNumber(db), customer: body.customer ?? null, note: body.note ?? null, total,
+            // Автор записи: без него многопользовательский режим не отличить
+            // от однопользовательского — не видно, кто завёл заказ.
+            createdBy: user.login,
           });
-          for (const p of prepared) store.addOrderItem(db, number, p.item);
+          for (const p of prepared) store.addOrderItem(db, number, { ...p.item, createdBy: user.login });
           return number;
         });
 
         const order = store.getOrder(db, id);
         writeAudit(db, { actor: user.login, action: 'order.create', entity: 'order', entityId: order.number, details: { total: order.total, items: order.items.length } });
-        return json(res, 201, { ok: true, order: orderWithSummary(order) });
+        return json(res, 201, { ok: true, order: orderWithSummary(order, db) });
       }
 
       // Добавить ещё одно окно в существующий заказ.
@@ -1779,7 +1823,7 @@ export function createServer(db) {
         const p = prepareOrderItem(db, body);
 
         store.tx(db, () => {
-          store.addOrderItem(db, order.id, p.item);
+          store.addOrderItem(db, order.id, { ...p.item, createdBy: user.login });
           store.recalcOrderTotal(db, order.id);
         });
 
@@ -1788,7 +1832,7 @@ export function createServer(db) {
           actor: user.login, action: 'order.item.add', entity: 'order', entityId: order.number,
           details: { name: p.item.name, width: p.item.width, height: p.item.height },
         });
-        return json(res, 201, { ok: true, order: orderWithSummary(updated) });
+        return json(res, 201, { ok: true, order: orderWithSummary(updated, db) });
       }
 
       // Заменить сохранённое окно результатом правки в конструкторе.
@@ -1830,7 +1874,7 @@ export function createServer(db) {
           actor: user.login, action: 'order.item.update', entity: 'order', entityId: order.number,
           details: { itemId, name: p.item.name, width: p.item.width, height: p.item.height },
         });
-        return json(res, 200, { ok: true, order: orderWithSummary(updated) });
+        return json(res, 200, { ok: true, order: orderWithSummary(updated, db) });
       }
 
       // Убрать окно из заказа
@@ -1854,7 +1898,7 @@ export function createServer(db) {
           actor: user.login, action: 'order.item.delete', entity: 'order', entityId: order.number,
           details: { itemId },
         });
-        return json(res, 200, { ok: true, order: orderWithSummary(updated) });
+        return json(res, 200, { ok: true, order: orderWithSummary(updated, db) });
       }
 
       // Правка позиции без замены окна целиком.
@@ -1998,7 +2042,7 @@ export function createServer(db) {
             furn: hasFurn ? (body.furn ?? null) : null,
           },
         });
-        return json(res, 200, { ok: true, order: orderWithSummary(updated) });
+        return json(res, 200, { ok: true, order: orderWithSummary(updated, db) });
       }
 
       // Копировать окно: в этот же заказ или в другой.
@@ -2031,6 +2075,7 @@ export function createServer(db) {
               customer: order.customer ?? null,
               note: `Копия окна из заказа ${order.number}`,
               status: 'draft',
+              createdBy: user.login,
             });
             const newId = store.copyOrderItem(db, order.id, itemId, id);
             store.recalcOrderTotal(db, id);
@@ -2046,8 +2091,8 @@ export function createServer(db) {
             ok: true,
             created: true,
             itemId: created.itemId,
-            order: orderWithSummary(fresh),
-            sourceOrder: orderWithSummary(order),
+            order: orderWithSummary(fresh, db),
+            sourceOrder: orderWithSummary(order, db),
           });
         }
 
@@ -2076,8 +2121,8 @@ export function createServer(db) {
         return json(res, 201, {
           ok: true,
           itemId: newId,
-          order: orderWithSummary(updatedTarget),
-          sourceOrder: orderWithSummary(updatedSource),
+          order: orderWithSummary(updatedTarget, db),
+          sourceOrder: orderWithSummary(updatedSource, db),
         });
       }
 
@@ -2104,6 +2149,46 @@ export function createServer(db) {
         });
         writeAudit(db, { actor: user.login, action: 'user.create', entity: 'user', entityId: created.login, details: { role: created.role } });
         return json(res, 201, { ok: true, user: created });
+      }
+
+      // Правка пользователя: имя, роль, активность, сброс пароля.
+      // Только администратор: иначе любой мог бы выдать себе роль.
+      const userMatch = /^\/api\/users\/(\d+)$/.exec(path);
+      if (method === 'PUT' && userMatch) {
+        requireRole('admin');
+        const id = Number(userMatch[1]);
+        const body = await readBody(req);
+        const updated = updateUser(db, id, {
+          name: body.name,
+          role: body.role,
+          active: body.active,
+          password: body.password || undefined,
+        });
+        writeAudit(db, {
+          actor: user.login, action: 'user.update', entity: 'user', entityId: updated.login,
+          details: {
+            role: updated.role,
+            active: updated.active,
+            passwordChanged: Boolean(body.password),
+          },
+        });
+        return json(res, 200, { ok: true, user: updated });
+      }
+
+      // Свой пароль: доступен любому вошедшему, старый пароль обязателен.
+      if (method === 'POST' && path === '/api/auth/password') {
+        const body = await readBody(req);
+        changeOwnPassword(db, user.id, {
+          currentPassword: body.currentPassword,
+          newPassword: body.newPassword,
+        });
+        writeAudit(db, { actor: user.login, action: 'user.password', entity: 'user', entityId: user.login });
+        // Сессии закрыты сменой пароля — выдаём новую текущему браузеру,
+        // иначе пользователь выкинул бы сам себя на экран входа.
+        destroySession(db, parseCookies(req.headers.cookie)[COOKIE_NAME]);
+        const fresh = createSession(db, user.id);
+        res.setHeader('Set-Cookie', sessionCookie(fresh.token, Math.floor(SESSION_TTL_MS / 1000)));
+        return json(res, 200, { ok: true });
       }
 
       // Импорт прайса из CSV (только администратор)
@@ -2504,7 +2589,7 @@ export function createServer(db) {
           skipped: result.skipped.length,
           before,
           after: updated.total,
-          order: orderWithSummary(updated),
+          order: orderWithSummary(updated, db),
         });
       }
 
@@ -2520,7 +2605,7 @@ export function createServer(db) {
         store.setOrderSections(db, found.id, body);
         writeAudit(db, { actor: user.login, action: 'order.sections', entity: 'order', entityId: found.number, details: { sections: Object.keys(body) } });
         const order = store.getOrder(db, found.id);
-        return json(res, 200, { ok: true, order: orderWithSummary(order) });
+        return json(res, 200, { ok: true, order: orderWithSummary(order, db) });
       }
 
       // Печатные формы и выгрузка заказа (блок 12)
@@ -2528,8 +2613,11 @@ export function createServer(db) {
       if (method === 'GET' && docMatch) {
         const key = decodeURIComponent(docMatch[1]);
         const kind = docMatch[2];
-        const order = store.getOrder(db, /^\d+$/.test(key) ? Number(key) : key);
-        if (!order) return fail(res, 404, 'not_found', `заказ "${key}" не найден`);
+        const raw = store.getOrder(db, /^\d+$/.test(key) ? Number(key) : key);
+        if (!raw) return fail(res, 404, 'not_found', `заказ "${key}" не найден`);
+        // Названия систем нужны всем печатным формам: в отчёте видно, по
+        // какой системе посчитано каждое окно. В заказе хранится только id.
+        const order = attachSystemNames(db, raw);
         if (kind === 'export.csv') {
           const csv = Buffer.from(renderOrderCsv(order), 'utf8');
           res.writeHead(200, {
@@ -2603,7 +2691,7 @@ export function createServer(db) {
         });
         return json(res, 201, {
           ok: true,
-          order: orderWithSummary(result.order),
+          order: orderWithSummary(result.order, db),
           number: result.number,
           renamed: result.renamed,
         });
@@ -2855,12 +2943,41 @@ export function createServer(db) {
         return json(res, 200, { ok: true, ...result });
       }
 
+      // Открытие по постоянной ссылке: /?order=<uid> и /?item=<uid>.
+      //
+      // Отдельные маршруты, а не «попробуем все ключи подряд»: uid — это
+      // 24 hex-символа, и он не должен случайно совпасть с номером заказа
+      // (номера вида OP-000066 под этот шаблон не подходят, но проверка
+      // формата всё равно нужна — иначе поиск по uid шёл бы по любому ключу).
+      const byUidMatch = /^\/api\/orders\/by-uid\/([^/]+)$/.exec(path);
+      if (method === 'GET' && byUidMatch) {
+        const uid = decodeURIComponent(byUidMatch[1]);
+        if (!looksLikeUid(uid)) return fail(res, 400, 'bad_request', 'uid должен быть 24 hex-символа');
+        const order = store.getOrderByUid(db, uid);
+        if (!order) return fail(res, 404, 'not_found', 'заказ по ссылке не найден');
+        return json(res, 200, { ok: true, order: orderWithSummary(order, db) });
+      }
+
+      const itemByUidMatch = /^\/api\/items\/by-uid\/([^/]+)$/.exec(path);
+      if (method === 'GET' && itemByUidMatch) {
+        const uid = decodeURIComponent(itemByUidMatch[1]);
+        if (!looksLikeUid(uid)) return fail(res, 400, 'bad_request', 'uid должен быть 24 hex-символа');
+        const found = store.getOrderItemByUid(db, uid);
+        if (!found) return fail(res, 404, 'not_found', 'изделие по ссылке не найдено');
+        return json(res, 200, {
+          ok: true,
+          order: orderWithSummary(found.order, db),
+          itemId: found.item.id,
+          index: found.index,
+        });
+      }
+
       const orderMatch = /^\/api\/orders\/([^/]+)$/.exec(path);
       if (method === 'GET' && orderMatch) {
         const key = decodeURIComponent(orderMatch[1]);
         const order = store.getOrder(db, /^\d+$/.test(key) ? Number(key) : key);
         if (!order) return fail(res, 404, 'not_found', `заказ "${key}" не найден`);
-        return json(res, 200, { ok: true, order: orderWithSummary(order) });
+        return json(res, 200, { ok: true, order: orderWithSummary(order, db) });
       }
 
       // === БАЗА НОМЕНКЛАТУРЫ МАТЕРИАЛОВ (заменяет справочники MDM) ===

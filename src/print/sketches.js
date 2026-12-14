@@ -392,6 +392,9 @@ export function itemDescription(item, index, furnNames = null) {
   return {
     index: index + 1,
     name: item?.name || '',
+    // Система производства: по ней видно, по каким профилям и фурнитуре
+    // посчитано именно это окно. Приходит с сервера готовым названием.
+    system: item?.systemName || null,
     colorOutside: nameOf('outside'),
     colorInside: nameOf('inside'),
     furniture: furn.length ? furn.join('; ') : 'не задана',

@@ -82,6 +82,95 @@ export function countUsers(db) {
   return db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
 }
 
+/**
+ * Сколько активных администраторов.
+ *
+ * Нужно, чтобы не остаться без управления: деактивировать или разжаловать
+ * последнего администратора — значит закрыть себе вход в раздел пользователей
+ * и лишиться возможности завести нового.
+ */
+function countActiveAdmins(db, exceptId = null) {
+  return db.prepare(
+    "SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND id <> ?",
+  ).get(exceptId ?? -1).n;
+}
+
+/**
+ * Изменить пользователя: имя, роль, активность, пароль.
+ *
+ * Пароль меняется только если передан: правка роли не должна требовать
+ * вводить пароль заново, а пустая строка не должна его обнулять.
+ *
+ * @returns {object} обновлённый пользователь
+ * @throws {Error} 400 — плохие данные, 404 — нет такого, 409 — последний админ
+ */
+export function updateUser(db, id, patch = {}) {
+  const current = getUserById(db, id);
+  if (!current) throw Object.assign(new Error('пользователь не найден'), { status: 404, code: 'not_found' });
+
+  const next = {
+    name: patch.name !== undefined ? String(patch.name).trim() || current.login : current.name,
+    role: patch.role !== undefined ? patch.role : current.role,
+    active: patch.active !== undefined ? Boolean(patch.active) : current.active,
+  };
+  if (!ROLES.includes(next.role)) {
+    throw Object.assign(new Error(`неизвестная роль "${next.role}"`), { status: 400, code: 'bad_role' });
+  }
+
+  // Защита от потери управления: если это был активный админ и он перестаёт
+  // быть активным админом, остальные должны остаться.
+  const wasAdmin = current.role === 'admin' && current.active;
+  const staysAdmin = next.role === 'admin' && next.active;
+  if (wasAdmin && !staysAdmin && countActiveAdmins(db, current.id) === 0) {
+    throw Object.assign(
+      new Error('это последний администратор: сначала назначьте другого'),
+      { status: 409, code: 'last_admin' },
+    );
+  }
+
+  db.prepare('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?')
+    .run(next.name, next.role, next.active ? 1 : 0, id);
+
+  if (patch.password) {
+    const err = validatePassword(patch.password);
+    if (err) throw Object.assign(new Error(err), { status: 400, code: 'weak_password' });
+    const { hash, salt } = hashPassword(patch.password);
+    db.prepare('UPDATE users SET pwd_hash = ?, pwd_salt = ? WHERE id = ?').run(hash, salt, id);
+    // Смена пароля закрывает все сессии этого пользователя: иначе на чужом
+    // компьютере остался бы открытый вход со старым паролем.
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+  }
+  return getUserById(db, id);
+}
+
+/**
+ * Сменить свой пароль.
+ *
+ * Отдельно от updateUser: свой пароль меняет любой пользователь, а чужой —
+ * только администратор. Старый пароль обязателен: иначе забытый открытый
+ * компьютер превращается в захват учётной записи.
+ */
+export function changeOwnPassword(db, id, { currentPassword, newPassword }) {
+  const row = db.prepare('SELECT pwd_hash, pwd_salt FROM users WHERE id = ?').get(id);
+  if (!row) throw Object.assign(new Error('пользователь не найден'), { status: 404, code: 'not_found' });
+  if (!verifyPassword(currentPassword, row.pwd_hash, row.pwd_salt)) {
+    throw Object.assign(new Error('текущий пароль неверен'), { status: 403, code: 'bad_password' });
+  }
+  const err = validatePassword(newPassword);
+  if (err) throw Object.assign(new Error(err), { status: 400, code: 'weak_password' });
+  const { hash, salt } = hashPassword(newPassword);
+  db.prepare('UPDATE users SET pwd_hash = ?, pwd_salt = ? WHERE id = ?').run(hash, salt, id);
+  return true;
+}
+
+/**
+ * Пользователь по id сессии — для маршрутов «свой профиль».
+ */
+export function requireUser(db, user) {
+  if (!user?.id) throw Object.assign(new Error('нужен вход'), { status: 401, code: 'unauthorized' });
+  return getUserById(db, user.id);
+}
+
 // ─── Сессии ──────────────────────────────────────────────────────────
 
 export function createSession(db, userId) {

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ОкнаПрофи — расчёт и заказ окон</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='4' width='24' height='24' fill='%23e8f0f9' stroke='%23233348' stroke-width='2'/><line x1='16' y1='4' x2='16' y2='28' stroke='%23233348' stroke-width='2'/></svg>">
-  <link rel="stylesheet" href="/style.css?v=351">
+  <link rel="stylesheet" href="/style.css?v=352">
 </head>
 <body>
   <header class="topbar">
@@ -24,6 +24,9 @@
       <button class="tab" data-tab="orders" role="tab">Заказы</button>
       <button class="tab" data-tab="catalog" role="tab">Материалы</button>
       <button class="tab admin-only" data-tab="audit" role="tab" hidden>Журнал</button>
+      <!-- Пользователи — только администратору: он заводит учётные записи
+           и выдаёт роли. Остальным вкладка не видна и не нужна. -->
+      <button class="tab admin-only" data-tab="users" role="tab" hidden>Пользователи</button>
     </nav>
     <div class="status" id="status">готово</div>
     <div class="user-box" id="user-box" hidden>
@@ -189,6 +192,10 @@
         <div class="card-head">
           <h2 id="order-title">Заказ</h2>
           <div class="card-head-actions">
+            <!-- Постоянная ссылка на заказ: /?order=<uid>. Адрес не меняется
+                 от переименования и работает у любого, кому его передали. -->
+            <button class="ghost" id="btn-order-link"
+              title="Скопировать постоянную ссылку на этот заказ">Ссылка на заказ</button>
             <button class="primary" id="btn-new-item">Новое изделие</button>
             <button class="ghost" id="btn-close-order">Закрыть</button>
           </div>
@@ -205,6 +212,45 @@
           <button class="ghost" id="btn-refresh-audit">Обновить</button>
         </div>
         <div id="audit-list"></div>
+      </div>
+    </section>
+
+    <!-- ================= ПОЛЬЗОВАТЕЛИ ================= -->
+    <section class="panel" id="tab-users">
+      <div class="card">
+        <div class="card-head">
+          <h2>Пользователи</h2>
+          <div class="card-head-actions">
+            <button class="primary" id="btn-user-new">+ Новый пользователь</button>
+            <button class="ghost" id="btn-refresh-users">Обновить</button>
+          </div>
+        </div>
+        <p class="muted mat-hint">
+          У каждого своя учётная запись и своя сессия: вход в одном браузере не
+          мешает другому. Роли: <b>администратор</b> — всё, включая пользователей
+          и справочники; <b>менеджер</b> — заказы и материалы; <b>наблюдатель</b> —
+          только просмотр и печать.
+        </p>
+        <div id="user-form-wrap" hidden></div>
+        <div id="user-list"></div>
+        <div class="card-head" style="margin-top:18px">
+          <h2>Свой пароль</h2>
+        </div>
+        <form class="mat-form" id="own-password-form">
+          <div class="mat-row">
+            <label>Текущий пароль
+              <input type="password" id="own-pwd-current" autocomplete="current-password" required>
+            </label>
+            <label>Новый пароль
+              <input type="password" id="own-pwd-new" autocomplete="new-password" minlength="8" required>
+            </label>
+          </div>
+          <p class="muted mat-hint">Не короче 8 символов. Смена пароля закрывает
+            вход на других устройствах.</p>
+          <div class="actions">
+            <button class="primary" type="submit">Сменить пароль</button>
+          </div>
+        </form>
       </div>
     </section>
 
@@ -340,6 +386,6 @@
   </main>
 
   <div class="toast" id="toast" hidden></div>
-  <script type="module" src="/app.js?v=351"></script>
+  <script type="module" src="/app.js?v=352"></script>
 </body>
 </html>
