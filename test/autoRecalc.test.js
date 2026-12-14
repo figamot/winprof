@@ -47,7 +47,9 @@ test('автопересчёт: конструктив пересчитывае�
   const start = SERVER.indexOf("method === 'PUT' && path === '/api/constructive'");
   assert.ok(start > 0, 'обработчик найден');
   const block = SERVER.slice(start, SERVER.indexOf("path === '/api/palettes'", start));
-  assert.match(block, /recalcDrafts\(db\)/, 'вызван пересчёт');
+  // Пересчёт идёт по системе: у каждой свои размеры профилей, и правка
+  // конструктива ПВХ не должна менять деревянные заказы.
+  assert.match(block, /recalcDrafts\(db, systemId\)/, 'вызван пересчёт этой системы');
   assert.match(block, /saved, recalc/, 'результат возвращается клиенту');
 });
 

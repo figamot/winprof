@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=350';
+import { normalizeRule } from './cnnRules.js?v=351';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=350';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=350';
+} from './schemaBuilder.js?v=351';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=351';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=350';
+} from './elementSpec.js?v=351';
 
 const state = {
   catalog: null,
@@ -59,6 +59,7 @@ const state = {
     width: 1400,
     height: 1400,
     systemRef: '',
+    systemApplied: null, // чьи настройки конструктива применены к движку
     colorRef: '',
     schema: null,     // дерево контуров + профили
     selectedCnstr: null, // выбранный контур
@@ -1126,15 +1127,32 @@ function renderVisualSettings() {
 }
 
 /** Загрузить размеры конструктива и цвета слоёв с сервера (если сохранены). */
+/**
+ * Вернуть настройки конструктива к дефолтам движка.
+ *
+ * Нужен перед загрузкой настроек системы: `setConstructive` и родственные
+ * функции обновляют только пришедшие ключи, поэтому без сброса значения
+ * одной системы доставались бы следующей.
+ */
+function resetConstructiveState() {
+  resetConstructive();
+  resetVisual();
+  resetSizeOptions();
+  resetCornerOptions();
+  resetOnlayOutlineOptions();
+  resetColors();
+}
+
 async function loadConstructive(systemId = null) {
+  // Сброс до запроса: иначе значения протекают между системами (set… обновляет
+  // только пришедшие ключи), а при ошибке движок остался бы на чужой системе.
+  resetConstructiveState();
   try {
-    // Настройки принадлежат системе: у ПВХ и дерева разные ширины профилей.
     // Без параметра сервер отдаёт систему по умолчанию.
     const qs = systemId ? `?system=${encodeURIComponent(systemId)}` : '';
     const data = await api('/api/constructive' + qs);
     const values = data.values || {};
-    // Настройки визуализации хранятся в той же таблице (числа), но живут
-    // отдельным состоянием: это множители, а не размеры в мм.
+    // Множители объёма — числа в той же таблице, но отдельное состояние.
     const visual = {};
     const dims = {};
     const size = {};
@@ -1149,11 +1167,8 @@ async function loadConstructive(systemId = null) {
     }
     if (Object.keys(dims).length) setConstructive(dims);
     if (Object.keys(visual).length) setVisual(visual);
-    // Габарит и площадь — правило расчёта, а не размер профиля
     if (Object.keys(size).length) setSizeOptions(size);
-    // Соединение углов — тоже правило расчёта
     if (Object.keys(corners).length) setCornerOptions(corners);
-    // Показ контура накладок — настройка отображения
     if (Object.keys(outline).length) setOnlayOutlineOptions(outline);
     if (data.colors && Object.keys(data.colors).length) setColors(data.colors);
   } catch {
@@ -1174,9 +1189,14 @@ async function loadConstructive(systemId = null) {
 async function saveConstructive() {
   const st = $('#constructive-status');
   try {
+    // Система обязательна: без неё сервер записал бы правку в систему по
+    // умолчанию, и правка ПВХ незаметно меняла бы дерево.
+    const systemId = state.builder.systemRef;
+    if (!systemId) throw new Error('система не выбрана');
     const res = await api('/api/constructive', {
       method: 'PUT',
       body: {
+        system: systemId,
         // Размеры и множители объёма — числа в одной таблице;
         // цвета и текстура — текст, отдельным блоком.
         values: {
@@ -1188,16 +1208,15 @@ async function saveConstructive() {
     });
     constructiveDirty = false;
     if (st) st.textContent = 'Сохранено';
-    // Сервер пересчитывает черновики: размеры конструктива входят в расчёт,
-    // поэтому суммы в открытых заказах меняются сами. Сообщаем, сколько
-    // заказов затронуто, и обновляем список — иначе в нём остались бы старые
-    // суммы до следующей перезагрузки.
+    // Сервер пересчитывает черновики только этой системы: размеры входят в
+    // расчёт, суммы в открытых заказах меняются сами.
     const n = res?.recalc?.updated;
-    toast(n ? `Изменения конструктива сохранены, пересчитано заказов: ${n}` : 'Изменения конструктива сохранены');
+    const sysName = state.builder.systemName || systemId;
+    toast(n
+      ? `Конструктив «${sysName}» сохранён, пересчитано заказов: ${n}`
+      : `Конструктив «${sysName}» сохранён`);
     if (n) {
       loadOrders().catch(() => {});
-      // Открытая карточка заказа перерисовывается по свежим данным: в ней
-      // уже другие суммы и площади.
       const open = state.orderDetail;
       if (open) {
         api(`/api/orders/${encodeURIComponent(open.number)}`)
@@ -5483,7 +5502,7 @@ function indexOfItem(order, itemId) {
  * запоминаем заказ и позицию, чтобы «Сохранить» обновил именно это окно,
  * а не создал новый заказ.
  */
-function openItemInBuilder(order, item) {
+async function openItemInBuilder(order, item) {
   const schema = item?.spec?.schema;
   if (!schema || !Array.isArray(schema.constructions) || !schema.constructions.length) {
     toast('У этой позиции нет сохранённой схемы — открыть в конструкторе нельзя', true);
@@ -5509,7 +5528,19 @@ function openItemInBuilder(order, item) {
   // но сохранить результат нельзя. Запрет держим и в интерфейсе, и на
   // сервере — здесь он нужен, чтобы не довести пользователя до 409.
   state.builder.readonly = Boolean(order.readonly);
-  if (item.spec?.system) state.builder.systemRef = item.spec.system;
+  // Система позиции: у неё свои настройки конструктива и свой каталог. Если
+  // она отличается от той, что сейчас в панели, перезагружаем — иначе поля
+  // показывали бы размеры чужой системы, а «Сохранить» записал бы их в неё.
+  const itemSystem = item.spec?.system || state.defaultSystemId || state.builder.systemRef;
+  if (itemSystem && itemSystem !== state.builder.systemApplied) {
+    try {
+      await applyBuilderSystem(itemSystem, { force: true });
+    } catch (e) {
+      toast(`Не удалось применить систему «${itemSystem}»: ${e.message}`, true);
+    }
+  } else if (item.spec?.system) {
+    state.builder.systemRef = item.spec.system;
+  }
   if (item.spec?.color) state.builder.colorRef = item.spec.color;
   // Оформление изделия: цвет снаружи (накладки) и изнутри (дерево). В движке
   // цвета общие на всё окно, поэтому при открытии позиции их надо выставить —
@@ -7479,6 +7510,41 @@ async function removeSystem(system) {
 }
 
 /**
+ * Применить систему к конструктору: настройки, каталог, палитра, фурнитура.
+ *
+ * Отдельно от переключателя, потому что нужно ещё при открытии позиции
+ * заказа: у неё может быть другая система, чем та, что сейчас в панели.
+ * Без этого конструктив в панели оставался бы от прежней системы, и
+ * «Сохранить» записал бы его размеры в чужую систему.
+ *
+ * @param {string} systemId
+ * @param {{force?: boolean}} [opts] force — применить, даже если система та же
+ */
+async function applyBuilderSystem(systemId, opts = {}) {
+  if (!systemId) return;
+  if (!opts.force && state.builder.systemRef === systemId && state.builder.systemApplied === systemId) return;
+  const sys = systemCache.find((s) => s.id === systemId);
+  state.builder.systemRef = systemId;
+  state.builder.systemName = sys?.name ?? '';
+  // Селектор в панели — на выбранную систему: он и есть индикатор того,
+  // в какой системе сейчас считаем.
+  const sel = $('#tb-system-select');
+  if (sel && sel.value !== systemId) {
+    // Опции могли не содержать систему (список ещё не загружен) — добавим.
+    if (![...sel.options].some((o) => o.value === systemId)) {
+      sel.append(el('option', { value: systemId }, sys?.name ?? systemId));
+    }
+    sel.value = systemId;
+  }
+  await loadConstructive(systemId);
+  await loadBuilderData(systemId);
+  // Цвета и палитры — свои у каждой системы.
+  await loadCatalogForSystem(systemId);
+  state.builder.systemApplied = systemId;
+  updateCanvasCaption();
+}
+
+/**
  * Переключить систему в конструкторе.
  *
  * Вместе с системой меняется всё: настройки конструктива (ширины профилей,
@@ -7489,13 +7555,26 @@ async function removeSystem(system) {
 async function switchBuilderSystem(systemId) {
   if (!systemId) return;
   const sys = systemCache.find((s) => s.id === systemId);
-  state.builder.systemRef = systemId;
-  state.builder.systemName = sys?.name ?? '';
+  // Несохранённые правки конструктива относились к прежней системе. Молча
+  // потерять их нельзя: пользователь мог настроить размеры и забыть нажать
+  // «Сохранить».
+  if (constructiveDirty && state.builder.systemApplied
+      && state.builder.systemApplied !== systemId) {
+    const ok = window.confirm(
+      `В конструктиве есть несохранённые изменения (система «${state.builder.systemName || '—'}»).\n\n`
+      + `Переключиться на «${sys?.name ?? systemId}» и потерять их?`,
+    );
+    if (!ok) {
+      // Возвращаем селектор на прежнюю систему, иначе он показывал бы новую,
+      // а расчёт шёл бы по старой.
+      const sel = $('#tb-system-select');
+      if (sel && state.builder.systemApplied) sel.value = state.builder.systemApplied;
+      return;
+    }
+    constructiveDirty = false;
+  }
   try {
-    await loadConstructive(systemId);
-    await loadBuilderData(systemId);
-    // Цвета и палитры — свои у каждой системы.
-    await loadCatalogForSystem(systemId);
+    await applyBuilderSystem(systemId, { force: true });
     recalcCells();
     renderCanvas();
     renderSpecTable();
@@ -8536,6 +8615,10 @@ async function enterApp(user) {
     await loadSystemList();
   } catch { /* работаем с системой по умолчанию */ }
   await loadConstructive(state.builder.systemRef || null);
+  // Какие настройки сейчас в движке. По этому признаку видно, надо ли
+  // перезагружать конструктив при смене системы (и при открытии позиции
+  // заказа другой системы).
+  state.builder.systemApplied = state.builder.systemRef || null;
   await loadSpecifications();
   if (state.builder.selectedItem) renderItemProps(state.builder.selectedItem);
   state.user = user;

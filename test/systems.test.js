@@ -15,8 +15,11 @@
  */
 
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
+import * as coreEngine from '../src/core/schemaBuilder.js';
+import { applyConstructiveFromDb } from '../src/store/constructive.js';
 import { openDatabase, tx, getOrder } from '../src/store/db.js';
 import * as store from '../src/store/db.js';
 import * as mat from '../src/store/materials.js';
@@ -424,4 +427,113 @@ test('группы: удаление пустой группы', () => {
   assert.equal(r.detached, 0);
   assert.equal(mat.listMatGroups(db).some((x) => x.id === g.id), false);
   db.close();
+});
+
+// ─── Изоляция: движок один на процесс ──────────────────────────────────
+//
+// Это главная проверка требования «конструктив каждой системы свой».
+// Движок хранит настройки в модульном состоянии и переиспользуется всеми
+// расчётами: эскизы КП, предпросмотр, пересчёт заказов. Если перед
+// применением настроек системы не сбрасывать состояние, значения одной
+// системы достанутся следующей — и «конструктив общий» вернётся.
+
+test('изоляция: настройки одной системы не остаются в движке для другой', () => {
+  const db = openDatabase(':memory:');
+  seedConstructive(db, DEFAULT_SYSTEM_ID);
+  const pvh = createSystem(db, { name: 'ПВХ 70', copyFrom: DEFAULT_SYSTEM_ID }).system;
+  saveConstructive(db, pvh.id, { values: { frame: 70, sash: 60 } });
+
+  // Считаем дерево — движок получает 66/81
+  applyConstructiveFromDb(db, coreEngine, DEFAULT_SYSTEM_ID);
+  assert.equal(coreEngine.PROFILE_WIDTHS.frame, 66);
+
+  // Считаем ПВХ — движок должен получить 70/60, а не остаться на дереве
+  applyConstructiveFromDb(db, coreEngine, pvh.id);
+  assert.equal(coreEngine.PROFILE_WIDTHS.frame, 70, 'рама ПВХ');
+  assert.equal(coreEngine.PROFILE_WIDTHS.sash, 60, 'створка ПВХ');
+
+  // И обратно: дерево не должно унаследовать размеры ПВХ
+  applyConstructiveFromDb(db, coreEngine, DEFAULT_SYSTEM_ID);
+  assert.equal(coreEngine.PROFILE_WIDTHS.frame, 66, 'рама дерева вернулась');
+  assert.equal(coreEngine.PROFILE_WIDTHS.sash, 81, 'створка дерева вернулась');
+  db.close();
+});
+
+test('изоляция: ключ, которого у системы нет, берётся из дефолтов движка', () => {
+  // Система может не переопределять все ключи. Недостающие должны считаться
+  // по встроенному значению, а не по значению предыдущей системы — иначе
+  // «у ПВХ импост 118, потому что до него считали дерево».
+  const db = openDatabase(':memory:');
+  seedConstructive(db, DEFAULT_SYSTEM_ID);
+  // ПВХ без образца: своих настроек нет вообще
+  const pvh = createSystem(db, { name: 'ПВХ 70' }).system;
+
+  applyConstructiveFromDb(db, coreEngine, DEFAULT_SYSTEM_ID);
+  assert.equal(coreEngine.PROFILE_WIDTHS.impost, 80, 'импост дерева из базы');
+
+  applyConstructiveFromDb(db, coreEngine, pvh.id);
+  assert.equal(coreEngine.PROFILE_WIDTHS.impost, coreEngine.CONSTRUCTIVE_DEFAULTS.impost,
+    'у ПВХ импост дефолтный, а не унаследованный');
+  db.close();
+});
+
+test('изоляция: правка ПВХ не меняет расчёт дерева', () => {
+  // Сквозная проверка через расчёт геометрии: одно и то же окно в двух
+  // системах должно получать разные размеры профилей.
+  const db = openDatabase(':memory:');
+  seedConstructive(db, DEFAULT_SYSTEM_ID);
+  const pvh = createSystem(db, { name: 'ПВХ 70', copyFrom: DEFAULT_SYSTEM_ID }).system;
+  saveConstructive(db, pvh.id, { values: { frame: 70 } });
+
+  // Схема нужна полная: движок читает coordinates (элементы контура) и
+  // allElements. Пустая схема падает на cutsFor.
+  const schema = {
+    width: 1400, height: 1400,
+    constructions: [{ cnstr: 1, parent: 0, kind: 0, x: 0, y: 0, w: 1364, h: 1364 }],
+    coordinates: [
+      { cnstr: 1, elm: 1, elm_type: 'Рама', x1: 0, y1: 0, x2: 1364, y2: 1364 },
+    ],
+    allElements: [
+      { cnstr: 1, elm: 1, elm_type: 'Рама', x1: 0, y1: 0, x2: 1364, y2: 1364 },
+    ],
+  };
+
+  applyConstructiveFromDb(db, coreEngine, DEFAULT_SYSTEM_ID);
+  const woodGeo = coreEngine.buildGeometry(schema);
+  applyConstructiveFromDb(db, coreEngine, pvh.id);
+  const pvhGeo = coreEngine.buildGeometry(schema);
+
+  // Ширина профиля рамы входит в геометрию: у ПВХ рама шире — полость уже.
+  assert.notDeepEqual(woodGeo, pvhGeo, 'геометрия разных систем различается');
+
+  // А после возврата к дереву геометрия снова прежняя — движок не «запомнил»
+  // настройки ПВХ.
+  applyConstructiveFromDb(db, coreEngine, DEFAULT_SYSTEM_ID);
+  assert.deepEqual(coreEngine.buildGeometry(schema), woodGeo, 'дерево считается как раньше');
+  db.close();
+});
+
+test('изоляция: печать применяет систему каждой позиции', () => {
+  // В одном заказе могут быть изделия разных систем. Если применить настройки
+  // один раз на документ, эскиз ПВХ-окна напечатается по настройкам дерева.
+  const src = readFileSync(new URL('../src/print/documents.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('function sketchPages('));
+  // Применение внутри цикла по позициям, а не до него.
+  const loop = fn.indexOf('for (let i = 0; i < chunk.length');
+  const apply = fn.indexOf('applyConstructiveFromDb');
+  assert.ok(apply > 0, 'печать применяет настройки конструктива');
+  assert.ok(loop > 0, 'цикл по позициям найден');
+  assert.ok(apply > loop, 'применяет перед каждым эскизом, а не один раз');
+  assert.match(fn, /item\?\.spec\?\.system/, 'по системе позиции');
+});
+
+test('изоляция: пересчёт черновиков ограничен системой', () => {
+  // Правка конструктива ПВХ не должна трогать деревянные заказы: у них свои
+  // размеры, и пересчёт менял бы суммы и дату изменения без причины.
+  const src = readFileSync(new URL('../src/app/server.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('function recalcDrafts'));
+  const body = fn.slice(0, 1600);
+  assert.match(body, /systemId/, 'принимает систему');
+  assert.match(body, /resolveSystemId\(db, item\.spec\?\.system\)/, 'определяет систему позиции');
+  assert.match(body, /some\(/, 'отбирает заказы с позициями этой системы');
 });

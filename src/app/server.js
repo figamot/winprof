@@ -1246,13 +1246,28 @@ function recalcOrders(db, orders) {
 }
 
 /** Пересчитать все заказы в стадии «Черновик». */
-function recalcDrafts(db) {
+function recalcDrafts(db, systemId = null) {
   // listOrders не умеет фильтр по статусу — берём рабочий список и отбираем
   // черновики сами. Архивные уже исключены внутри listOrders.
-  const drafts = store.listOrders(db)
+  let drafts = store.listOrders(db)
     .filter((o) => o.status === 'draft' && !o.readonly)
     .map((o) => store.getOrder(db, o.id))
     .filter(Boolean);
+
+  // Только заказы этой системы.
+  //
+  // Настройки конструктива принадлежат системе, и правка ПВХ не должна
+  // трогать деревянные заказы — ни суммы, ни дату изменения. Пересчёт чужого
+  // заказа не только лишняя работа: он меняет updated_at и может подставить
+  // позиции другие размеры, если в позиции система не записана.
+  //
+  // Позиция без системы (старые заказы) считается по системе по умолчанию:
+  // до появления систем все настройки были её.
+  if (systemId) {
+    const defId = defaultSystemId(db);
+    const systemOf = (item) => resolveSystemId(db, item.spec?.system) ?? defId;
+    drafts = drafts.filter((o) => (o.items ?? []).some((it) => systemOf(it) === systemId));
+  }
   return { ...recalcOrders(db, drafts), orders: drafts.length };
 }
 
@@ -2165,7 +2180,9 @@ export function createServer(db) {
         // и пользователю пришлось бы жать «Обновить расчёт» в каждом заказе.
         let recalc = { updated: 0, orders: 0 };
         try {
-          recalc = recalcDrafts(db);
+          // Пересчитываем только заказы этой системы: у других систем свои
+          // размеры профилей, и их изделия от правки не меняются.
+          recalc = recalcDrafts(db, systemId);
         } catch (e) {
           console.warn('Не удалось пересчитать заказы после правки конструктива:', e.message);
         }
