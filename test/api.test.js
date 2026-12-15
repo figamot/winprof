@@ -256,8 +256,12 @@ test('статика: index.html и style.css отдаются', async () => {
     assert.equal(idx.status, 200);
     assert.match(idx.headers.get('content-type') ?? '', /text\/html/);
     assert.ok((await idx.text()).includes('ОкнаПрофи'));
+    // no-cache: после обновления сервера браузер не должен исполнять старый
+    // app.js/lib.js из кэша — иначе исправленная ошибка «не исправляется».
+    assert.match(idx.headers.get('cache-control') ?? '', /no-cache/, 'index.html не кэшируется намертво');
     const css = await call.fetch(`/style.css`);
     assert.equal(css.status, 200);
+    assert.match(css.headers.get('cache-control') ?? '', /no-cache/, 'статика перепроверяется');
   });
 });
 

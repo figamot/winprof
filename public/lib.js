@@ -1,9 +1,26 @@
 export async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: opts.body ? { 'content-type': 'application/json' } : {},
-    ...opts,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  const headers = { ...(opts.headers ?? {}) };
+  let body;
+  if (opts.body) {
+    headers['content-type'] = 'application/json';
+    const text = JSON.stringify(opts.body);
+    // Большое тело (импорт базы с фото) сжимаем: 20 МБ → ~10 МБ. Это вдвое
+    // меньше грузить по сети, и прокси на медленном канале не успевает
+    // оборвать запрос по таймауту. Браузеры без CompressionStream отправят
+    // несжатое — сервер принимает оба варианта.
+    if (text.length > 512 * 1024 && typeof CompressionStream === 'function') {
+      try {
+        const gz = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+        body = await new Response(gz).arrayBuffer();
+        headers['content-encoding'] = 'gzip';
+      } catch {
+        body = text;
+      }
+    } else {
+      body = text;
+    }
+  }
+  const res = await fetch(path, { ...opts, headers, body });
   const text = await res.text();
   let data;
   try { data = JSON.parse(text); } catch { data = { raw: text }; }
@@ -20,6 +37,14 @@ export async function api(path, opts = {}) {
       msg = 'файл слишком большой: его не принял веб-сервер перед приложением '
         + '(HTTP 413). Увеличьте client_max_body_size в настройках nginx '
         + '(в deploy/nginx-oknaprofi.conf это 160m) и перезагрузите его.';
+    } else if ([502, 503, 504].includes(res.status) && !data?.error?.message) {
+      // Прокси не дождался приложения: запрос мог ещё выполняться на сервере
+      // или оборваться по таймауту (долгий импорт на медленном диске).
+      // Говорим об этом прямо, чтобы пользователь проверил данные, а не
+      // повторял импорт вслепую.
+      msg = `веб-сервер перед приложением не дождался ответа (HTTP ${res.status}). `
+        + 'Возможно, запрос ещё выполняется на сервере или оборвался по таймауту '
+        + 'прокси. Проверьте, появились ли данные, прежде чем повторять импорт.';
     }
     // details несёт машинную причину (например, список непересчитанных
     // позиций) — без него интерфейс может показать только общий текст.

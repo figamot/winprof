@@ -1,6 +1,6 @@
 {
   "name": "oknaprofi",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Расчёт и заказ оконных изделий: справочники, конструктор, спецификация, цены, заказы, PDF",
   "type": "module",
   "private": true,

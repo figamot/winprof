@@ -20,7 +20,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 
+import { createServer } from '../src/app/server.js';
+import { createUser } from '../src/auth/auth.js';
 import { openDatabase, tx, getOrder, createOrder, addOrderItem, recalcOrderTotal } from '../src/store/db.js';
 import * as store from '../src/store/db.js';
 import {
@@ -447,6 +450,114 @@ test('обмен: повторный импорт не плодит дублей
   dst.close();
 });
 
+// ─── Скорость и атомарность импорта ────────────────────────────────────
+
+test('обмен: весь импорт — одна транзакция, вложенные — точки сохранения', () => {
+  // На медленном диске каждый COMMIT — это fsync. Когда разделы и заказы
+  // коммитились отдельно, импорт 79 заказов давал ~160 fsync и занимал
+  // 134 секунды: прокси рвал запрос по таймауту (503/504), хотя данные
+  // уже записались. Поэтому весь импорт должен идти одной транзакцией,
+  // а вложенные — точками сохранения (SAVEPOINT), без fsync.
+  const src = seedFull();
+  for (let i = 0; i < 4; i += 1) {
+    const oid = createOrder(src, { number: `OP-00020${i}`, customer: `Заказ ${i}`, total: 0 });
+    addOrderItem(src, oid, { productId: null, name: 'Окно', width: 1000, height: 1000, quantity: 1, unitPrice: 100, total: 100 });
+    recalcOrderTotal(src, oid);
+  }
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src)));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  const calls = { begin: 0, commit: 0, rollback: 0, savepoint: 0, release: 0 };
+  const origExec = dst.exec.bind(dst);
+  dst.exec = (sql) => {
+    const q = String(sql).trim().toUpperCase();
+    if (q === 'BEGIN') calls.begin += 1;
+    else if (q === 'COMMIT') calls.commit += 1;
+    else if (q === 'ROLLBACK') calls.rollback += 1;
+    else if (q.startsWith('SAVEPOINT')) calls.savepoint += 1;
+    else if (q.startsWith('RELEASE')) calls.release += 1;
+    return origExec(sql);
+  };
+
+  importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  assert.equal(calls.begin, 1, 'BEGIN ровно один на весь файл');
+  assert.equal(calls.commit, 1, 'COMMIT ровно один на весь файл');
+  assert.equal(calls.rollback, 0, 'откатов нет');
+  assert.ok(calls.savepoint >= 6, 'разделы импортируются через точки сохранения');
+  assert.equal(calls.savepoint, calls.release, 'каждая точка сохранения закрыта');
+  // В базе пять заказов файла (один из seedFull + четыре добавленных) —
+  // проверяем, что заказы вообще приехали.
+  assert.equal(bundle.data.orders.data.orders.length, 5);
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 5);
+  dst.close();
+});
+
+test('обмен: сбой в последнем разделе откатывает весь импорт', () => {
+  // Ошибка в заказах (последний раздел) не должна оставлять в базе
+  // материалы, системы и фурнитуру: иначе после сбоя база наполовину
+  // залита, и непонятно, что повторять.
+  const src = seedFull();
+  const oid2 = createOrder(src, { number: 'OP-000101', customer: 'Второй', total: 0 });
+  addOrderItem(src, oid2, { productId: null, name: 'Дверь', width: 900, height: 2000, quantity: 1, unitPrice: 50000, total: 50000 });
+  recalcOrderTotal(src, oid2);
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src)));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  let calls = 0;
+  // Второй заказ падает при создании — как будто диск отвалился на середине.
+  const failingStore = {
+    ...store,
+    createOrder: (...args) => {
+      calls += 1;
+      if (calls === 2) throw new Error('сбой записи заказа');
+      return store.createOrder(...args);
+    },
+  };
+  assert.throws(
+    () => importBackupBundle(dst, bundle, failingStore, { mode: 'replace' }),
+    /сбой записи заказа/,
+  );
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM mat_items').get().n, 0, 'материалы откатились');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM systems WHERE id = 'sys-a'").get().n, 0, 'системы откатились');
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM furn_sets').get().n, 0, 'фурнитура откатилась');
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 0, 'заказы откатились');
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n, 0, 'фото откатились');
+  dst.close();
+});
+
+test('транзакции: вложенный tx — точка сохранения, внешний откат отменяет всё', () => {
+  // Базовая гарантия, на которой держится единый импорт.
+  const db = openDatabase(':memory:');
+  const insGroup = (id) => db.prepare('INSERT INTO mat_groups (id, code, name) VALUES (?,?,?)').run(id, id, id);
+
+  tx(db, () => {
+    insGroup('g1');
+    try {
+      tx(db, () => {
+        insGroup('g2');
+        throw new Error('вложенный сбой');
+      });
+    } catch { /* ожидаемо: откатилась только вложенная точка */ }
+    insGroup('g3');
+  });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM mat_groups WHERE id IN ('g1','g3')").get().n, 2,
+    'внешняя транзакция закоммичена');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM mat_groups WHERE id = 'g2'").get().n, 0,
+    'вложенная точка откатилась');
+
+  // Ошибка во внешней транзакции отменяет и внешние, и вложенные записи.
+  assert.throws(() => tx(db, () => {
+    insGroup('g4');
+    tx(db, () => insGroup('g5'));
+    throw new Error('внешний сбой');
+  }), /внешний сбой/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM mat_groups WHERE id IN ('g4','g5')").get().n, 0,
+    'внешний откат отменил всё');
+  db.close();
+});
+
 // ─── Фото ──────────────────────────────────────────────────────────────
 
 test('фото: переносятся вместе с материалами и остаются главными', () => {
@@ -652,6 +763,117 @@ test('характеристики: в файле единого обмена т
   assert.ok(!('mat_values' in b.data.characteristics.data), 'значений в разделе характеристик нет');
   assert.ok(b.data.characteristics.data.mat_attrs.length >= 1);
   db.close();
+});
+
+// ─── Сжатие при передаче и таймауты прокси ─────────────────────────────
+
+test('обмен: импорт принимает gzip-тело, выгрузка отдаётся сжатой', async () => {
+  // 20 МБ импорта по медленному каналу — это долго; в gzip 10 МБ. Клиент
+  // (api() в public/lib.js) сжимает большие тела, сервер обязан принять.
+  // Выгрузка тоже сжимается, если клиент просит gzip.
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src)));
+  src.close();
+
+  const db = blankDb();
+  createUser(db, { login: 'admin', name: 'Администратор', role: 'admin', password: 'secret123' });
+  const server = createServer(db);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const login = await fetch(base + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ login: 'admin', password: 'secret123' }),
+    });
+    const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
+
+    const gz = gzipSync(Buffer.from(JSON.stringify({ ...bundle, mode: 'replace' }), 'utf8'));
+    const imp = await fetch(base + '/api/backup/import', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json', 'content-encoding': 'gzip' },
+      body: gz,
+    });
+    assert.equal(imp.status, 200, 'сжатый импорт принят');
+    const result = await imp.json();
+    assert.equal(result.ok, true);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mat_items').get().n, 2, 'материалы и цвет');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n, 1, 'фото доехало');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 1, 'заказ доехал');
+
+    const exp = await fetch(base + '/api/backup/export.json?sections=materials', {
+      headers: { cookie, 'accept-encoding': 'gzip' },
+    });
+    assert.equal(exp.status, 200);
+    assert.equal(exp.headers.get('content-encoding'), 'gzip', 'выгрузка сжата');
+    const got = await exp.json();
+    assert.equal(got.data.materials.data.mat_item_photos.length, 1, 'после распаковки фото на месте');
+
+    const plain = await fetch(base + '/api/backup/export.json?sections=materials', {
+      headers: { cookie, 'accept-encoding': 'identity' },
+    });
+    assert.equal(plain.status, 200);
+    assert.equal(plain.headers.get('content-encoding'), null, 'без сжатия, если клиент не просит');
+  } finally {
+    await new Promise((r) => server.close(r));
+    db.close();
+  }
+});
+
+test('обмен: битый gzip отклоняется понятной ошибкой, а не 500', async () => {
+  const db = blankDb();
+  createUser(db, { login: 'admin', name: 'Администратор', role: 'admin', password: 'secret123' });
+  const server = createServer(db);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const login = await fetch(base + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ login: 'admin', password: 'secret123' }),
+    });
+    const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
+    const res = await fetch(base + '/api/backup/import', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json', 'content-encoding': 'gzip' },
+      body: Buffer.from('это не gzip'),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.match(body.error.message, /gzip/i);
+  } finally {
+    await new Promise((r) => server.close(r));
+    db.close();
+  }
+});
+
+test('обмен: клиент сжимает большие тела и объясняет 502/503/504', () => {
+  // Прокси (Caddy/nginx) может оборвать долгий запрос: браузер увидит
+  // 502/503/504 без JSON. Пользователю нужно сказать, что импорт мог
+  // завершиться на сервере, и попросить проверить данные — иначе он
+  // повторяет импорт вслепую.
+  const lib = readFileSync(new URL('../public/lib.js', import.meta.url), 'utf8');
+  assert.match(lib, /CompressionStream\('gzip'\)/, 'клиент сжимает большое тело');
+  assert.match(lib, /headers\['content-encoding'\] = 'gzip'/, 'заголовок сжатия');
+  assert.match(lib, /\[502, 503, 504\]/, 'прокси-ошибки разобраны');
+  assert.match(lib, /Проверьте, появились ли данные/i, 'подсказка проверить данные');
+});
+
+test('обмен: у Caddy и compose хватает таймаутов на медленный импорт', () => {
+  // Импорт 79 заказов на медленном диске занимал 134 с; Caddy с таймаутом
+  // 120 с рвал запрос, и пользователь видел 503/504. Теперь импорт идёт
+  // одной транзакцией, но запас по времени в конфиге всё равно нужен.
+  const caddy = readFileSync(new URL('../deploy/Caddyfile', import.meta.url), 'utf8');
+  assert.match(caddy, /reverse_proxy app:3000/, 'проксирует на контейнер приложения');
+  assert.match(caddy, /write 600s/, 'таймаут записи не 120 с');
+  assert.match(caddy, /read_timeout 600s/, 'таймаут чтения ответа с запасом');
+  assert.match(caddy, /response_header_timeout 600s/, 'ожидание заголовков с запасом');
+
+  const compose = readFileSync(new URL('../deploy/docker-compose.yml', import.meta.url), 'utf8');
+  assert.match(compose, /^  app:/m, 'сервис приложения');
+  assert.match(compose, /^  caddy:/m, 'сервис Caddy');
+  assert.match(compose, /\/app\/data/, 'том для базы');
+  assert.match(compose, /Caddyfile/, 'конфиг Caddy подключён');
 });
 
 // ─── Маршруты и интерфейс ──────────────────────────────────────────────

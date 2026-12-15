@@ -146,15 +146,75 @@ export function openDatabase(path) {
   return db;
 }
 
-/** Утилита: транзакция */
-export function tx(db, fn) {
+// Счётчик точек сохранения: имя должно быть уникальным в пределах соединения.
+let savepointSeq = 0;
+// Запас на случай Node без db.isTransaction (свойство появилось в Node 24):
+// тогда вложенность считаем сами. Ручные BEGIN в других модулях сюда не
+// попадают, но и не вкладываются в tx.
+const txDepth = new WeakMap();
+
+/**
+ * Открыта ли транзакция на соединении.
+ *
+ * В node:sqlite есть db.isTransaction; им и пользуемся. Свой счётчик нужен
+ * только на старых сборках Node, где этого свойства ещё нет.
+ */
+export function inTransaction(db) {
+  if (typeof db.isTransaction === 'boolean') return db.isTransaction;
+  return (txDepth.get(db) ?? 0) > 0;
+}
+
+/**
+ * Начать работу в транзакции вручную: для длинных импортов, где тело удобнее
+ * держать в одном try/catch и звать commit()/rollback() явно.
+ *
+ * Если транзакция уже открыта, вместо BEGIN создаётся SAVEPOINT: SQLite не
+ * поддерживает вложенные BEGIN. Это нужно единому импорту: он идёт одной
+ * транзакцией (один fsync на весь файл), а разделы и заказы внутри неё
+ * открывают свои — через точки сохранения.
+ */
+export function beginWork(db) {
+  if (inTransaction(db)) {
+    const name = `sp_${++savepointSeq}`;
+    db.exec(`SAVEPOINT ${name}`);
+    return {
+      nested: true,
+      commit() { db.exec(`RELEASE ${name}`); },
+      rollback() {
+        db.exec(`ROLLBACK TO ${name}`);
+        db.exec(`RELEASE ${name}`);
+      },
+    };
+  }
   db.exec('BEGIN');
+  txDepth.set(db, 1);
+  return {
+    nested: false,
+    commit() { db.exec('COMMIT'); txDepth.set(db, 0); },
+    rollback() { db.exec('ROLLBACK'); txDepth.set(db, 0); },
+  };
+}
+
+/**
+ * Утилита: транзакция.
+ *
+ * Вложенный вызов не ошибка: он открывает точку сохранения. Раньше на
+ * вложенном tx падало «cannot start a transaction within a transaction» —
+ * из-за этого, например, табличные части заказа не переносились внутрь
+ * общей транзакции импорта.
+ */
+export function tx(db, fn) {
+  const work = beginWork(db);
   try {
     const result = fn();
-    db.exec('COMMIT');
+    work.commit();
     return result;
   } catch (e) {
-    db.exec('ROLLBACK');
+    try {
+      work.rollback();
+    } catch {
+      // Соединение уже могло закрыться или откатиться — исходная ошибка важнее.
+    }
     throw e;
   }
 }

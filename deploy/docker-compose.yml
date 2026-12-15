@@ -1,0 +1,70 @@
+# «ОкнаПрофи» в Docker Compose: приложение + Caddy (HTTPS).
+#
+# Почему Caddy, а не nginx: Caddy сам получает и продлевает сертификаты
+# Let's Encrypt, ему не нужен certbot и отдельный конфиг с SSL. Наружу
+# открыты только 80/443; приложение слушает 3000 и доступно только внутри
+# сети compose (имя сервиса `app`).
+#
+# Запуск из корня репозитория:
+#   OKNAPROFI_ADMIN_PASSWORD='свой-пароль' \
+#     docker compose -f deploy/docker-compose.yml up -d --build
+#
+# Перед запуском замените домен в deploy/Caddyfile (окна-пример.рф) и почту
+# в глобальном блоке. Домен должен A-записью указывать на IP сервера.
+#
+# Что где лежит:
+#   app    — Node 24 + SQLite, из Dockerfile в корне; данные в томе data.
+#   caddy  — HTTPS-вход; конфиг deploy/Caddyfile, сертификаты в томе caddy_data.
+#
+# Тома:
+#   data        — база oknaprofi.db (заказы, каталог, фото). Без постоянного
+#                 тома данные пропадут при пересоздании контейнера.
+#   caddy_data  — сертификаты Let's Encrypt; без него Caddy запросит их заново.
+#
+# Если данные нужно хранить в каталоге на хосте (проще бэкапить), замените
+# у сервиса app:
+#   volumes:
+#     - ../data:/app/data
+# и один раз выдайте права пользователю контейнера (uid 1000):
+#   sudo chown -R 1000:1000 data
+# Иначе приложение не сможет создать базу: `unable to open database file`.
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DB: /app/data/oknaprofi.db
+      # Пароль действует только при первом создании администратора. Если не
+      # задать — сервер сгенерирует пароль и напечатает его в логе:
+      #   docker compose -f deploy/docker-compose.yml logs app | head -30
+      OKNAPROFI_ADMIN_PASSWORD: ${OKNAPROFI_ADMIN_PASSWORD:-}
+    volumes:
+      - data:/app/data
+    # healthcheck уже в Dockerfile: /api/health каждые 30 с.
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      # HTTP/3 (QUIC). Можно убрать, если UDP/443 закрыт фаерволом.
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  data:
+  caddy_data:
+  caddy_config:

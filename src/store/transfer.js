@@ -28,7 +28,7 @@
 import { randomUUID } from 'node:crypto';
 import { sumCents } from '../core/money.js';
 import { defaultSystemId, resolveSystemId } from './systems.js';
-import { getOrder } from './db.js';
+import { getOrder, tx, beginWork } from './db.js';
 
 /** Маркер и версия формата заказа. */
 export const ORDER_FORMAT = 'oknaprofi-order';
@@ -529,7 +529,7 @@ export function importMaterialsBundle(db, raw, opts = {}) {
 
   // Всё в одной транзакции: при ошибке база остаётся прежней, а не наполовину
   // залитой.
-  db.exec('BEGIN');
+  const work = beginWork(db);
   try {
     if (mode === 'replace') {
       if (scope === 'all') {
@@ -658,9 +658,9 @@ export function importMaterialsBundle(db, raw, opts = {}) {
     }
 
     result.items = result.counts.mat_items ?? 0;
-    db.exec('COMMIT');
+    work.commit();
   } catch (e) {
-    db.exec('ROLLBACK');
+    work.rollback();
     throw e;
   }
   return result;
@@ -714,10 +714,10 @@ export function importOrderBundle(db, raw, store, opts = {}) {
 
   // Табличные части — ОТДЕЛЬНЫМ вызовом, уже после создания заказа.
   //
-  // setOrderSections открывает собственную транзакцию, а вложенные транзакции
-  // SQLite не поддерживает: вызов внутри store.tx молча падал, и план, контакты
-  // и состав не переносились. Позиции при этом уже записаны — заказ важнее
-  // табличных частей, поэтому их сбой не отменяет импорт.
+  // setOrderSections открывает собственную транзакцию. Теперь вложенный tx —
+  // это SAVEPOINT, поэтому вызов безопасен и внутри общей транзакции
+  // импорта. Сбой табличных частей по-прежнему не отменяет заказ: позиции
+  // уже записаны, заказ важнее.
   const sections = {};
   if (order.deliveryState) sections.deliveryState = order.deliveryState;
   if (order.planning.length) sections.planning = order.planning;
@@ -907,7 +907,7 @@ export function importFurnitureBundle(db, raw, opts = {}) {
     materials: { total: 0, resolved: 0, missing: [] },
   };
 
-  db.exec('BEGIN');
+  const work = beginWork(db);
   try {
     // furn_sets ссылается сам на себя (furn_set_ref → furn_sets.ref): пресет
     // указывает на набор, а набор — на папку системы. В файле порядок строк
@@ -1017,9 +1017,9 @@ export function importFurnitureBundle(db, raw, opts = {}) {
     const specRows = db.prepare('SELECT nom_ref FROM furn_spec').all();
     result.materials = unresolvedFurnitureMaterials(db, specRows);
 
-    db.exec('COMMIT');
+    work.commit();
   } catch (e) {
-    db.exec('ROLLBACK');
+    work.rollback();
     throw e;
   }
   return result;
@@ -1144,7 +1144,7 @@ export function importConstructiveBundle(db, raw) {
   const missingColors = new Set();
   const fallback = defaultSystemId(db);
 
-  db.exec('BEGIN');
+  const work = beginWork(db);
   try {
     // 0. Системы из файла: создаём недостающие, чтобы настройки было куда
     //    положить. Существующие не трогаем — их правит пользователь.
@@ -1220,9 +1220,9 @@ export function importConstructiveBundle(db, raw) {
     result.updated.constructive_colors = uStr;
     result.colors.missing = [...missingColors];
 
-    db.exec('COMMIT');
+    work.commit();
   } catch (e) {
-    db.exec('ROLLBACK');
+    work.rollback();
     throw e;
   }
   return result;
@@ -1409,7 +1409,7 @@ export function importSystemsBundle(db, raw, opts = {}) {
     } catch { return false; }
   };
 
-  db.exec('BEGIN');
+  const work = beginWork(db);
   try {
     // 1. Системы: создать недостающие, обновить существующие.
     for (const sys of data.systems) {
@@ -1538,9 +1538,9 @@ export function importSystemsBundle(db, raw, opts = {}) {
       result.missing.furniture = [...missing];
     }
 
-    db.exec('COMMIT');
+    work.commit();
   } catch (e) {
-    db.exec('ROLLBACK');
+    work.rollback();
     throw e;
   }
   return result;
@@ -1644,7 +1644,7 @@ export function importCharacteristicsBundle(db, raw, opts = {}) {
   const { data } = validateCharacteristicsBundle(raw);
   const result = { mode, counts: {}, created: {}, updated: {}, skipped: {} };
 
-  db.exec('BEGIN');
+  const work = beginWork(db);
   try {
     if (mode === 'replace') {
       const fileAttrs = new Set((data.mat_attrs ?? []).map((a) => a?.id).filter(Boolean));
@@ -1672,9 +1672,9 @@ export function importCharacteristicsBundle(db, raw, opts = {}) {
       result.updated[table] = r.updated;
       result.skipped[table] = r.skipped;
     }
-    db.exec('COMMIT');
+    work.commit();
   } catch (e) {
-    db.exec('ROLLBACK');
+    work.rollback();
     throw e;
   }
   return result;
@@ -2079,18 +2079,33 @@ export function importBackupBundle(db, raw, store, opts = {}) {
     imported: {},
   };
 
-  for (const id of BACKUP_IMPORT_ORDER) {
-    if (!selected.includes(id)) continue;
-    const sub = data[id];
-    let r;
-    if (id === 'characteristics') r = importCharacteristicsBundle(db, sub, { mode });
-    else if (id === 'materials') r = importMaterialsBundle(db, sub, { mode, scope: 'non-colors' });
-    else if (id === 'colors') r = importMaterialsBundle(db, sub, { mode, scope: 'colors' });
-    else if (id === 'systems') r = importSystemsBundle(db, sub, { mode });
-    else if (id === 'constructive') r = importConstructiveBundle(db, sub);
-    else if (id === 'furniture') r = importFurnitureBundle(db, sub, { mode });
-    else if (id === 'orders') r = importOrdersBundle(db, sub, store, { mode });
-    if (r) result.imported[id] = r;
-  }
-  return result;
+  // ВАЖНО: весь импорт — одна транзакция.
+  //
+  // Почему: на медленном диске (домашний сервер, сетевой том, HDD) каждый
+  // COMMIT — это fsync, и он может занимать сотни миллисекунд. Разделы и
+  // заказы открывают собственные транзакции, и при раздельном коммите
+  // импорт 79 заказов превращался в ~160 fsync: на одном сервере это заняло
+  // 134 секунды, прокси оборвал запрос по таймауту, а пользователь увидел
+  // 503/504 — хотя данные на сервере уже записались.
+  //
+  // Теперь внешняя транзакция одна, а вложенные становятся SAVEPOINT: точек
+  // сохранения можно сделать сколько угодно, fsync один на весь файл.
+  // Заодно импорт становится атомарным: ошибка в любом разделе откатывает
+  // весь файл, а не оставляет базу наполовину залитой.
+  return tx(db, () => {
+    for (const id of BACKUP_IMPORT_ORDER) {
+      if (!selected.includes(id)) continue;
+      const sub = data[id];
+      let r;
+      if (id === 'characteristics') r = importCharacteristicsBundle(db, sub, { mode });
+      else if (id === 'materials') r = importMaterialsBundle(db, sub, { mode, scope: 'non-colors' });
+      else if (id === 'colors') r = importMaterialsBundle(db, sub, { mode, scope: 'colors' });
+      else if (id === 'systems') r = importSystemsBundle(db, sub, { mode });
+      else if (id === 'constructive') r = importConstructiveBundle(db, sub);
+      else if (id === 'furniture') r = importFurnitureBundle(db, sub, { mode });
+      else if (id === 'orders') r = importOrdersBundle(db, sub, store, { mode });
+      if (r) result.imported[id] = r;
+    }
+    return result;
+  });
 }

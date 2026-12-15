@@ -11,6 +11,7 @@
  */
 
 import http from 'node:http';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { URL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -121,13 +122,31 @@ async function readBody(req, limit = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
+    // Клиент может сжать тело (Content-Encoding: gzip): выгрузка базы с фото
+    // весит 20 МБ, а в gzip — 10 МБ. Это вдвое меньше грузить по сети, и
+    // прокси на медленном канале не успевает оборвать запрос по таймауту.
+    const gz = String(req.headers['content-encoding'] ?? '').toLowerCase().split(',').includes('gzip');
     req.on('data', (c) => {
       size += c.length;
       if (size > limit) { reject(Object.assign(new Error('body too large'), { status: 413 })); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8');
+      const buf = Buffer.concat(chunks);
+      let raw;
+      if (gz) {
+        try {
+          // maxOutputLength не даёт распаковать «бомбу» больше предела.
+          raw = gunzipSync(buf, { maxOutputLength: limit }).toString('utf8');
+        } catch (e) {
+          if (e?.code === 'ERR_BUFFER_TOO_LARGE') {
+            return reject(Object.assign(new Error('body too large'), { status: 413 }));
+          }
+          return reject(Object.assign(new Error(`invalid gzip: ${e.message}`), { status: 400 }));
+        }
+      } else {
+        raw = buf.toString('utf8');
+      }
       if (!raw.trim()) return resolve({});
       try { resolve(JSON.parse(raw)); } catch (e) { reject(Object.assign(new Error(`invalid JSON: ${e.message}`), { status: 400 })); }
     });
@@ -3032,13 +3051,19 @@ export function createServer(db) {
       if (method === 'GET' && path === '/api/backup/export.json') {
         const sections = url.searchParams.get('sections') ?? undefined;
         const bundle = exportBackupBundle(db, { sections });
-        const body = Buffer.from(JSON.stringify(bundle, null, 2), 'utf8');
+        const raw = Buffer.from(JSON.stringify(bundle, null, 2), 'utf8');
+        // Файл с фото весит ~20 МБ, в gzip — ~10 МБ. Отдаём сжатым, если
+        // клиент умеет: браузер распакует сам, а по сети уйдёт вдвое меньше.
+        const wantGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] ?? ''));
+        const body = wantGzip ? gzipSync(raw, { level: 6 }) : raw;
         const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-        res.writeHead(200, {
+        const headers = {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': contentDisposition(`oknaprofi-backup-${stamp}.json`),
           'Content-Length': body.length,
-        });
+        };
+        if (wantGzip) headers['Content-Encoding'] = 'gzip';
+        res.writeHead(200, headers);
         return res.end(body);
       }
 
@@ -3631,7 +3656,16 @@ export function createServer(db) {
         if (existsSync(abs)) {
           const ext = abs.slice(abs.lastIndexOf('.'));
           const data = readFileSync(abs);
-          res.writeHead(200, { 'Content-Type': MIME[ext] ?? 'application/octet-stream', 'Content-Length': data.length });
+          res.writeHead(200, {
+            'Content-Type': MIME[ext] ?? 'application/octet-stream',
+            'Content-Length': data.length,
+            // Статика без версии в имени кэшируется браузером, и после
+            // обновления сервера пользователь продолжает исполнять старый
+            // app.js/lib.js. no-cache заставляет перепроверять файл при
+            // каждом открытии: для небольшого фронтенда это дешевле, чем
+            // «застрявшая» старая версия с уже исправленной ошибкой.
+            'Cache-Control': 'no-cache',
+          });
           return res.end(data);
         }
       }
