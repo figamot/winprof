@@ -240,6 +240,25 @@ export function createSystem(db, data) {
           SELECT ?, item_id FROM system_items WHERE system_id = ?`).run(id, src);
         db.prepare(`INSERT OR IGNORE INTO system_furniture (system_id, set_ref)
           SELECT ?, set_ref FROM system_furniture WHERE system_id = ?`).run(id, src);
+
+        // Спецификации элементов тоже часть системы: у копии сразу тот же
+        // набор уплотнителей и крепежа, что у образца, а дальше её можно
+        // менять независимо — уникальность правила теперь в пределах
+        // системы. Правила уровня заказа не копируем: они принадлежат
+        // конкретному заказу, а не технологии.
+        const srcRules = db.prepare(
+          "SELECT * FROM spec_rules WHERE system_id = ? AND scope <> 'order'",
+        ).all(src);
+        const insRule = db.prepare(`INSERT INTO spec_rules
+          (id, elm_type, nom, material_id, name, article, unit, price_cents,
+           rule, factor, step_mm, formula, note, scope, order_id, system_id,
+           created_at, updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+        for (const r of srcRules) {
+          insRule.run(`sr-cp-${randomUUID()}`, r.elm_type, r.nom, r.material_id,
+            r.name, r.article, r.unit, r.price_cents, r.rule, r.factor, r.step_mm,
+            r.formula, r.note, r.scope, null, id, now, now);
+        }
       }
     }
     db.exec('COMMIT');

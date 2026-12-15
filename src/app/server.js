@@ -901,10 +901,11 @@ function calcProduct(db, product, orderCtx = null) {
         const item = mat.getItem(db, id);
         return item?.name ?? null;
       }),
-      // Глобальные правила и правила уровня заказа. listSpecRulesForOrder
-      // раскладывает их от широкого к узкому и отсекает уровень 'new' для
-      // заказов, созданных до правила.
-      store.listSpecRulesForOrder(db, orderCtx),
+      // Правила своей системы и уровня заказа. listSpecRulesForOrder
+      // раскладывает их от широкого к узкому, отсекает уровень 'new' для
+      // заказов, созданных до правила, и не берёт правила других систем:
+      // спецификации элементов у систем разные.
+      store.listSpecRulesForOrder(db, orderCtx, productSystemId),
       (id) => {
         const item = mat.getItem(db, id);
         if (!item) return null;
@@ -2511,8 +2512,10 @@ export function createServer(db) {
       }
 
       // ─── Спецификации элементов уровня типа ───
-      // Действуют на все окна и заказы: правило привязано к типу элемента и
-      // его наименованию, а не к конкретному изделию.
+      // Правило привязано к системе, типу элемента и его наименованию, а не к
+      // конкретному изделию. Система приходит параметром `system`: без неё
+      // вернулись бы правила всех систем сразу, и в окне одной системы
+      // показывались бы чужие материалы.
       if (method === 'GET' && path === '/api/spec-rules') {
         const orderNumber = url.searchParams.get('orderNumber');
         // Если передан заказ — помечаем каждое правило, действует ли оно на
@@ -2524,10 +2527,17 @@ export function createServer(db) {
         const ctx = orderNumber
           ? (ctxOrder ? { id: ctxOrder.id, createdAt: ctxOrder.createdAt } : { id: null, createdAt: null })
           : null;
+        // Система не передана (старый клиент) — не сужаем список: без
+        // фильтра вернутся правила всех систем, как было до появления
+        // систем. resolveSystemId сам по себе подставил бы систему по
+        // умолчанию, и правила остальных систем пропали бы из ответа.
+        const systemParam = url.searchParams.get('system');
+        const systemId = systemParam ? resolveSystemId(db, systemParam) : null;
         const rules = store.listSpecRules(db, {
           elmType: url.searchParams.get('elmType') || null,
           scope: url.searchParams.get('scope') || null,
           orderId: url.searchParams.get('orderId') ? Number(url.searchParams.get('orderId')) : null,
+          systemId,
         }).map((r) => ({
           ...r,
           // active: null — контекст не запрошен, правило показываем как есть
@@ -2542,6 +2552,11 @@ export function createServer(db) {
         if (!body?.elmType || !body?.materialId) {
           return fail(res, 400, 'bad_request', 'нужны elmType и materialId');
         }
+        // Система: правило принадлежит системе, в которой его завели. Без
+        // явной системы берём систему элемента/материала или систему по
+        // умолчанию — см. createSpecRule. Так правило не станет «общим» для
+        // всех систем и перенесётся вместе с системой.
+        const systemId = resolveSystemId(db, body.system) ?? defaultSystemId(db);
         // Область действия: по умолчанию «все заказы» — так работали правила
         // до появления выбора, и старый клиент не должен сломаться.
         const scope = store.SPEC_DB_SCOPES.includes(body.scope) ? body.scope : 'all';
@@ -2555,11 +2570,12 @@ export function createServer(db) {
           if (!order) return fail(res, 400, 'bad_request', 'для области «этот заказ» нужен orderNumber');
           orderId = order.id;
         }
-        // Один материал в одной области — одна строка. Повторное добавление
-        // того же материала в ту же область не должно удваивать количество:
-        // обновляем существующее правило вместо второго.
+        // Один материал в одной системе и области — одна строка. Повторное
+        // добавление того же материала туда же не должно удваивать
+        // количество: обновляем существующее правило вместо второго. В
+        // другой системе тот же материал — отдельное правило.
         const wantNom = body.nom ?? null;
-        const existing = store.listSpecRules(db, { elmType: body.elmType, scope, orderId })
+        const existing = store.listSpecRules(db, { elmType: body.elmType, scope, orderId, systemId })
           .find((r) => r.materialId === body.materialId && (r.nom ?? null) === wantNom);
         const rule = existing
           ? store.updateSpecRule(db, existing.id, {
@@ -2567,7 +2583,7 @@ export function createServer(db) {
             priceCents: body.priceCents, rule: body.rule,
             factor: body.factor, stepMm: body.stepMm, formula: body.formula,
           })
-          : store.createSpecRule(db, { ...body, scope, orderId });
+          : store.createSpecRule(db, { ...body, scope, orderId, systemId });
 
         // Пересчёт зависит от охвата:
         //   all   — правило видят все заказы, пересчитываем все черновики;
@@ -2580,7 +2596,8 @@ export function createServer(db) {
           const order = store.getOrder(db, orderId);
           recalc = order ? recalcOrders(db, [order]) : { updated: 0, orders: 0 };
         } else if (scope === 'all') {
-          recalc = recalcDrafts(db);
+          // Правило действует в своей системе — чужие заказы не трогаем.
+          recalc = recalcDrafts(db, systemId);
         } else if (scope === 'new') {
           recalc = { updated: 0, orders: 0, skipped: 'new-only' };
         } else {
@@ -2591,7 +2608,7 @@ export function createServer(db) {
           actor: user.login,
           action: existing ? 'spec.rule.update' : 'spec.rule.create',
           entity: 'spec_rule', entityId: rule.id,
-          details: { elmType: rule.elmType, name: rule.name, rule: rule.rule, scope, orderId, replaced: Boolean(existing), recalc },
+          details: { elmType: rule.elmType, name: rule.name, rule: rule.rule, scope, orderId, systemId, replaced: Boolean(existing), recalc },
         });
         return json(res, existing ? 200 : 201, { ok: true, rule, scope, replaced: Boolean(existing), recalc });
       }
@@ -2623,7 +2640,9 @@ export function createServer(db) {
             const order = store.getOrder(db, before.orderId);
             if (order) recalc = recalcOrders(db, [order]);
           } else if (before?.scope !== 'new') {
-            recalc = recalcDrafts(db);
+            // Правило принадлежит своей системе — пересчитываем только её
+            // черновики (без системы — все, как было).
+            recalc = recalcDrafts(db, before?.systemId ?? null);
           }
           writeAudit(db, { actor: user.login, action: 'spec.rule.delete', entity: 'spec_rule', entityId: id, details: { scope: before?.scope, recalc } });
           return json(res, 200, { ok: true, recalc });

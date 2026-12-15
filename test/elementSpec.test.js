@@ -16,6 +16,7 @@ import {
 
 import {
   openDatabase, createSpecRule, listSpecRules, getSpecRule, updateSpecRule, deleteSpecRule,
+  listSpecRulesForOrder, specRuleAppliesToSystem,
 } from '../src/store/db.js';
 
 /**
@@ -524,7 +525,7 @@ test('сервер: пересчёт зависит от охвата прави
   assert.ok(at > 0, 'маршрут создания правила найден');
   const block = src.slice(at, at + 4000);
   assert.match(block, /if \(scope === 'order'\)[\s\S]{0,200}recalcOrders\(db, \[order\]\)/, 'заказ — только он');
-  assert.match(block, /else if \(scope === 'all'\)[\s\S]{0,120}recalcDrafts\(db\)/, 'все заказы — черновики');
+  assert.match(block, /else if \(scope === 'all'\)[\s\S]{0,160}recalcDrafts\(db, systemId\)/, 'все заказы — черновики своей системы');
   assert.match(block, /scope === 'new'[\s\S]{0,400}new-only/, 'новые заказы — без пересчёта');
 });
 
@@ -550,7 +551,7 @@ test('сервер: маршруты правил и пересчёта зака
   assert.match(src, /path === '\/api\/spec-rules'/, 'список и создание правил');
   assert.match(src, /specRuleMatch/, 'изменение и удаление правила');
   assert.match(src, /recalcMatch/, 'пересчёт заказа');
-  assert.match(src, /store\.listSpecRulesForOrder\(db, orderCtx\)/, 'правила применяются при расчёте изделия');
+  assert.match(src, /store\.listSpecRulesForOrder\(db, orderCtx, productSystemId\)/, 'правила применяются при расчёте изделия с учётом системы');
   // Пересчёт черновика проверяет право записи: согласованный заказ не трогаем
   const at = src.indexOf('recalcMatch');
   const body = src.slice(at, at + 1200);
@@ -711,12 +712,12 @@ test('сервер: повторное добавление обновляет �
   const src = readFileSync(new URL('../src/app/server.js', import.meta.url), 'utf8');
   const start = src.indexOf("method === 'POST' && path === '/api/spec-rules'");
   assert.ok(start > 0, 'маршрут создания правила найден');
-  const block = src.slice(start, start + 3000);
+  const block = src.slice(start, start + 4000);
   assert.match(block, /const existing = store\.listSpecRules/, 'ищем существующее правило');
   // Дубль определяется в пределах группы «тип + марка» и той же области:
   // один материал может быть заведён и на заказ, и глобально.
   assert.match(block, /\(r\.nom \?\? null\) === wantNom/, 'учитываем марку группы');
-  assert.match(block, /\{ elmType: body\.elmType, scope, orderId \}/, 'учитываем область');
+  assert.match(block, /\{ elmType: body\.elmType, scope, orderId, systemId \}/, 'учитываем область и систему');
   assert.match(block, /existing\s*\?[\s\S]{0,160}updateSpecRule/, 'обновляем вместо создания');
   assert.match(block, /replaced: Boolean\(existing\)/, 'сообщаем, что было обновление');
 });
@@ -1514,4 +1515,160 @@ test('интерфейс: сохранение материала сообщае
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /пересчитано заказов: \$\{n\}/, 'сообщение о числе заказов');
   assert.match(app, /if \(res\?\.recalc\?\.updated\) loadOrders\(\)/, 'список заказов обновляется');
+});
+
+// ─── Спецификации элементов принадлежат системе ───────────────────────
+//
+// Раньше правило было общим на все системы: материал, добавленный «для всех
+// рам», действовал в каждой системе, где встречалась та же марка. Теперь у
+// правила есть система: одинаковый набор можно задать по-разному, и правка
+// одной системы не меняет расчёт другой.
+
+/** Материал и его привязка к системе — для проверки вывода системы правила. */
+function itemInSystem(db, itemId, systemId) {
+  db.prepare('INSERT INTO mat_items (id, code, name, is_active) VALUES (?,?,?,1)').run(itemId, itemId, `Материал ${itemId}`);
+  db.prepare('INSERT OR IGNORE INTO system_items (system_id, item_id) VALUES (?,?)').run(systemId, itemId);
+}
+
+/** Вторая система в базе (по умолчанию там уже есть «ОДА 13/30»). */
+function addSystem(db, id, name) {
+  db.prepare('INSERT INTO systems (id, name, sorting, created_at, updated_at) VALUES (?,?,?,?,?)')
+    .run(id, name, 20, new Date().toISOString(), new Date().toISOString());
+}
+
+test('система: одно правило в разных системах не конфликтует', () => withDb((db) => {
+  addSystem(db, 'sys-b', 'Система Б');
+  const base = { elmType: 'Рама', nom: 'n1', materialId: 'mat-1', name: 'Уплотнитель', rule: 'length' };
+  const a = createSpecRule(db, { ...base, systemId: 'oda-13-30' });
+  const b = createSpecRule(db, { ...base, systemId: 'sys-b' });
+  assert.equal(a.systemId, 'oda-13-30');
+  assert.equal(b.systemId, 'sys-b');
+  assert.notEqual(a.id, b.id, 'это две разные записи');
+
+  assert.equal(listSpecRules(db, { systemId: 'oda-13-30' }).length, 1);
+  assert.equal(listSpecRules(db, { systemId: 'sys-b' }).length, 1);
+
+  // В пределах одной системы дубль по-прежнему запрещён: иначе материал
+  // посчитался бы дважды.
+  assert.throws(
+    () => createSpecRule(db, { ...base, systemId: 'sys-b' }),
+    /UNIQUE|constraint/i,
+  );
+}));
+
+test('система: правило без явной системы привязывается к системе элемента', () => withDb((db) => {
+  addSystem(db, 'sys-a', 'Система А');
+  addSystem(db, 'sys-b', 'Система Б');
+  itemInSystem(db, 'nom-a', 'sys-a');
+  itemInSystem(db, 'mat-b', 'sys-b');
+
+  // Система марки элемента точнее системы добавляемого материала.
+  const byNom = createSpecRule(db, {
+    elmType: 'Рама', nom: 'nom-a', materialId: 'mat-b', name: 'X',
+  });
+  assert.equal(byNom.systemId, 'sys-a', 'по марке элемента');
+
+  // Марки нет — берём систему материала.
+  const byMaterial = createSpecRule(db, {
+    elmType: 'Рама', nom: null, materialId: 'mat-b', name: 'Y',
+  });
+  assert.equal(byMaterial.systemId, 'sys-b', 'по материалу');
+
+  // Ничего не привязано — система по умолчанию.
+  const fallback = createSpecRule(db, {
+    elmType: 'Рама', nom: null, materialId: 'mat-nowhere', name: 'Z',
+  });
+  assert.equal(fallback.systemId, 'oda-13-30', 'система по умолчанию');
+}));
+
+test('система: правило чужой системы не попадает в расчёт', () => withDb((db) => {
+  addSystem(db, 'sys-b', 'Система Б');
+  const base = { elmType: 'Рама', nom: 'f', materialId: 'm1', name: 'X', rule: 'length', factor: 1 };
+  createSpecRule(db, { ...base, materialId: 'm-a', name: 'Только А', systemId: 'oda-13-30' });
+  createSpecRule(db, { ...base, materialId: 'm-b', name: 'Только Б', systemId: 'sys-b' });
+
+  const forA = listSpecRulesForOrder(db, null, 'oda-13-30');
+  const forB = listSpecRulesForOrder(db, null, 'sys-b');
+  assert.deepEqual(forA.map((r) => r.materialId), ['m-a'], 'система А видит только своё');
+  assert.deepEqual(forB.map((r) => r.materialId), ['m-b'], 'система Б видит только своё');
+
+  // Без системы (старый вызов) фильтра нет — все правила.
+  assert.equal(listSpecRulesForOrder(db, null).length, 2);
+
+  // Та же проверка на уровне отдельного правила.
+  assert.equal(specRuleAppliesToSystem({ systemId: 'sys-b' }, 'sys-b'), true);
+  assert.equal(specRuleAppliesToSystem({ systemId: 'sys-b' }, 'oda-13-30'), false);
+  assert.equal(specRuleAppliesToSystem({ systemId: null }, 'oda-13-30'), true, 'старое правило — везде');
+  assert.equal(specRuleAppliesToSystem({ systemId: 'sys-b' }, null), true, 'без контекста — не сужаем');
+}));
+
+test('система: старое правило без системы действует везде', () => withDb((db) => {
+  addSystem(db, 'sys-b', 'Система Б');
+  const base = { elmType: 'Рама', nom: 'f', materialId: 'm1', name: 'X', rule: 'length', factor: 1 };
+  const legacy = createSpecRule(db, { ...base, systemId: 'oda-13-30' });
+  // Имитируем правило, пережившее миграцию без системы.
+  db.prepare('UPDATE spec_rules SET system_id = NULL WHERE id = ?').run(legacy.id);
+  const own = createSpecRule(db, { ...base, materialId: 'm-b', systemId: 'sys-b' });
+
+  assert.equal(listSpecRulesForOrder(db, null, 'sys-b').length, 2, 'старое правило видят все');
+  assert.equal(listSpecRules(db, { systemId: 'sys-b', includeGlobal: false }).length, 1,
+    'для переноса системы берём только её правила');
+  assert.equal(listSpecRules(db, { systemId: 'sys-b', includeGlobal: false })[0].id, own.id);
+}));
+
+test('миграция: система в правилах спецификаций и уникальность по системе', async () => {
+  const { readFileSync } = await import('node:fs');
+  const sql = readFileSync(new URL('../src/store/migrations/034_spec_rules_system.sql', import.meta.url), 'utf8');
+  assert.match(sql, /ADD COLUMN system_id TEXT REFERENCES systems\(id\) ON DELETE CASCADE/, 'колонка системы');
+  // Существующие правила привязываются к системе элемента через system_items,
+  // а не остаются «общими».
+  assert.match(sql, /UPDATE spec_rules SET system_id = COALESCE\(/, 'привязка существующих правил');
+  assert.match(sql, /FROM system_items si WHERE si\.item_id = spec_rules\.nom/, 'по марке элемента');
+  // Если материал встречается в нескольких системах, правило дублируется:
+  // раньше оно действовало во всех них.
+  assert.match(sql, /INSERT INTO spec_rules[\s\S]{0,700}JOIN system_items si ON si\.item_id = COALESCE\(r\.nom, r\.material_id\)/,
+    'копии для остальных систем');
+  // Уникальность теперь включает систему.
+  assert.match(sql, /DROP INDEX IF EXISTS idx_spec_rules_scope/, 'старый индекс убирается');
+  // Старый индекс не знает про систему: копия правила для другой системы
+  // нарушила бы его. Поэтому он снимается ДО дублирования, иначе миграция
+  // падает на базе, где материал встречается в нескольких системах.
+  assert.ok(
+    sql.indexOf('DROP INDEX IF EXISTS idx_spec_rules_scope') < sql.indexOf('INSERT INTO spec_rules'),
+    'старый индекс снимается до копирования правил',
+  );
+  assert.match(sql, /CREATE UNIQUE INDEX[\s\S]{0,220}idx_spec_rules_system_scope/, 'новый уникальный индекс');
+  assert.match(sql, /ON spec_rules \(COALESCE\(system_id, ''\), scope, COALESCE\(order_id, -1\)/, 'ключ включает систему');
+  assert.match(sql, /CREATE INDEX IF NOT EXISTS idx_spec_rules_system/, 'индекс по системе');
+});
+
+test('сервер: правила фильтруются системой и создаются в ней', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/app/server.js', import.meta.url), 'utf8');
+  // Список — с учётом системы из запроса, а без неё — без фильтра (старый
+  // клиент получает правила всех систем, как до появления систем).
+  assert.match(
+    src,
+    /const systemParam = url\.searchParams\.get\('system'\);\s*\n\s*const systemId = systemParam \? resolveSystemId\(db, systemParam\) : null;/,
+    'система в GET',
+  );
+  // Создание — с системой из тела; без неё — система по умолчанию.
+  assert.match(src, /const systemId = resolveSystemId\(db, body\.system\) \?\? defaultSystemId\(db\)/, 'система в POST');
+  assert.match(src, /store\.createSpecRule\(db, \{ \.\.\.body, scope, orderId, systemId \}\)/, 'правило сохраняет систему');
+  // Дубль ищется в пределах своей системы: тот же материал в другой системе —
+  // отдельное правило.
+  assert.match(src, /\{ elmType: body\.elmType, scope, orderId, systemId \}/, 'дубль в пределах системы');
+});
+
+test('интерфейс: правило уходит в базу с системой конструктора', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  // loadSpecRules передаёт систему: иначе в окне одной системы показывались
+  // бы правила других.
+  assert.match(app, /if \(sys\) qs\.set\('system', sys\)/, 'система в запросе правил');
+  // Создание правила — с системой.
+  assert.match(app, /system: state\.builder\.systemRef \|\| state\.defaultSystemId \|\| ''/, 'система в теле POST');
+  // В интерфейсе видно, что правило действует в своей системе.
+  assert.match(app, /Система: «\$\{sysName\}»\./, 'подсказка про систему');
+  assert.match(app, /система «\$\{sysName\}»/, 'подпись системы в окне');
 });

@@ -24,7 +24,9 @@ import { gzipSync } from 'node:zlib';
 
 import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
-import { openDatabase, tx, getOrder, createOrder, addOrderItem, recalcOrderTotal } from '../src/store/db.js';
+import {
+  openDatabase, tx, getOrder, createOrder, addOrderItem, recalcOrderTotal, createSpecRule,
+} from '../src/store/db.js';
 import * as store from '../src/store/db.js';
 import {
   BACKUP_FORMAT, BACKUP_VERSION, BACKUP_SECTIONS, BACKUP_SECTION_IDS, BACKUP_IMPORT_ORDER,
@@ -92,6 +94,13 @@ function seedFull() {
   saveConstructive(db, 'sys-a', { values: { frame: 66 }, colors: { frame: '#ffffff' } });
   // Материал привязан к системе (после её создания: внешний ключ).
   db.prepare('INSERT OR IGNORE INTO system_items (system_id, item_id) VALUES (?,?)').run('sys-a', 'item-1');
+
+  // Спецификация элемента — часть системы: правило привязано к её материалу.
+  createSpecRule(db, {
+    elmType: 'Рама', nom: 'item-1', materialId: 'item-1', name: 'Уплотнитель',
+    unit: 'mp', priceCents: 1700, rule: 'length', factor: 1.05,
+    scope: 'all', systemId: 'sys-a',
+  });
 
   // Фурнитура
   db.prepare(`INSERT INTO furn_sets (ref, name, is_folder, updated_at) VALUES (?,?,?,?)`)
@@ -212,6 +221,7 @@ test('обмен: сводка для меню считает то же, что 
   assert.equal(s.colors.items, b.data.colors.data.mat_items.length);
   assert.equal(s.characteristics.attrs, b.data.characteristics.data.mat_attrs.length);
   assert.equal(s.systems.systems, b.data.systems.data.systems.length);
+  assert.equal(s.systems.rules, b.data.systems.data.spec_rules.length, 'правила спецификаций считаются');
   assert.equal(s.furniture.sets, b.data.furniture.data.furn_sets.length);
   assert.equal(s.orders.orders, b.data.orders.data.orders.length);
   assert.equal(s.orders.items, b.data.orders.counts.items);
@@ -241,6 +251,12 @@ test('обмен: полный файл переносится в чистую �
   assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_values WHERE item_id = 'item-1'").get().n, 1);
   assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM systems WHERE id = 'sys-a'").get().n, 1);
   assert.equal(getConstructive(dst, 'sys-a').values.frame, 66, 'настройка системы');
+  // Спецификация элемента приехала вместе с системой и осталась за ней.
+  const rules = dst.prepare("SELECT * FROM spec_rules WHERE system_id = 'sys-a'").all();
+  assert.equal(rules.length, 1, 'правило спецификации в системе');
+  assert.equal(rules[0].name, 'Уплотнитель');
+  assert.equal(rules[0].factor, 1.05);
+  assert.equal(rules[0].elm_type, 'Рама');
   assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM furn_sets WHERE ref = 'furn-set-1'").get().n, 1);
   assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_furniture WHERE set_ref = 'furn-set-1'").get().n, 1);
   assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM orders WHERE number = 'OP-000100'").get().n, 1);
@@ -438,6 +454,7 @@ test('обмен: повторный импорт не плодит дублей
     photos: dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n,
     orders: dst.prepare('SELECT COUNT(*) AS n FROM orders').get().n,
     systemItems: dst.prepare('SELECT COUNT(*) AS n FROM system_items').get().n,
+    specRules: dst.prepare('SELECT COUNT(*) AS n FROM spec_rules').get().n,
   };
   importBackupBundle(dst, bundle, store, { mode: 'replace' });
   const second = {
@@ -445,6 +462,7 @@ test('обмен: повторный импорт не плодит дублей
     photos: dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n,
     orders: dst.prepare('SELECT COUNT(*) AS n FROM orders').get().n,
     systemItems: dst.prepare('SELECT COUNT(*) AS n FROM system_items').get().n,
+    specRules: dst.prepare('SELECT COUNT(*) AS n FROM spec_rules').get().n,
   };
   assert.deepEqual(second, first, 'повторный импорт ничего не размножил');
   dst.close();
@@ -928,4 +946,39 @@ test('обмен: в меню сказано про картинки матер�
   assert.match(app, /Картинки материалов\s*\n?\s*\+?\s*'переносятся вместе с материалами|Картинки материалов/, 'упомянуты картинки');
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="btn-backup"[^>]*title="[^"]*материалы/, 'подсказка перечисляет разделы');
+});
+
+test('обмен: правила спецификаций едут в разделе «Системы»', () => {
+  const src = seedFull();
+  const only = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['systems'] })));
+  assert.equal(only.data.systems.data.spec_rules.length, 1, 'правило в разделе систем');
+  assert.equal(only.data.systems.data.spec_rules[0].system_id, 'sys-a');
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  importBackupBundle(dst, only, store, { mode: 'replace' });
+  const rules = dst.prepare('SELECT * FROM spec_rules').all();
+  assert.equal(rules.length, 1, 'правило приехало без остальных разделов');
+  assert.equal(rules[0].system_id, 'sys-a');
+  assert.equal(rules[0].material_id, 'item-1');
+  dst.close();
+});
+
+test('обмен: «Системы» без галочки правил не трогают', () => {
+  const src = seedFull();
+  const only = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['systems'] })));
+  src.close();
+  const dst = openDatabase(':memory:');
+  // В базе уже есть своё правило в другой системе.
+  dst.prepare("INSERT INTO systems (id, name, sorting, created_at, updated_at) VALUES ('sys-own','Своя',5,?,?)")
+    .run(new Date().toISOString(), new Date().toISOString());
+  createSpecRule(dst, {
+    elmType: 'Рама', nom: 'n-own', materialId: 'm-own', name: 'Своё правило', systemId: 'sys-own',
+  });
+  importBackupBundle(dst, only, store, { mode: 'replace' });
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM spec_rules WHERE system_id = 'sys-own'").get().n, 1,
+    'правило другой системы не тронуто');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM spec_rules WHERE system_id = 'sys-a'").get().n, 1,
+    'правило из файла добавлено');
+  dst.close();
 });

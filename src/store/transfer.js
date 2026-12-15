@@ -1242,6 +1242,7 @@ const SYSTEMS_TABLES = [
   'constructive_colors',
   'system_items',
   'system_furniture',
+  'spec_rules',
 ];
 
 /**
@@ -1292,6 +1293,23 @@ export function exportSystemsBundle(db) {
     'SELECT system_id, set_ref FROM system_furniture ORDER BY system_id, set_ref',
   ).all();
   counts.system_furniture = data.system_furniture.length;
+
+  // Спецификации элементов — часть системы: правило привязано к материалу
+  // элемента, а у систем свои материалы. Без них на новом сервере
+  // конструктор потеряет дополнительные материалы (уплотнители, крепёж), и
+  // спецификация станет короче.
+  //
+  // Уровень заказа не выгружаем: он принадлежит конкретному заказу (у него
+  // order_id), а не системе.
+  data.spec_rules = db.prepare(`
+    SELECT id, system_id, elm_type, nom, material_id, name, article, unit,
+           price_cents, rule, factor, step_mm, formula, note, scope,
+           created_at, updated_at
+      FROM spec_rules
+     WHERE scope <> 'order'
+     ORDER BY system_id, elm_type, nom, material_id
+  `).all();
+  counts.spec_rules = data.spec_rules.length;
 
   return {
     format: SYSTEMS_FORMAT,
@@ -1356,6 +1374,28 @@ export function validateSystemsBundle(raw) {
     }
     if (!Number.isFinite(Number(row.value))) {
       throw badRequest(`настройка «${row.key}»: значение должно быть числом`);
+    }
+  }
+
+  // Спецификации элементов: раздел необязательный (старые файлы систем его
+  // не содержат). Но если он есть, правило обязано ссылаться на систему из
+  // файла, а уровень заказа сюда попадать не должен — он переносится с
+  // заказом, а не с системой.
+  if (data.spec_rules !== undefined && !Array.isArray(data.spec_rules)) {
+    throw badRequest('раздел spec_rules должен быть массивом');
+  }
+  for (const rule of data.spec_rules ?? []) {
+    if (!rule || typeof rule !== 'object') {
+      throw badRequest('в спецификациях элементов есть пустая строка');
+    }
+    const sid = rule.system_id == null ? null : String(rule.system_id).trim();
+    if (sid && !seen.has(sid)) {
+      throw badRequest(`правило спецификации ссылается на систему «${sid}», которой нет в файле`);
+    }
+    if (!rule.elm_type) throw badRequest('в правиле спецификации не указан тип элемента');
+    if (!rule.material_id) throw badRequest('в правиле спецификации не указан материал');
+    if (rule.scope === 'order') {
+      throw badRequest('правило уровня заказа привязано к конкретному заказу и с системой не переносится');
     }
   }
 
@@ -1536,6 +1576,68 @@ export function importSystemsBundle(db, raw, opts = {}) {
       result.created.system_furniture = written;
       result.updated.system_furniture = 0;
       result.missing.furniture = [...missing];
+    }
+
+    // 2д. Спецификации элементов: принадлежат системе.
+    //
+    // В режиме replace правила систем из файла заменяются целиком (кроме
+    // уровня заказа — он живёт с заказом). В merge — добавляются и
+    // обновляются по ключу «система + область + тип + марка + материал»:
+    // повторный импорт не плодит дубли, даже если в базе правило уже
+    // заведено с другим id.
+    result.counts.spec_rules = Array.isArray(data.spec_rules) ? data.spec_rules.length : 0;
+    result.created.spec_rules = 0;
+    result.updated.spec_rules = 0;
+    if (Array.isArray(data.spec_rules) && hasTable('spec_rules')) {
+      const fileSystemIds = data.systems.map((x) => String(x.id).trim());
+      if (mode === 'replace') {
+        // Удаляем только правила систем из файла и только глобальные
+        // (order/new/all): правила уровня заказа не наши.
+        const del = db.prepare("DELETE FROM spec_rules WHERE system_id = ? AND scope <> 'order'");
+        for (const sid of fileSystemIds) del.run(sid);
+      }
+      const byId = db.prepare('SELECT id FROM spec_rules WHERE id = ?');
+      const byKey = db.prepare(`SELECT id FROM spec_rules
+        WHERE COALESCE(system_id, '') = COALESCE(?, '')
+          AND scope = ?
+          AND COALESCE(order_id, -1) = -1
+          AND elm_type = ?
+          AND COALESCE(nom, '') = COALESCE(?, '')
+          AND material_id = ?`);
+      const upd = db.prepare(`UPDATE spec_rules SET
+          system_id = ?, elm_type = ?, nom = ?, material_id = ?, name = ?, article = ?,
+          unit = ?, price_cents = ?, rule = ?, factor = ?, step_mm = ?, formula = ?,
+          note = ?, scope = ?, order_id = NULL, updated_at = ?
+        WHERE id = ?`);
+      const ins = db.prepare(`INSERT INTO spec_rules
+        (id, elm_type, nom, material_id, name, article, unit, price_cents,
+         rule, factor, step_mm, formula, note, scope, order_id, system_id,
+         created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      const nowRule = new Date().toISOString();
+      for (const r of data.spec_rules) {
+        const systemId = r.system_id != null ? String(r.system_id).trim() : null;
+        const scope = r.scope === 'new' ? 'new' : 'all';
+        // Сначала ищем то же правило по смыслу: так merge не упадёт на
+        // уникальном индексе, если id в базах разные.
+        const target = byKey.get(systemId, scope, r.elm_type, r.nom ?? null, r.material_id)
+          ?? (r.id ? byId.get(String(r.id)) : null);
+        if (target) {
+          upd.run(systemId, r.elm_type, r.nom ?? null, r.material_id,
+            r.name ?? '', r.article ?? '', r.unit ?? 'pcs', Math.round(Number(r.price_cents) || 0),
+            r.rule ?? 'length', Number(r.factor) || 1, Number(r.step_mm) || 300,
+            r.formula ?? '', r.note ?? '', scope, nowRule, target.id);
+          result.updated.spec_rules += 1;
+        } else {
+          const id = r.id && !byId.get(String(r.id)) ? String(r.id) : `sr-${randomUUID()}`;
+          ins.run(id, r.elm_type, r.nom ?? null, r.material_id,
+            r.name ?? '', r.article ?? '', r.unit ?? 'pcs', Math.round(Number(r.price_cents) || 0),
+            r.rule ?? 'length', Number(r.factor) || 1, Number(r.step_mm) || 300,
+            r.formula ?? '', r.note ?? '', scope, null, systemId,
+            r.created_at ?? nowRule, r.updated_at ?? nowRule);
+          result.created.spec_rules += 1;
+        }
+      }
     }
 
     work.commit();
@@ -1881,6 +1983,7 @@ export function backupSummary(db) {
     },
     systems: {
       systems: num('SELECT COUNT(*) AS n FROM systems'),
+      rules: num("SELECT COUNT(*) AS n FROM spec_rules WHERE scope <> 'order'"),
     },
     orders: {
       orders: num('SELECT COUNT(*) AS n FROM orders'),
@@ -1953,6 +2056,7 @@ export function exportBackupBundle(db, opts = {}) {
       if (b.data.systems.length) {
         put(id, b, {
           systems: b.counts.systems,
+          rules: b.counts.spec_rules ?? 0,
           settings: b.counts.constructive_settings,
         });
       }

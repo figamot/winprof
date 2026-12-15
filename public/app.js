@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=360';
-import { normalizeRule } from './cnnRules.js?v=360';
+import { api, money, el } from './lib.js?v=361';
+import { normalizeRule } from './cnnRules.js?v=361';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=360';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=360';
+} from './schemaBuilder.js?v=361';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=361';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=360';
+} from './elementSpec.js?v=361';
 
 const state = {
   catalog: null,
@@ -2218,8 +2218,9 @@ function specTargetOfOnlay(o) {
  * собственного: уплотнитель по длине, крепёж с шагом, заглушки. Материал
  * берётся из базы, количество считается от меры ИМЕННО ЭТОГО элемента.
  *
- * Галочка «Использовать для всех элементов этого типа» сохраняет строку в
- * базу — тогда она действует на все окна и заказы, а не только на текущее.
+ * Правила уровня заказа и выше сохраняются в базу. Они принадлежат системе,
+ * в которой открыто окно: у разных систем свои спецификации элементов, и
+ * правило одной системы не должно менять расчёт другой.
  *
  * @param {{elm:number, elm_type:string, nom:string|null, measure:Object, label:string}} el
  */
@@ -2247,8 +2248,10 @@ function openElementSpec(target) {
     : measure === 'count'
       ? `${target.measure.count || 1} шт`
       : `${Math.round(target.measure.lenMm || 0)} мм`;
+  const sysName = state.builder.systemName || state.builder.systemRef || '';
   const sub = el('div', { class: 'pick-sub' },
-    `${target.label} · элемент #${target.elm ?? '—'} · ${measureText}`);
+    `${target.label} · элемент #${target.elm ?? '—'} · ${measureText}`
+    + (sysName ? ` · система «${sysName}»` : ''));
 
   // Материалы базы: всё, что может понадобиться элементу.
   //
@@ -2365,6 +2368,12 @@ function openElementSpec(target) {
       text += ` В этом окне таких элементов: ${sameTypeCount}.`;
     }
     if (scope === 'order' && orderNumber) text += ` Заказ ${orderNumber}.`;
+    // Уровни базы (заказ, новые, все) действуют только в своей системе:
+    // говорим об этом прямо, иначе «во всех заказах» читается как «во всех
+    // системах».
+    if (scope === 'order' || scope === 'new' || scope === 'all') {
+      if (sysName) text += ` Система: «${sysName}».`;
+    }
     scopeHint.textContent = text;
   }
 
@@ -2483,10 +2492,11 @@ function openElementSpec(target) {
 
   /** Человеческая подпись охвата правила — для подтверждения удаления. */
   function scopeWhereText(rule) {
+    const sys = sysName ? ` системы «${sysName}»` : '';
     switch (rule.scope) {
       case 'order': return `«${groupLabel}» в заказе ${orderNumber || ''}`.trim();
-      case 'new': return `«${groupLabel}» в новых заказах`;
-      default: return `«${groupLabel}» во всех заказах`;
+      case 'new': return `«${groupLabel}» в новых заказах${sys}`;
+      default: return `«${groupLabel}» во всех заказах${sys}`;
     }
   }
 
@@ -2689,6 +2699,8 @@ function openElementSpec(target) {
             factor: 1,
             scope,
             orderNumber,
+            // Правило принадлежит системе, в которой открыт конструктор.
+            system: state.builder.systemRef || state.defaultSystemId || '',
           },
         }).then(async (res) => {
           // Перечитываем правила с контекстом заказа: у новых правил должен
@@ -2703,8 +2715,8 @@ function openElementSpec(target) {
           const where = scope === 'order'
             ? `«${groupLabel}» в заказе ${orderNumber}`
             : scope === 'new'
-              ? `«${groupLabel}» в новых заказах`
-              : `«${groupLabel}» во всех заказах`;
+              ? `«${groupLabel}» в новых заказах${sysName ? ` системы «${sysName}»` : ''}`
+              : `«${groupLabel}» во всех заказах${sysName ? ` системы «${sysName}»` : ''}`;
           toast(noPrice
             ? `«${m.name}» добавлен для ${where}, но у материала не задана цена — `
               + 'в суммы заказов он не войдёт'
@@ -2743,10 +2755,16 @@ function openElementSpec(target) {
  */
 async function loadSpecRules() {
   try {
+    // Система обязательна: спецификации элементов у систем разные. Без неё
+    // сервер вернул бы правила всех систем, и в окне одной системы
+    // показывались бы чужие материалы.
+    const qs = new URLSearchParams();
     const num = state.builder?.orderNumber;
-    const url = num
-      ? '/api/spec-rules?orderNumber=' + encodeURIComponent(num)
-      : '/api/spec-rules';
+    if (num) qs.set('orderNumber', num);
+    const sys = state.builder?.systemRef;
+    if (sys) qs.set('system', sys);
+    const q = qs.toString();
+    const url = '/api/spec-rules' + (q ? '?' + q : '');
     const data = await api(url);
     state.specRules = data.rules ?? [];
   } catch (e) {
@@ -5977,7 +5995,7 @@ function backupCountText(id, c) {
   if (id === 'furniture') return `наборов ${n(c.sets)}`;
   if (id === 'colors') return `цветов ${n(c.items)}`;
   if (id === 'characteristics') return `характеристик ${n(c.attrs)}`;
-  if (id === 'systems') return `систем ${n(c.systems)}`;
+  if (id === 'systems') return `систем ${n(c.systems)}` + (c.rules ? `, правил ${n(c.rules)}` : '');
   if (id === 'orders') return `заказов ${n(c.orders)}, позиций ${n(c.items)}`;
   if (id === 'constructive') return `настроек ${n(c.settings)}, цветов слоёв ${n(c.colors)}`;
   return '';
@@ -6236,6 +6254,8 @@ function describeBackupImport(res) {
   if (imp.systems) {
     const s = imp.systems.systems ?? {};
     parts.push(`систем ${n(s.created)} новых, ${n(s.updated)} обновлено`);
+    const rulesN = n(imp.systems.created?.spec_rules) + n(imp.systems.updated?.spec_rules);
+    if (rulesN) parts.push(`правил спецификаций ${rulesN}`);
     const missI = imp.systems.missing?.items?.length ?? 0;
     const missF = imp.systems.missing?.furniture?.length ?? 0;
     if (missI || missF) parts.push(`не найдено в базе: материалов ${missI}, фурнитуры ${missF}`);

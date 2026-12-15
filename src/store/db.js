@@ -48,6 +48,7 @@ const MIGRATIONS = [
   '031_systems.sql',
   '032_uid_and_authors.sql',
   '033_material_photos.sql',
+  '034_spec_rules_system.sql',
 ];
 
 export const DELIVERY_STATES = ['Шаблон', 'Черновик', 'Согласован', 'В производстве', 'Готов', 'Отгружен'];
@@ -722,23 +723,53 @@ function specRuleFromRow(r) {
     note: r.note,
     scope: r.scope ?? 'all',
     orderId: r.order_id ?? null,
+    // Система, к которой относится правило. NULL — старое глобальное правило
+    // (действует во всех системах); после миграции 034 таких не остаётся.
+    systemId: r.system_id ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
 }
 
-/** Все правила спецификаций; можно сузить до типа элемента, области и заказа. */
-export function listSpecRules(db, { elmType = null, nom = null, scope = null, orderId = null } = {}) {
+/**
+ * Все правила спецификаций; можно сузить до типа элемента, области, заказа
+ * и системы.
+ *
+ * Если задана система, возвращаются правила этой системы и старые глобальные
+ * (system_id IS NULL) — они действуют во всех системах. Для переноса системы
+ * нужны только её собственные правила: includeGlobal: false.
+ */
+export function listSpecRules(db, {
+  elmType = null, nom = null, scope = null, orderId = null,
+  systemId = null, includeGlobal = true,
+} = {}) {
   const where = [];
   const args = [];
   if (elmType) { where.push('elm_type = ?'); args.push(elmType); }
   if (nom !== null && nom !== undefined) { where.push('nom IS ?'); args.push(nom); }
   if (scope) { where.push('scope = ?'); args.push(scope); }
   if (orderId !== null && orderId !== undefined) { where.push('order_id = ?'); args.push(orderId); }
+  if (systemId !== null && systemId !== undefined && systemId !== '') {
+    where.push(includeGlobal ? '(system_id = ? OR system_id IS NULL)' : 'system_id = ?');
+    args.push(systemId);
+  }
   const sql = `SELECT * FROM spec_rules
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY elm_type, nom, id`;
+    ORDER BY system_id, elm_type, nom, id`;
   return db.prepare(sql).all(...args).map(specRuleFromRow);
+}
+
+/**
+ * Действует ли правило на изделие этой системы.
+ *
+ * Старое правило без системы (system_id IS NULL) действует везде — так оно
+ * работало до появления систем. Правило с системой — только в своей системе:
+ * спецификации элементов у систем разные, даже если материал общий.
+ */
+export function specRuleAppliesToSystem(rule, systemId) {
+  if (!rule) return false;
+  if (!systemId) return true; // контекст системы не задан — не сужаем
+  return (rule.systemId ?? null) === null || rule.systemId === systemId;
 }
 
 /**
@@ -754,13 +785,16 @@ export function listSpecRules(db, { elmType = null, nom = null, scope = null, or
  *
  * @param {Object} db
  * @param {{id?:number, createdAt?:string}|null} orderCtx
+ * @param {string|null} [systemId] — система изделия: правила других систем
+ *   в расчёт не попадают
  * @returns {Array} правила в порядке от широкого к узкому
  */
-export function listSpecRulesForOrder(db, orderCtx = null) {
-  // Берём все правила базы и отбираем те, что действуют на этот заказ.
-  // Отбор — в specRuleAppliesToOrder: там же им пользуется интерфейс, и
-  // расчёт с показом не могут разойтись.
-  const all = listSpecRules(db).filter((r) => specRuleAppliesToOrder(r, orderCtx));
+export function listSpecRulesForOrder(db, orderCtx = null, systemId = null) {
+  // Берём правила базы и отбираем те, что действуют на этот заказ и систему.
+  // Отбор — в specRuleAppliesToOrder и specRuleAppliesToSystem: там же ими
+  // пользуется интерфейс, и расчёт с показом не могут разойтись.
+  const all = listSpecRules(db, systemId ? { systemId } : {})
+    .filter((r) => specRuleAppliesToOrder(r, orderCtx) && specRuleAppliesToSystem(r, systemId));
   // Порядок от широкого к узкому: 'all' → 'new' → 'order'. Расчёт берёт
   // первое совпадение по материалу, поэтому широкое правило главнее.
   const rank = { all: 0, new: 1, order: 2 };
@@ -816,16 +850,40 @@ export function createSpecRule(db, rule) {
   const id = rule.id || nextSpecRuleId();
   const scope = SPEC_DB_SCOPES.includes(rule.scope) ? rule.scope : 'all';
   const orderId = scope === 'order' ? (rule.orderId ?? null) : null;
+  // Система: явно переданная, иначе — система элемента (nom), иначе система
+  // добавляемого материала, иначе система по умолчанию. Правило без системы
+  // не переносилось бы вместе с системой и действовало бы во всех сразу.
+  const systemId = rule.systemId != null && rule.systemId !== ''
+    ? String(rule.systemId)
+    : inferSpecRuleSystem(db, rule.nom ?? null, rule.materialId ?? null);
   db.prepare(`INSERT INTO spec_rules
     (id, elm_type, nom, material_id, name, article, unit, price_cents,
-     rule, factor, step_mm, formula, note, scope, order_id, created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+     rule, factor, step_mm, formula, note, scope, order_id, system_id,
+     created_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(id, rule.elmType, rule.nom ?? null, rule.materialId,
       rule.name ?? '', rule.article ?? '', rule.unit ?? 'pcs',
       Math.round(Number(rule.priceCents) || 0),
       rule.rule ?? 'length', Number(rule.factor) || 1, Number(rule.stepMm) || 300,
-      rule.formula ?? '', rule.note ?? '', scope, orderId, now, now);
+      rule.formula ?? '', rule.note ?? '', scope, orderId, systemId, now, now);
   return getSpecRule(db, id);
+}
+
+/**
+ * Система правила по элементу или материалу.
+ *
+ * Система элемента (`nom`) точнее: у разных систем свои профили, а один
+ * уплотнитель или крепёж может стоять в нескольких. Поэтому сначала ищем
+ * систему марки, потом — материала, и только потом берём систему по
+ * умолчанию (порядок как у систем в базе).
+ */
+function inferSpecRuleSystem(db, nom, materialId) {
+  const pick = (itemId) => (itemId
+    ? db.prepare('SELECT system_id FROM system_items WHERE item_id = ? ORDER BY system_id LIMIT 1').get(itemId)?.system_id
+    : null);
+  return pick(nom) ?? pick(materialId)
+    ?? db.prepare('SELECT id FROM systems ORDER BY sorting, id LIMIT 1').get()?.id
+    ?? null;
 }
 
 /** Изменить правило. */
@@ -835,15 +893,16 @@ export function updateSpecRule(db, id, patch) {
   const next = { ...cur, ...patch };
   const scope = SPEC_DB_SCOPES.includes(next.scope) ? next.scope : 'all';
   const orderId = scope === 'order' ? (next.orderId ?? null) : null;
+  const systemId = next.systemId != null && next.systemId !== '' ? String(next.systemId) : null;
   db.prepare(`UPDATE spec_rules SET
       elm_type = ?, nom = ?, material_id = ?, name = ?, article = ?, unit = ?,
       price_cents = ?, rule = ?, factor = ?, step_mm = ?, formula = ?, note = ?,
-      scope = ?, order_id = ?, updated_at = ?
+      scope = ?, order_id = ?, system_id = ?, updated_at = ?
     WHERE id = ?`)
     .run(next.elmType, next.nom ?? null, next.materialId, next.name ?? '', next.article ?? '',
       next.unit ?? 'pcs', Math.round(Number(next.priceCents) || 0),
       next.rule ?? 'length', Number(next.factor) || 1, Number(next.stepMm) || 300,
-      next.formula ?? '', next.note ?? '', scope, orderId, new Date().toISOString(), id);
+      next.formula ?? '', next.note ?? '', scope, orderId, systemId, new Date().toISOString(), id);
   return getSpecRule(db, id);
 }
 

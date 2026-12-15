@@ -281,6 +281,35 @@ test('связи: создание системы копирует матери�
   db.close();
 });
 
+test('связи: спецификации элементов копируются и дальше независимы', () => {
+  const db = openDatabase(':memory:');
+  addItem(db, 'item-1', 'Профиль');
+  setSystemItems(db, DEFAULT_SYSTEM_ID, ['item-1']);
+  const src = store.createSpecRule(db, {
+    elmType: 'Рама', nom: 'item-1', materialId: 'item-1', name: 'Уплотнитель',
+    rule: 'length', factor: 1.05, systemId: DEFAULT_SYSTEM_ID,
+  });
+
+  const pvh = createSystem(db, { name: 'ПВХ 70', copyFrom: DEFAULT_SYSTEM_ID }).system;
+  const copied = store.listSpecRules(db, { systemId: pvh.id, includeGlobal: false });
+  assert.equal(copied.length, 1, 'правило образца попало в новую систему');
+  assert.notEqual(copied[0].id, src.id, 'это копия, а не та же запись');
+  assert.equal(copied[0].name, 'Уплотнитель');
+  assert.equal(copied[0].factor, 1.05);
+
+  // Правка в новой системе не меняет образец.
+  store.updateSpecRule(db, copied[0].id, { factor: 2 });
+  assert.equal(store.getSpecRule(db, src.id).factor, 1.05, 'у образца прежний коэффициент');
+  assert.equal(store.listSpecRules(db, { systemId: DEFAULT_SYSTEM_ID, includeGlobal: false }).length, 1);
+
+  // Пустой каталог — пустые и спецификации: правила без материалов не нужны.
+  const empty = createSystem(db, {
+    name: 'Пустая', copyFrom: DEFAULT_SYSTEM_ID, copyCatalog: false,
+  }).system;
+  assert.equal(store.listSpecRules(db, { systemId: empty.id, includeGlobal: false }).length, 0);
+  db.close();
+});
+
 test('связи: copyCatalog:false оставляет каталог пустым', () => {
   const db = openDatabase(':memory:');
   addItem(db, 'item-1', 'Профиль');

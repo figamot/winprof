@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { openDatabase } from '../src/store/db.js';
+import { openDatabase, createSpecRule, listSpecRules, createOrder } from '../src/store/db.js';
 import {
   exportSystemsBundle, importSystemsBundle, validateSystemsBundle,
   SYSTEMS_FORMAT, SYSTEMS_VERSION,
@@ -371,4 +371,180 @@ test('импорт: 413 объясняется пользователю', () => 
   const lib = readFileSync(new URL('../public/lib.js', import.meta.url), 'utf8');
   assert.match(lib, /res\.status === 413/, 'случай 413 обработан');
   assert.match(lib, /client_max_body_size/, 'подсказка называет настройку');
+});
+
+// ─── Спецификации элементов в системах ────────────────────────────────
+//
+// Правило спецификации принадлежит системе: у систем свои материалы, и один
+// и тот же набор (уплотнитель по длине, крепёж по шагу) можно задать
+// по-разному. Поэтому правила едут вместе с системой, а не отдельным файлом.
+
+test('системы: выгружаются спецификации элементов, но не правила заказа', () => {
+  const db = blankDb();
+  seedSystem(db, 'sys-a', 'Система А');
+  seedSystem(db, 'sys-b', 'Система Б');
+  const orderId = createOrder(db, { number: 'OP-000001', total: 0 });
+  const a = createSpecRule(db, {
+    elmType: 'Рама', nom: 'n-a', materialId: 'm-a', name: 'Уплотнитель',
+    rule: 'length', factor: 1.1, systemId: 'sys-a',
+  });
+  const b = createSpecRule(db, {
+    elmType: 'Штапик', nom: 'n-b', materialId: 'm-b', name: 'Штапик увеличенный',
+    rule: 'count', factor: 2, systemId: 'sys-b',
+  });
+  const orderRule = createSpecRule(db, {
+    elmType: 'Рама', nom: 'n-a', materialId: 'm-c', name: 'Только этот заказ',
+    scope: 'order', orderId, systemId: 'sys-a',
+  });
+
+  const bundle = exportSystemsBundle(db);
+  assert.equal(bundle.counts.spec_rules, 2);
+  const ids = bundle.data.spec_rules.map((r) => r.id);
+  assert.ok(ids.includes(a.id), 'правило системы А в файле');
+  assert.ok(ids.includes(b.id), 'правило системы Б в файле');
+  assert.ok(!ids.includes(orderRule.id), 'правило уровня заказа с системой не едет');
+  assert.equal(bundle.data.spec_rules.find((r) => r.id === a.id).system_id, 'sys-a');
+  assert.equal(bundle.data.spec_rules.find((r) => r.id === b.id).system_id, 'sys-b');
+  db.close();
+});
+
+test('системы: спецификации элементов переносятся в чистую базу', () => {
+  const src = blankDb();
+  seedSystem(src, 'sys-a', 'Система А');
+  const rule = createSpecRule(src, {
+    elmType: 'Рама', nom: 'n-a', materialId: 'm-a', name: 'Уплотнитель СП',
+    article: 'UP-1', unit: 'mp', priceCents: 1700,
+    rule: 'length', factor: 1.05, stepMm: 300, scope: 'new', systemId: 'sys-a',
+  });
+  const bundle = JSON.parse(JSON.stringify(exportSystemsBundle(src)));
+  src.close();
+
+  const dst = blankDb();
+  const res = importSystemsBundle(dst, bundle);
+  assert.equal(res.created.spec_rules, 1);
+  const got = listSpecRules(dst, { systemId: 'sys-a', includeGlobal: false });
+  assert.equal(got.length, 1, 'правило приехало в свою систему');
+  assert.equal(got[0].id, rule.id);
+  assert.equal(got[0].name, 'Уплотнитель СП');
+  assert.equal(got[0].priceCents, 1700);
+  assert.equal(got[0].factor, 1.05);
+  assert.equal(got[0].scope, 'new');
+  assert.equal(got[0].systemId, 'sys-a');
+  dst.close();
+});
+
+test('системы: повторный импорт правил не плодит дубли и обновляет изменения', () => {
+  const src = blankDb();
+  seedSystem(src, 'sys-a', 'Система А');
+  createSpecRule(src, {
+    elmType: 'Рама', nom: 'n-a', materialId: 'm-a', name: 'Уплотнитель',
+    rule: 'length', factor: 1, systemId: 'sys-a',
+  });
+  const bundle = JSON.parse(JSON.stringify(exportSystemsBundle(src)));
+  src.close();
+
+  const dst = blankDb();
+  importSystemsBundle(dst, bundle);
+  // В источнике правило поправили: имя и коэффициент.
+  bundle.data.spec_rules[0].factor = 2.5;
+  bundle.data.spec_rules[0].name = 'Уплотнитель новый';
+  const res = importSystemsBundle(dst, bundle, { mode: 'merge' });
+  assert.equal(res.created.spec_rules, 0, 'новых нет');
+  assert.equal(res.updated.spec_rules, 1, 'существующее обновлено');
+  const rules = listSpecRules(dst, { systemId: 'sys-a', includeGlobal: false });
+  assert.equal(rules.length, 1, 'дубля нет');
+  assert.equal(rules[0].factor, 2.5);
+  assert.equal(rules[0].name, 'Уплотнитель новый');
+  dst.close();
+});
+
+test('системы: «дополнить» обновляет правило с другим id, а не падает на индексе', () => {
+  // В базе то же правило уже заведено локально — с другим id. Уникальный
+  // индекс не даст вставить второй, поэтому импорт обязан найти его по
+  // ключу «система + область + тип + марка + материал» и обновить.
+  const src = blankDb();
+  seedSystem(src, 'sys-a', 'Система А');
+  createSpecRule(src, {
+    elmType: 'Рама', nom: 'n-a', materialId: 'm-a', name: 'Из файла',
+    rule: 'length', factor: 1, systemId: 'sys-a',
+  });
+  const bundle = JSON.parse(JSON.stringify(exportSystemsBundle(src)));
+  src.close();
+
+  const dst = blankDb();
+  seedSystem(dst, 'sys-a', 'Система А');
+  const local = createSpecRule(dst, {
+    elmType: 'Рама', nom: 'n-a', materialId: 'm-a', name: 'Местное',
+    rule: 'length', factor: 3, systemId: 'sys-a',
+  });
+
+  const res = importSystemsBundle(dst, bundle, { mode: 'merge' });
+  assert.equal(res.created.spec_rules, 0);
+  assert.equal(res.updated.spec_rules, 1);
+  const rules = listSpecRules(dst, { systemId: 'sys-a', includeGlobal: false });
+  assert.equal(rules.length, 1, 'дубль не создан');
+  assert.equal(rules[0].id, local.id, 'обновлено местное правило');
+  assert.equal(rules[0].name, 'Из файла');
+  assert.equal(rules[0].factor, 1);
+  dst.close();
+});
+
+test('системы: «заменить» убирает правила системы из файла и не трогает чужие', () => {
+  const src = blankDb();
+  seedSystem(src, 'sys-a', 'Система А');
+  createSpecRule(src, {
+    elmType: 'Рама', nom: 'n-a', materialId: 'm-a', name: 'Из файла', systemId: 'sys-a',
+  });
+  const bundle = JSON.parse(JSON.stringify(exportSystemsBundle(src)));
+  src.close();
+
+  const dst = blankDb();
+  seedSystem(dst, 'sys-a', 'Система А');
+  seedSystem(dst, 'sys-b', 'Система Б');
+  createSpecRule(dst, {
+    elmType: 'Рама', nom: 'n-x', materialId: 'm-x', name: 'Лишнее в А', systemId: 'sys-a',
+  });
+  createSpecRule(dst, {
+    elmType: 'Рама', nom: 'n-y', materialId: 'm-y', name: 'Чужое в Б', systemId: 'sys-b',
+  });
+
+  const res = importSystemsBundle(dst, bundle, { mode: 'replace' });
+  assert.equal(res.created.spec_rules, 1);
+  const a = listSpecRules(dst, { systemId: 'sys-a', includeGlobal: false }).map((r) => r.name);
+  assert.deepEqual(a, ['Из файла'], 'лишнее правило системы из файла удалено');
+  assert.equal(listSpecRules(dst, { systemId: 'sys-b', includeGlobal: false }).length, 1,
+    'правила другой системы не тронуты');
+  dst.close();
+});
+
+test('системы: битые правила отклоняются до записи, старый файл без них читается', () => {
+  const src = blankDb();
+  seedSystem(src, 'sys-a', 'Система А');
+  createSpecRule(src, {
+    elmType: 'Рама', nom: 'n-a', materialId: 'm-a', name: 'X', systemId: 'sys-a',
+  });
+  const good = JSON.parse(JSON.stringify(exportSystemsBundle(src)));
+  src.close();
+
+  // Ссылка на систему, которой нет в файле.
+  const badSys = JSON.parse(JSON.stringify(good));
+  badSys.data.spec_rules[0].system_id = 'нет-такой';
+  assert.throws(() => validateSystemsBundle(badSys), /которой нет в файле/);
+
+  // Уровень заказа с системой не переносится.
+  const badOrder = JSON.parse(JSON.stringify(good));
+  badOrder.data.spec_rules[0].scope = 'order';
+  assert.throws(() => validateSystemsBundle(badOrder), /с системой не переносится/);
+
+  // Раздел должен быть массивом.
+  const badType = JSON.parse(JSON.stringify(good));
+  badType.data.spec_rules = {};
+  assert.throws(() => validateSystemsBundle(badType), /должен быть массивом/);
+
+  // Старый файл (без spec_rules) читается как раньше.
+  const old = JSON.parse(JSON.stringify(good));
+  delete old.data.spec_rules;
+  delete old.counts.spec_rules;
+  const parsed = validateSystemsBundle(old);
+  assert.equal(parsed.counts.spec_rules, 0);
 });
