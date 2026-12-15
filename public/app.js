@@ -1,5 +1,5 @@
 import { api, money, el } from './lib.js';
-import { normalizeRule } from './cnnRules.js?v=357';
+import { normalizeRule } from './cnnRules.js?v=359';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=357';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=357';
+} from './schemaBuilder.js?v=359';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=359';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=357';
+} from './elementSpec.js?v=359';
 
 const state = {
   catalog: null,
@@ -5951,112 +5951,174 @@ function downloadByLink(href) {
   a.remove();
 }
 
+// ─── Единый обмен данными ─────────────────────────────────────────────
+
 /**
- * Импортировать заказ из файла JSON.
- *
- * Заказ создаётся заново: позиции, схемы, цвета и табличные части переносятся
- * из файла. Если номер из файла уже занят, программа добавит суффикс — молча
- * перезаписать чужой заказ нельзя.
+ * Разделы обмена. Совпадают с BACKUP_SECTIONS на сервере; порядок — порядок
+ * галочек в меню.
  */
-async function importOrderFile() {
-  let picked;
-  try {
-    picked = await pickJsonFile();
-  } catch (e) {
-    toast(e.message, true);
-    return;
-  }
-  if (!picked) return;
+const BACKUP_SECTIONS = [
+  { id: 'materials', label: 'Материалы', hint: 'материалы, группы, единицы, фото' },
+  { id: 'furniture', label: 'Фурнитура', hint: 'наборы, пресеты и состав' },
+  { id: 'colors', label: 'Цвета', hint: 'цвета и покрытия' },
+  { id: 'characteristics', label: 'Характеристики', hint: 'справочник характеристик' },
+  { id: 'systems', label: 'Системы', hint: 'системы, настройки, цвета и привязки' },
+  { id: 'orders', label: 'Заказы', hint: 'все заказы с позициями и схемами' },
+  { id: 'constructive', label: 'Конструктив', hint: 'размеры конструктива и цвета слоёв' },
+];
 
-  const bundle = picked.data;
-  const src = bundle && bundle.order;
-  const count = Array.isArray(src && src.items) ? src.items.length : 0;
-  const ok = window.confirm(
-    `Импортировать заказ из файла «${picked.name}»?\n\n`
-    + `Номер в файле: ${(src && src.number) || '—'}\n`
-    + `Покупатель: ${(src && src.customer) || '—'}\n`
-    + `Позиций: ${count}\n\n`
-    + 'Заказ будет создан заново. Если номер уже занят, к нему добавится суффикс.',
-  );
-  if (!ok) return;
+const BACKUP_LABELS = Object.fromEntries(BACKUP_SECTIONS.map((s) => [s.id, s.label]));
 
-  try {
-    const res = await api('/api/orders/import', { method: 'POST', body: bundle });
-    toast(`Заказ ${res.number} импортирован: ${res.order.items.length} поз.`
-      + (res.renamed ? ' (номер был занят — выдан новый)' : ''));
-    await loadOrders();
-    await showOrder(res.number);
-  } catch (e) {
-    toast(e.message, true);
-  }
+/** Подпись со счётчиками раздела — одна и та же для базы и для файла. */
+function backupCountText(id, c) {
+  if (!c) return '';
+  const n = (v) => Number(v ?? 0);
+  if (id === 'materials') return `материалов ${n(c.items)}, фото ${n(c.photos)}`;
+  if (id === 'furniture') return `наборов ${n(c.sets)}`;
+  if (id === 'colors') return `цветов ${n(c.items)}`;
+  if (id === 'characteristics') return `характеристик ${n(c.attrs)}`;
+  if (id === 'systems') return `систем ${n(c.systems)}`;
+  if (id === 'orders') return `заказов ${n(c.orders)}, позиций ${n(c.items)}`;
+  if (id === 'constructive') return `настроек ${n(c.settings)}, цветов слоёв ${n(c.colors)}`;
+  return '';
+}
+
+/** Отмеченные разделы в меню. */
+function selectedBackupSections(box) {
+  return [...box.querySelectorAll('.backup-section')]
+    .filter((c) => c.checked)
+    .map((c) => c.value);
 }
 
 /**
- * Импортировать базу материалов из файла JSON.
+ * Открыть меню импорта/экспорта.
  *
- * Режим берётся из селекта рядом с кнопкой:
- *   дополнить — добавить и обновить; материалы, которых нет в файле, остаются;
- *   заменить  — сначала очистить справочники, затем залить из файла.
+ * Одно меню на все данные: галочками отмечается, что сохранить или загрузить.
+ * Раньше у материалов, фурнитуры, систем и конструктива были отдельные
+ * кнопки, и перенос на новый сервер приходилось делать в несколько заходов,
+ * помня порядок зависимостей. Теперь это один файл и один порядок.
  */
-async function importMaterialsFile() {
-  let picked;
+async function openBackupDialog() {
+  const existing = document.getElementById('backup-modal');
+  if (existing) existing.remove();
+
+  // Счётчики базы — чтобы перед выгрузкой видеть, сколько чего уйдёт.
+  let summary = null;
   try {
-    picked = await pickJsonFile();
-  } catch (e) {
-    toast(e.message, true);
-    return;
+    summary = await api('/api/backup/summary');
+  } catch { /* меню работает и без счётчиков */ }
+
+  const overlay = el('div', { id: 'backup-modal', class: 'pick-overlay' });
+  const box = el('div', { class: 'pick-box backup-box' });
+  const close = () => overlay.remove();
+
+  box.append(el('div', { class: 'pick-head' },
+    el('span', { class: 'pick-title' }, 'Импорт и экспорт данных'),
+    el('button', { class: 'pick-close', title: 'Закрыть', onclick: close }, '×')));
+  box.append(el('div', { class: 'pick-sub' },
+    'Отметьте разделы. «Сохранить в файл» выгрузит отмеченное в один JSON, '
+    + '«Загрузить из файла» возьмёт из файла отмеченное. Картинки материалов '
+    + 'переносятся вместе с материалами.'));
+
+  const allRow = el('label', { class: 'backup-row backup-row-all' },
+    el('input', { type: 'checkbox', id: 'backup-all', checked: '' }),
+    el('span', { class: 'backup-name' }, el('b', {}, 'Всё')),
+    el('span', { class: 'backup-note' }, 'все разделы'));
+  box.append(allRow);
+
+  const list = el('div', { class: 'backup-list' });
+  for (const sec of BACKUP_SECTIONS) {
+    const counts = summary?.counts?.[sec.id];
+    list.append(el('label', { class: 'backup-row' },
+      el('input', { type: 'checkbox', class: 'backup-section', value: sec.id, checked: '' }),
+      el('span', { class: 'backup-name' }, sec.label),
+      el('span', { class: 'backup-note' },
+        sec.hint + (counts ? ` · ${backupCountText(sec.id, counts)}` : ''))));
   }
-  if (!picked) return;
+  box.append(list);
 
-  const bundle = picked.data;
-  const c = (bundle && bundle.counts) || {};
-  const modeSel = $('#mat-import-mode');
-  const mode = modeSel ? modeSel.value : 'merge';
-  const replace = mode === 'replace';
+  // Режим нужен только импорту; при экспорте он не влияет ни на что.
+  const modeSel = el('select', { id: 'backup-mode', class: 'backup-mode-select' },
+    el('option', { value: 'merge' }, 'дополнить — существующее не стирать'),
+    el('option', { value: 'replace' }, 'заменить — выбранные разделы заменить данными из файла'));
+  box.append(el('label', { class: 'backup-mode' },
+    el('span', {}, 'При импорте:'), modeSel));
 
-  const ok = window.confirm(
-    `Импортировать базу материалов из файла «${picked.name}»?\n\n`
-    + `В файле: материалов ${c.mat_items ?? 0}, характеристик ${c.mat_attrs ?? 0}, `
-    + `значений ${c.mat_values ?? 0}.\n\n`
-    + (replace
-      ? 'Режим «заменить»: текущие справочники материалов, характеристик и групп '
-        + 'будут очищены, затем залиты из файла. Действие необратимо.'
-      : 'Режим «дополнить»: материалы из файла добавятся, совпадающие по коду — '
-        + 'обновятся. Остальные материалы базы останутся на месте.'),
-  );
-  if (!ok) return;
+  const status = el('div', { class: 'backup-status muted', id: 'backup-status' });
+  const exportBtn = el('button', { class: 'ghost', id: 'backup-export' }, 'Сохранить в файл');
+  const importBtn = el('button', { class: 'primary', id: 'backup-import' }, 'Загрузить из файла');
+  box.append(el('div', { class: 'backup-actions' }, exportBtn, importBtn, status));
 
+  const all = allRow.querySelector('input');
+  const boxes = [...list.querySelectorAll('.backup-section')];
+  const syncAll = () => {
+    all.checked = boxes.every((b) => b.checked);
+    all.indeterminate = !all.checked && boxes.some((b) => b.checked);
+  };
+  all.addEventListener('change', () => { for (const b of boxes) b.checked = all.checked; syncAll(); });
+  for (const b of boxes) b.addEventListener('change', syncAll);
+
+  exportBtn.addEventListener('click', () => exportBackupSelection(box, status));
+  importBtn.addEventListener('click', () => importBackupSelection(box, status));
+
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  document.addEventListener('keydown', function onEsc(e) {
+    if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onEsc); }
+  });
+
+  overlay.append(box);
+  document.body.append(overlay);
+}
+
+/** Сохранить отмеченные разделы в один файл. */
+async function exportBackupSelection(box, status) {
+  const ids = selectedBackupSections(box);
+  if (!ids.length) { toast('Отметьте хотя бы один раздел', true); return; }
+  status.textContent = 'Формирую файл…';
   try {
-    const res = await api('/api/materials/import', {
-      method: 'POST', body: { ...bundle, mode },
+    // Через fetch, а не ссылкой: если сервер откажет, это увидят текстом, а
+    // не пустой вкладкой. Имя файла приходит из Content-Disposition.
+    const res = await fetch('/api/backup/export.json?sections=' + encodeURIComponent(ids.join(',')), {
+      credentials: 'same-origin',
     });
-    const made = res.created || {};
-    const upd = res.updated || {};
-    toast(`База материалов импортирована: материалов ${made.mat_items ?? 0} новых, `
-      + `${upd.mat_items ?? 0} обновлено, характеристик ${made.mat_attrs ?? 0}`);
-    // Каталог в конструкторе собран из базы — перечитываем, иначе новые
-    // материалы появятся только после перезагрузки страницы.
-    await loadBuilderData();
-    // И перерисовываем открытую вкладку «Материалов»: она показывает данные
-    // из базы, которую мы только что изменили.
-    const activeTab = document.querySelector('.mat-tab.active');
-    switchMatTab(activeTab ? activeTab.dataset.matTab : 'items');
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const j = await res.json();
+        msg = j?.error?.message ?? msg;
+      } catch { /* не JSON — оставляем HTTP-код */ }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('content-disposition') ?? '';
+    const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+    const name = m ? decodeURIComponent(m[1]) : 'oknaprofi-backup.json';
+    const url = URL.createObjectURL(blob);
+    const a = el('a', { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    const size = blob.size >= 1024 * 1024
+      ? `${(blob.size / 1024 / 1024).toFixed(1)} МБ`
+      : `${Math.max(1, Math.round(blob.size / 1024))} КБ`;
+    status.textContent = `Файл «${name}» сохранён (${size})`;
+    toast('Файл экспорта сохранён');
   } catch (e) {
+    status.textContent = e.message;
     toast(e.message, true);
   }
 }
 
 /**
- * Импортировать каталог фурнитуры из файла JSON.
+ * Загрузить отмеченные разделы из файла.
  *
- * Режим берётся из селекта рядом с кнопкой:
- *   дополнить — наборы из файла добавятся или обновятся, остальные останутся;
- *   заменить  — каталог фурнитуры очищается и заливается из файла.
- *
- * Состав набора заменяется целиком, а не дополняется: строка состава — часть
- * набора, и добавление дало бы дубли деталей в спецификации.
+ * Старые файлы одного раздела (материалы, фурнитура, конструктив, заказ)
+ * продолжают открываться: у них свой маркер и свой маршрут.
  */
-async function importFurnitureFile() {
+async function importBackupSelection(box, status) {
+  const ids = selectedBackupSections(box);
+  if (!ids.length) { toast('Отметьте хотя бы один раздел', true); return; }
   let picked;
   try {
     picked = await pickJsonFile();
@@ -6067,84 +6129,148 @@ async function importFurnitureFile() {
   if (!picked) return;
 
   const bundle = picked.data;
-  const c = (bundle && bundle.counts) || {};
-  const modeSel = $('#furn-import-mode');
-  const mode = modeSel ? modeSel.value : 'merge';
-  const replace = mode === 'replace';
+  const mode = box.querySelector('#backup-mode')?.value === 'replace' ? 'replace' : 'merge';
+  if (!bundle || typeof bundle !== 'object') {
+    toast('Файл пуст или не является JSON-объектом', true);
+    return;
+  }
 
+  if (bundle.format !== 'oknaprofi-backup') {
+    await importLegacyBundle(bundle, picked.name, mode, status);
+    return;
+  }
+
+  const available = Array.isArray(bundle.sections) && bundle.sections.length
+    ? bundle.sections
+    : Object.keys(bundle.data ?? {});
+  const chosen = ids.filter((id) => available.includes(id));
+  if (!chosen.length) {
+    toast('В файле нет отмеченных разделов. Отметьте те, что есть в файле.', true);
+    return;
+  }
+  const lines = chosen.map((id) => {
+    const c = bundle.counts?.[id] ?? bundle.data?.[id]?.counts ?? null;
+    return `  • ${BACKUP_LABELS[id] ?? id}${c ? ' — ' + backupCountText(id, c) : ''}`;
+  });
+  const skipped = available.filter((id) => !chosen.includes(id)).map((id) => BACKUP_LABELS[id] ?? id);
   const ok = window.confirm(
-    `Импортировать фурнитуру из файла «${picked.name}»?\n\n`
-    + `В файле: узлов каталога ${c.furn_sets ?? 0} `
-    + `(папок ${c.folders ?? 0}, наборов ${c.kits ?? 0}, пресетов ${c.presets ?? 0}), `
-    + `строк состава ${c.furn_spec ?? 0}, правил открывания ${c.furn_open_tunes ?? 0}, `
-    + `ограничений ${c.furn_restrictions ?? 0}.\n\n`
-    + (replace
-      ? 'Режим «заменить»: весь каталог фурнитуры будет очищен, затем залит из файла. '
-        + 'Действие необратимо.'
-      : 'Режим «дополнить»: наборы из файла добавятся или обновятся вместе с составом. '
-        + 'Остальные наборы базы останутся на месте.'),
+    `Импортировать из файла «${picked.name}»?\n\n`
+    + `Будут импортированы:\n${lines.join('\n')}\n`
+    + (skipped.length ? `\nНе отмечены и останутся как есть: ${skipped.join(', ')}.\n` : '')
+    + `\nРежим: ${mode === 'replace'
+      ? 'ЗАМЕНИТЬ — выбранные разделы будут заменены данными из файла.'
+      : 'дополнить — данные из файла добавятся и обновятся, остальное останется.'}`,
   );
   if (!ok) return;
 
+  status.textContent = 'Импортирую…';
   try {
-    const res = await api('/api/furniture/import', { method: 'POST', body: { ...bundle, mode } });
-    const made = res.created || {};
-    const missing = res.materials?.missing?.length ?? 0;
-    toast(`Фурнитура импортирована: наборов ${made.furn_sets ?? 0} новых, `
-      + `строк состава ${made.furn_spec ?? 0}`
-      + (missing ? `. Деталей без материала в базе: ${missing} — загрузите базу материалов` : ''));
-    // Каталог фурнитуры в конструкторе собран из базы — перечитываем.
-    await loadBuilderData();
-    switchMatTab('furn');
+    const res = await api('/api/backup/import', {
+      method: 'POST',
+      body: { ...bundle, sections: chosen, mode },
+    });
+    const msg = describeBackupImport(res);
+    status.textContent = msg;
+    toast(msg);
+    await reloadAfterBackupImport();
   } catch (e) {
+    status.textContent = e.message;
     toast(e.message, true);
   }
 }
 
-/**
- * Импортировать настройки конструктора из файла JSON.
- *
- * Настройки — это «ключ → значение»: импорт обновляет совпавшие ключи и
- * добавляет недостающие, но не трогает те, которых нет в файле. После импорта
- * размеры применяются к движку и холст перерисовывается.
- */
-async function importConstructiveFile() {
-  let picked;
-  try {
-    picked = await pickJsonFile();
-  } catch (e) {
-    toast(e.message, true);
+/** Импорт файла старого формата (один раздел) — целиком. */
+async function importLegacyBundle(bundle, name, mode, status) {
+  const legacy = {
+    'oknaprofi-materials': { url: '/api/materials/import', label: 'база материалов' },
+    'oknaprofi-furniture': { url: '/api/furniture/import', label: 'каталог фурнитуры' },
+    'oknaprofi-constructive': { url: '/api/constructive/import', label: 'настройки конструктора' },
+    'oknaprofi-order': { url: '/api/orders/import', label: 'заказ' },
+  }[bundle.format];
+  if (!legacy) {
+    toast(`Это не файл обмена «ОкнаПрофи»: формат «${bundle.format ?? 'без маркера'}» не поддерживается`, true);
     return;
   }
-  if (!picked) return;
-
-  const bundle = picked.data;
-  const c = (bundle && bundle.counts) || {};
   const ok = window.confirm(
-    `Импортировать настройки конструктора из файла «${picked.name}»?\n\n`
-    + `В файле: размеров конструктива ${c.constructive_settings ?? 0}, `
-    + `цветов слоёв ${c.constructive_colors ?? 0}.\n\n`
-    + 'Совпавшие настройки будут заменены значениями из файла. Настройки, '
-    + 'которых нет в файле, останутся как есть. Геометрия уже сохранённых '
-    + 'заказов не пересчитывается — размеры применяются к новым расчётам.',
+    `Файл «${name}» — старая выгрузка: ${legacy.label}.\n\n`
+    + 'Он импортируется целиком, без выбора разделов (галочки относятся к новому '
+    + 'единому файлу обмена). Продолжить?',
   );
   if (!ok) return;
-
+  status.textContent = 'Импортирую…';
   try {
-    const res = await api('/api/constructive/import', { method: 'POST', body: bundle });
-    const made = res.created || {};
-    const upd = res.updated || {};
-    const missing = res.colors?.missing?.length ?? 0;
-    toast(`Настройки конструктора импортированы: ${made.constructive_settings ?? 0} новых, `
-      + `${upd.constructive_settings ?? 0} обновлено`
-      + (missing ? `. Цветов нет в базе материалов: ${missing}` : ''));
-    // Применяем новые размеры к движку и перерисовываем всё, что от них зависит.
-    await loadConstructive();
-    recalcCells();
-    renderCanvas();
-    renderSpecTable();
+    const body = bundle.format === 'oknaprofi-order' ? bundle : { ...bundle, mode };
+    await api(legacy.url, { method: 'POST', body });
+    const msg = `Импортировано: ${legacy.label}`;
+    status.textContent = msg;
+    toast(msg);
+    await reloadAfterBackupImport();
   } catch (e) {
+    status.textContent = e.message;
     toast(e.message, true);
+  }
+}
+
+/** Что именно импортировалось — в одну строку для тоста и меню. */
+function describeBackupImport(res) {
+  const imp = res.imported ?? {};
+  const n = (v) => Number(v ?? 0);
+  const parts = [];
+  if (imp.materials) {
+    const c = imp.materials.created ?? {};
+    const u = imp.materials.updated ?? {};
+    parts.push(`материалов ${n(c.mat_items) + n(u.mat_items)}`
+      + ` (новых ${n(c.mat_items)}, обновлено ${n(u.mat_items)})`
+      + (n(c.mat_item_photos) ? `, фото ${n(c.mat_item_photos)}` : ''));
+  }
+  if (imp.colors) {
+    const c = imp.colors.created ?? {};
+    const u = imp.colors.updated ?? {};
+    parts.push(`цветов ${n(c.mat_items) + n(u.mat_items)}`);
+  }
+  if (imp.characteristics) {
+    const c = imp.characteristics.created ?? {};
+    const u = imp.characteristics.updated ?? {};
+    parts.push(`характеристик ${n(c.mat_attrs) + n(u.mat_attrs)}`);
+  }
+  if (imp.systems) {
+    const s = imp.systems.systems ?? {};
+    parts.push(`систем ${n(s.created)} новых, ${n(s.updated)} обновлено`);
+    const missI = imp.systems.missing?.items?.length ?? 0;
+    const missF = imp.systems.missing?.furniture?.length ?? 0;
+    if (missI || missF) parts.push(`не найдено в базе: материалов ${missI}, фурнитуры ${missF}`);
+  }
+  if (imp.constructive) {
+    const c = imp.constructive.created ?? {};
+    const u = imp.constructive.updated ?? {};
+    parts.push(`настроек конструктива ${n(c.constructive_settings) + n(u.constructive_settings)}`);
+  }
+  if (imp.furniture) {
+    const c = imp.furniture.created ?? {};
+    const u = imp.furniture.updated ?? {};
+    parts.push(`фурнитуры ${n(c.furn_sets) + n(u.furn_sets)} наборов`);
+  }
+  if (imp.orders) {
+    const o = imp.orders;
+    parts.push(`заказов ${n(o.created)}`
+      + (n(o.skipped) ? `, пропущено ${n(o.skipped)} (номер уже занят)` : '')
+      + (n(o.replaced) ? `, заменено ${n(o.replaced)}` : ''));
+  }
+  return 'Импорт завершён: ' + (parts.length
+    ? parts.join('; ')
+    : (res.sections ?? []).map((id) => BACKUP_LABELS[id] ?? id).join(', '));
+}
+
+/** Перечитать всё, что зависит от импортированных данных. */
+async function reloadAfterBackupImport() {
+  try { await loadBuilderData(); } catch { /* ниже попробует ещё раз */ }
+  try { await loadSystemList(); } catch { /* работаем на системе по умолчанию */ }
+  try { await loadConstructive(state.builder.systemRef || null); } catch { /* ... */ }
+  try { await loadOrders(); } catch { /* ... */ }
+  if (state.tab === 'catalog') {
+    try { await initMaterialsTab(); } catch { /* ... */ }
+  } else if (state.tab === 'builder') {
+    try { recalcCells(); renderCanvas(); renderSpecTable(); } catch { /* ... */ }
   }
 }
 
@@ -9117,15 +9243,9 @@ function bind() {
       toast(e.message, true);
     }
   });
-  // Обмен данными: заказ целиком (со схемами) и база материалов.
-  $('#btn-import-order').addEventListener('click', importOrderFile);
-  $('#btn-mat-export').addEventListener('click', () => downloadByLink('/api/materials/export.json'));
-  $('#btn-mat-import').addEventListener('click', importMaterialsFile);
-  // Обмен фурнитурой и настройками конструктора.
-  $('#btn-furn-export').addEventListener('click', () => downloadByLink('/api/furniture/export.json'));
-  $('#btn-furn-import').addEventListener('click', importFurnitureFile);
-  $('#btn-constructive-export').addEventListener('click', () => downloadByLink('/api/constructive/export.json'));
-  $('#btn-constructive-import').addEventListener('click', importConstructiveFile);
+  // Обмен данными: одно меню с галочками разделов (материалы, фурнитура,
+  // цвета, характеристики, системы, заказы, конструктив).
+  $('#btn-backup')?.addEventListener('click', openBackupDialog);
 
   $('#btn-close-order').addEventListener('click', () => { $('#order-detail-card').hidden = true; });
   // Ссылка на открытый заказ. uid берём из state.orderDetail: он приходит с

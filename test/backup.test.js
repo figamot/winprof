@@ -1,0 +1,709 @@
+/**
+ * Единый импорт/экспорт: один файл, разделы галочками.
+ *
+ * Проверяем то, ради чего он делается — перенос производства на новый
+ * сервер одной операцией, — и то, что легко сломать:
+ *   1. В файл едут только отмеченные разделы; «Всё» — все.
+ *   2. Фото материалов переносятся вместе с материалами (base64 → байты).
+ *   3. Материалы и цвета не стирают друг друга: это одна таблица mat_items,
+ *      разделённая по группе mg-colors.
+ *   4. Раздел проверяется ДО записи: ошибка в последнем не оставляет базу
+ *      наполовину залитой.
+ *   5. Порядок импорта — по зависимостям: характеристики, материалы, цвета,
+ *      системы, конструктив, фурнитура, заказы.
+ *   6. Заказы переносятся ВСЕ, включая архивные; при «дополнить» занятый
+ *      номер пропускается, при «заменить» — заказ заменяется целиком.
+ *   7. Сводка для меню считает то же, что уедет в файл.
+ *   8. Единый файл защищён ролью администратора; картинки в нём есть.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+import { openDatabase, tx, getOrder, createOrder, addOrderItem, recalcOrderTotal } from '../src/store/db.js';
+import * as store from '../src/store/db.js';
+import {
+  BACKUP_FORMAT, BACKUP_VERSION, BACKUP_SECTIONS, BACKUP_SECTION_IDS, BACKUP_IMPORT_ORDER,
+  exportBackupBundle, validateBackupBundle, importBackupBundle, backupSummary,
+  normalizeBackupSections, exportMaterialsBundle, importMaterialsBundle,
+  exportOrdersBundle, validateOrdersBundle, importOrdersBundle,
+  exportCharacteristicsBundle, validateCharacteristicsBundle, importCharacteristicsBundle,
+  exportSystemsBundle, importSystemsBundle,
+  MATERIALS_FORMAT, MATERIALS_VERSION, ORDERS_FORMAT, CHARACTERISTICS_FORMAT, SYSTEMS_FORMAT,
+} from '../src/store/transfer.js';
+import { addPhoto } from '../src/store/photos.js';
+import { createSystem, saveConstructive, getConstructive } from '../src/store/systems.js';
+import { createItem } from '../src/store/materials.js';
+
+/** PNG 1×1 — настоящий файл, чтобы проверка сигнатуры его приняла. */
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/** База без засеянной системы: она мешает считать созданные. */
+function blankDb() {
+  const db = openDatabase(':memory:');
+  db.exec('DELETE FROM system_items');
+  db.exec('DELETE FROM system_furniture');
+  db.exec('DELETE FROM constructive_settings');
+  db.exec('DELETE FROM constructive_colors');
+  db.exec('DELETE FROM systems');
+  return db;
+}
+
+/**
+ * База со всем понемногу: материалы (с фото), цвета, характеристика,
+ * система с настройками, фурнитура, заказ.
+ */
+function seedFull() {
+  const db = blankDb();
+  const now = new Date().toISOString();
+  tx(db, () => {
+    db.prepare('INSERT INTO mat_groups (id, code, name, sorting) VALUES (?,?,?,?)')
+      .run('mg-test', 'test', 'Тестовая группа', 10);
+    db.prepare('INSERT INTO mat_attr_groups (id, name, name_norm, sorting) VALUES (?,?,?,?)')
+      .run('grp-test', 'Тест', 'тест', 10);
+    db.prepare(`INSERT INTO mat_attrs (id, code, name, name_norm, group_id, value_type, unit)
+      VALUES (?,?,?,?,?,?,?)`).run('attr-1', 'shirina', 'Ширина', 'ширина', 'grp-test', 'number', 'mm');
+
+    // Материал
+    db.prepare(`INSERT INTO mat_items (id, code, name, group_id, unit, price_cents, price_unit, is_active)
+      VALUES (?,?,?,?,?,?,?,?)`).run('item-1', 'TEST0001', 'Профиль тестовый', 'mg-test', 'mp', 45000, 'mp', 1);
+    db.prepare('INSERT INTO mat_values (item_id, attr_id, value_num) VALUES (?,?,?)')
+      .run('item-1', 'attr-1', 86);
+    // Цвет: та же таблица mat_items, но группа mg-colors.
+    db.prepare(`INSERT INTO mat_items (id, code, name, group_id, unit, price_cents, price_unit, is_active)
+      VALUES (?,?,?,?,?,?,?,?)`).run('color-1', 'RAL1001', 'RAL 1001 бежевый', 'mg-colors', 'pcs', 1000, 'pcs', 1);
+  });
+
+  // Фото материала — через хранилище, чтобы проверить настоящий путь.
+  const photo = addPhoto(db, 'item-1', {
+    data: PNG_1X1.toString('base64'), name: 'profile.png', width: 1, height: 1,
+  }, { createdBy: 'admin' });
+  assert.equal(photo.ok, true, photo.error);
+
+  // Система с настройками
+  createSystem(db, { id: 'sys-a', name: 'Система А', sorting: 10 });
+  saveConstructive(db, 'sys-a', { values: { frame: 66 }, colors: { frame: '#ffffff' } });
+  // Материал привязан к системе (после её создания: внешний ключ).
+  db.prepare('INSERT OR IGNORE INTO system_items (system_id, item_id) VALUES (?,?)').run('sys-a', 'item-1');
+
+  // Фурнитура
+  db.prepare(`INSERT INTO furn_sets (ref, name, is_folder, updated_at) VALUES (?,?,?,?)`)
+    .run('furn-set-1', 'Набор', 0, now);
+  db.prepare('INSERT INTO system_furniture (system_id, set_ref) VALUES (?,?)').run('sys-a', 'furn-set-1');
+
+  // Заказ с одной позицией
+  const oid = createOrder(db, { number: 'OP-000100', customer: 'ООО «Тест»', note: 'обмен', total: 0 });
+  addOrderItem(db, oid, {
+    productId: null, name: 'Окно', width: 1200, height: 1400, quantity: 1,
+    unitPrice: 100000, total: 100000, spec: { lines: [], totals: [] },
+  });
+  recalcOrderTotal(db, oid);
+  return db;
+}
+
+// ─── Разделы и выбор ───────────────────────────────────────────────────
+
+test('обмен: разделы меню — ровно семь, и все известны импорту', () => {
+  assert.deepEqual(
+    BACKUP_SECTION_IDS,
+    ['materials', 'furniture', 'colors', 'characteristics', 'systems', 'orders', 'constructive'],
+  );
+  // Каждый раздел меню должен быть в порядке импорта: иначе галочка есть, а
+  // импорт её молча пропустит.
+  for (const id of BACKUP_SECTION_IDS) {
+    assert.ok(BACKUP_IMPORT_ORDER.includes(id), `раздел ${id} есть в порядке импорта`);
+  }
+  assert.equal(BACKUP_IMPORT_ORDER.length, BACKUP_SECTION_IDS.length, 'лишних разделов в порядке нет');
+});
+
+test('обмен: выбор разделов понимает список, строку и «всё»', () => {
+  assert.equal(normalizeBackupSections(undefined), null, 'без параметра — всё');
+  assert.equal(normalizeBackupSections(null), null);
+  assert.equal(normalizeBackupSections([]), null);
+  assert.equal(normalizeBackupSections('all'), null);
+
+  const s1 = normalizeBackupSections(['materials', 'orders']);
+  assert.equal(s1.size, 2);
+  assert.ok(s1.has('materials') && s1.has('orders'));
+
+  const s2 = normalizeBackupSections('materials,colors');
+  assert.equal(s2.size, 2);
+
+  // Неизвестные идентификаторы отбрасываются, а не ломают разбор.
+  const s3 = normalizeBackupSections(['materials', 'нет-такого']);
+  assert.equal(s3.size, 1);
+  assert.ok(s3.has('materials'));
+
+  // Только неизвестные — как «всё»: иначе экспорт молча стал бы пустым.
+  assert.equal(normalizeBackupSections(['нет-такого']), null);
+});
+
+// ─── Экспорт ───────────────────────────────────────────────────────────
+
+test('обмен: экспорт всех разделов содержит маркер и семь разделов', () => {
+  const db = seedFull();
+  const b = exportBackupBundle(db);
+  assert.equal(b.format, BACKUP_FORMAT);
+  assert.equal(b.version, BACKUP_VERSION);
+  assert.deepEqual(b.sections, BACKUP_SECTION_IDS);
+  for (const id of BACKUP_SECTION_IDS) {
+    assert.ok(b.data[id], `раздел ${id} в файле`);
+    assert.ok(b.counts[id], `счётчик ${id} в файле`);
+  }
+  db.close();
+});
+
+test('обмен: в файл едут только отмеченные разделы', () => {
+  const db = seedFull();
+  const b = exportBackupBundle(db, { sections: ['materials', 'orders'] });
+  assert.deepEqual(b.sections, ['materials', 'orders']);
+  assert.ok(b.data.materials, 'материалы есть');
+  assert.ok(b.data.orders, 'заказы есть');
+  assert.equal(b.data.furniture, undefined, 'фурнитуры нет');
+  assert.equal(b.data.colors, undefined, 'цветов нет');
+  assert.equal(b.data.systems, undefined, 'систем нет');
+  db.close();
+});
+
+test('обмен: цвета не попадают в раздел «Материалы» и наоборот', () => {
+  // Материалы и цвета — одна таблица mat_items, разделённая по группе.
+  // Без фильтра «Материалы» утащили бы цвета, и галочка «Цвета» ничего бы
+  // не решала, а при импорте материалы затирали бы цвета.
+  const db = seedFull();
+  const b = exportBackupBundle(db);
+  const matIds = b.data.materials.data.mat_items.map((r) => r.id);
+  const colorIds = b.data.colors.data.mat_items.map((r) => r.id);
+  assert.ok(matIds.includes('item-1'), 'материал в своём разделе');
+  assert.ok(!matIds.includes('color-1'), 'цвета в материалах нет');
+  assert.ok(colorIds.includes('color-1'), 'цвет в своём разделе');
+  assert.ok(!colorIds.includes('item-1'), 'материала в цветах нет');
+  db.close();
+});
+
+test('обмен: в файл едут фотографии материалов', () => {
+  // Без фото материал переносится, а картинка — нет, и заметить это можно
+  // только открыв карточку.
+  const db = seedFull();
+  const b = exportBackupBundle(db, { sections: ['materials'] });
+  const photos = b.data.materials.data.mat_item_photos;
+  assert.equal(photos.length, 1, 'фото в файле');
+  assert.equal(photos[0].encoding, 'base64', 'байты закодированы в base64');
+  assert.equal(photos[0].item_id, 'item-1');
+  assert.ok(typeof photos[0].data === 'string' && photos[0].data.length > 10);
+  // Декодируется обратно в тот же PNG.
+  assert.deepEqual(Buffer.from(photos[0].data, 'base64'), PNG_1X1);
+  db.close();
+});
+
+test('обмен: сводка для меню считает то же, что уедет в файл', () => {
+  const db = seedFull();
+  const s = backupSummary(db);
+  const b = exportBackupBundle(db);
+
+  assert.equal(s.materials.items, b.data.materials.data.mat_items.length);
+  assert.equal(s.materials.photos, b.data.materials.data.mat_item_photos.length);
+  assert.equal(s.colors.items, b.data.colors.data.mat_items.length);
+  assert.equal(s.characteristics.attrs, b.data.characteristics.data.mat_attrs.length);
+  assert.equal(s.systems.systems, b.data.systems.data.systems.length);
+  assert.equal(s.furniture.sets, b.data.furniture.data.furn_sets.length);
+  assert.equal(s.orders.orders, b.data.orders.data.orders.length);
+  assert.equal(s.orders.items, b.data.orders.counts.items);
+  assert.equal(s.constructive.settings, b.data.constructive.data.constructive_settings.length);
+  db.close();
+});
+
+// ─── Импорт ────────────────────────────────────────────────────────────
+
+test('обмен: полный файл переносится в чистую базу целиком', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src)));
+  const dst = openDatabase(':memory:');
+  const res = importBackupBundle(dst, bundle, store, { mode: 'replace' });
+
+  assert.deepEqual(res.sections.slice().sort(), BACKUP_SECTION_IDS.slice().sort());
+  for (const id of BACKUP_SECTION_IDS) assert.ok(res.imported[id], `раздел ${id} импортирован`);
+
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM mat_items').get().n, 2, 'материал и цвет');
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n, 1, 'фото');
+  assert.deepEqual(
+    Buffer.from(dst.prepare('SELECT data FROM mat_item_photos').get().data),
+    PNG_1X1,
+    'байты фото совпали',
+  );
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_attrs WHERE id = 'attr-1'").get().n, 1);
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_values WHERE item_id = 'item-1'").get().n, 1);
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM systems WHERE id = 'sys-a'").get().n, 1);
+  assert.equal(getConstructive(dst, 'sys-a').values.frame, 66, 'настройка системы');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM furn_sets WHERE ref = 'furn-set-1'").get().n, 1);
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_furniture WHERE set_ref = 'furn-set-1'").get().n, 1);
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM orders WHERE number = 'OP-000100'").get().n, 1);
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM order_item').get().n, 1);
+  src.close();
+  dst.close();
+});
+
+test('обмен: порядок импорта — по зависимостям', () => {
+  // Связи систем с материалами и фурнитурой разрешаются, только если
+  // справочники уже в базе. Нарушь порядок — связи пропадут.
+  const idx = (id) => BACKUP_IMPORT_ORDER.indexOf(id);
+  assert.ok(idx('characteristics') < idx('materials'), 'характеристики раньше материалов');
+  assert.ok(idx('materials') < idx('systems'), 'материалы раньше систем');
+  assert.ok(idx('colors') < idx('systems'), 'цвета раньше систем');
+  assert.ok(idx('furniture') < idx('orders'), 'фурнитура раньше заказов');
+  assert.ok(idx('systems') < idx('constructive'), 'системы раньше конструктива');
+});
+
+test('обмен: в чистую базу приходят все связи, а не половина', () => {
+  // Главная проверка переноса: если порядок разделов неверен, системы
+  // приедут с пустым каталогом, и это заметят только в конструкторе.
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src)));
+  const dst = openDatabase(':memory:');
+  importBackupBundle(dst, bundle, store, { mode: 'replace' });
+
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_items WHERE item_id = 'item-1'").get().n, 1,
+    'связь материала с системой');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_furniture WHERE set_ref = 'furn-set-1'").get().n, 1,
+    'связь фурнитуры с системой');
+  // У системы ровно одна своя связь (item-1) и ни одной чужой: в источнике
+  // других связей не было.
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_items WHERE system_id = 'sys-a'").get().n, 1,
+    'у системы только её связи');
+  src.close();
+  dst.close();
+});
+
+test('обмен: «дополнить» не стирает разделы, которых нет в файле', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['materials'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  // В целевой базе есть свой материал и свой цвет.
+  tx(dst, () => {
+    dst.prepare('INSERT INTO mat_groups (id, code, name) VALUES (?,?,?)').run('mg-other', 'other', 'Другая');
+    dst.prepare(`INSERT INTO mat_items (id, code, name, group_id, is_active) VALUES (?,?,?,?,?)`)
+      .run('item-other', 'OTHER0001', 'Свой материал', 'mg-other', 1);
+    dst.prepare(`INSERT INTO mat_items (id, code, name, group_id, is_active) VALUES (?,?,?,?,?)`)
+      .run('color-own', 'RAL9999', 'Свой цвет', 'mg-colors', 1);
+  });
+
+  importBackupBundle(dst, bundle, store, { mode: 'merge' });
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'item-other'").get().n, 1,
+    'свой материал остался');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'color-own'").get().n, 1,
+    'свой цвет остался');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'item-1'").get().n, 1,
+    'материал из файла добавился');
+  dst.close();
+});
+
+test('обмен: «заменить» снимает только отмеченные разделы', () => {
+  // Ключевое свойство: замена одного раздела не должна сносить соседние —
+  // иначе «заменить материалы» уничтожило бы цвета и системы.
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['materials'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  tx(dst, () => {
+    dst.prepare('INSERT INTO mat_groups (id, code, name) VALUES (?,?,?)').run('mg-other', 'other', 'Другая');
+    dst.prepare(`INSERT INTO mat_items (id, code, name, group_id, is_active) VALUES (?,?,?,?,?)`)
+      .run('item-other', 'OTHER0001', 'Лишний материал', 'mg-other', 1);
+    // Цвет — тоже mat_items, но другая группа: он не должен пострадать.
+    dst.prepare(`INSERT INTO mat_items (id, code, name, group_id, is_active) VALUES (?,?,?,?,?)`)
+      .run('color-own', 'RAL9999', 'Свой цвет', 'mg-colors', 1);
+    // Система с настройками — тоже не должна пострадать.
+    dst.prepare(`INSERT INTO systems (id, name, sorting, created_at, updated_at)
+      VALUES (?,?,?,?,?)`).run('sys-own', 'Своя система', 1, new Date().toISOString(), new Date().toISOString());
+    dst.prepare(`INSERT INTO constructive_settings (system_id, key, value, updated_at)
+      VALUES (?,?,?,?)`).run('sys-own', 'frame', 55, new Date().toISOString());
+  });
+
+  const res = importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  assert.deepEqual(res.sections, ['materials']);
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'item-other'").get().n, 0,
+    'лишний материал удалён');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'color-own'").get().n, 1,
+    'цвет не тронут — он в другом разделе');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM systems WHERE id = 'sys-own'").get().n, 1,
+    'система не тронута');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM constructive_settings WHERE system_id = 'sys-own'").get().n, 1,
+    'настройки системы не тронуты');
+  dst.close();
+});
+
+test('обмен: «заменить цвета» не сносит материалы', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['colors'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  tx(dst, () => {
+    dst.prepare('INSERT INTO mat_groups (id, code, name) VALUES (?,?,?)').run('mg-other', 'other', 'Другая');
+    dst.prepare(`INSERT INTO mat_items (id, code, name, group_id, is_active) VALUES (?,?,?,?,?)`)
+      .run('item-other', 'OTHER0001', 'Свой материал', 'mg-other', 1);
+    dst.prepare(`INSERT INTO mat_items (id, code, name, group_id, is_active) VALUES (?,?,?,?,?)`)
+      .run('color-own', 'RAL9999', 'Лишний цвет', 'mg-colors', 1);
+  });
+
+  importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'item-other'").get().n, 1,
+    'материал остался');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'color-own'").get().n, 0,
+    'лишний цвет удалён');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'color-1'").get().n, 1,
+    'цвет из файла пришёл');
+  dst.close();
+});
+
+test('обмен: битый раздел в середине файла не заливает базу наполовину', () => {
+  // Проверяем ВСЕ выбранные разделы до первой записи.
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src)));
+  src.close();
+
+  // Материалы в порядке, а вот фурнитура испорчена: убираем furn_sets.
+  const bad = JSON.parse(JSON.stringify(bundle));
+  bad.data.furniture.data.furn_sets = [];
+
+  const dst = openDatabase(':memory:');
+  const before = dst.prepare('SELECT COUNT(*) AS n FROM mat_items').get().n;
+  assert.throws(() => importBackupBundle(dst, bad, store, { mode: 'merge' }), /нет ни одного узла каталога фурнитуры/);
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM mat_items').get().n, before,
+    'материалы не записались — проверка прошла до записи');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM systems WHERE id = 'sys-a'").get().n, 0,
+    'системы не записались');
+  dst.close();
+});
+
+test('обмен: отметка «заказы» не импортирует материалы', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src)));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  const res = importBackupBundle(dst, bundle, store, { sections: ['orders'], mode: 'merge' });
+  assert.deepEqual(res.sections, ['orders']);
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM orders WHERE number = 'OP-000100'").get().n, 1, 'заказ пришёл');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_items WHERE id = 'item-1'").get().n, 0,
+    'материал не пришёл');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM systems WHERE id = 'sys-a'").get().n, 0, 'система не пришла');
+  dst.close();
+});
+
+test('обмен: в файле нет отмеченных разделов — понятная ошибка', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['materials'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  assert.throws(
+    () => importBackupBundle(dst, bundle, store, { sections: ['orders'] }),
+    /нет выбранных разделов/,
+  );
+  dst.close();
+});
+
+test('обмен: чужой файл отклоняется', () => {
+  const db = openDatabase(':memory:');
+  assert.throws(() => validateBackupBundle(null), /пуст/);
+  assert.throws(
+    () => validateBackupBundle({ format: MATERIALS_FORMAT, version: 1, data: {} }),
+    /не файл обмена/,
+  );
+  assert.throws(() => validateBackupBundle({ format: BACKUP_FORMAT, version: BACKUP_VERSION + 1, data: {} }),
+    /более новой версией/);
+  assert.throws(() => validateBackupBundle({ format: BACKUP_FORMAT, version: 1, data: {} }),
+    /нет ни одного раздела/);
+  db.close();
+});
+
+test('обмен: повторный импорт не плодит дублей', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src)));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  const first = {
+    items: dst.prepare('SELECT COUNT(*) AS n FROM mat_items').get().n,
+    photos: dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n,
+    orders: dst.prepare('SELECT COUNT(*) AS n FROM orders').get().n,
+    systemItems: dst.prepare('SELECT COUNT(*) AS n FROM system_items').get().n,
+  };
+  importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  const second = {
+    items: dst.prepare('SELECT COUNT(*) AS n FROM mat_items').get().n,
+    photos: dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n,
+    orders: dst.prepare('SELECT COUNT(*) AS n FROM orders').get().n,
+    systemItems: dst.prepare('SELECT COUNT(*) AS n FROM system_items').get().n,
+  };
+  assert.deepEqual(second, first, 'повторный импорт ничего не размножил');
+  dst.close();
+});
+
+// ─── Фото ──────────────────────────────────────────────────────────────
+
+test('фото: переносятся вместе с материалами и остаются главными', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['materials'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  const row = dst.prepare('SELECT * FROM mat_item_photos WHERE item_id = ?').get('item-1');
+  assert.ok(row, 'фото у материала');
+  assert.equal(row.mime, 'image/png');
+  assert.equal(row.size_bytes, PNG_1X1.length, 'размер посчитан по байтам, а не взят из файла');
+  assert.equal(row.width, 1);
+  assert.equal(row.height, 1);
+  // Первое фото (sorting меньше) — главное; в галерее оно же и показывается.
+  assert.ok(row.sorting <= 100);
+  dst.close();
+});
+
+test('фото: файл без секции фото читается (старые выгрузки)', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['materials'] })));
+  src.close();
+  delete bundle.data.materials.data.mat_item_photos;
+  delete bundle.data.materials.counts.mat_item_photos;
+
+  const dst = openDatabase(':memory:');
+  const res = importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  assert.equal(res.imported.materials.items, 1, 'материал импортирован');
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n, 0, 'фото нет — не ошибка');
+  dst.close();
+});
+
+test('фото: при «заменить» фото удалённых материалов не висят сиротами', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['materials'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  tx(dst, () => {
+    dst.prepare('INSERT INTO mat_groups (id, code, name) VALUES (?,?,?)').run('mg-other', 'other', 'Другая');
+    dst.prepare(`INSERT INTO mat_items (id, code, name, group_id, is_active) VALUES (?,?,?,?,?)`)
+      .run('item-other', 'OTHER0001', 'Лишний', 'mg-other', 1);
+  });
+  addPhoto(dst, 'item-other', { data: PNG_1X1.toString('base64'), name: 'x.png' }, { createdBy: 'admin' });
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n, 1);
+
+  importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  const orphan = dst.prepare(`SELECT COUNT(*) AS n FROM mat_item_photos p
+    WHERE NOT EXISTS (SELECT 1 FROM mat_items i WHERE i.id = p.item_id)`).get().n;
+  assert.equal(orphan, 0, 'фото без материала не осталось');
+  assert.equal(dst.prepare('SELECT COUNT(*) AS n FROM mat_item_photos').get().n, 1, 'осталось только фото из файла');
+  dst.close();
+});
+
+// ─── Заказы ────────────────────────────────────────────────────────────
+
+test('заказы: выгружаются все, включая архивные', () => {
+  const db = seedFull();
+  // Второй заказ — в архиве: это состояние, а не удаление, и при переносе
+  // он должен остаться в архиве.
+  const oid2 = createOrder(db, { number: 'OP-000101', customer: 'Архивный', total: 0 });
+  addOrderItem(db, oid2, { productId: null, name: 'Дверь', width: 900, height: 2000, quantity: 1, unitPrice: 50000, total: 50000 });
+  recalcOrderTotal(db, oid2);
+  db.prepare('UPDATE orders SET archived_at = ?, archived_by = ?, archive_reason = ? WHERE id = ?')
+    .run('2026-12-01T10:00:00.000Z', 'admin', 'старый', oid2);
+
+  const bundle = exportOrdersBundle(db);
+  assert.equal(bundle.format, ORDERS_FORMAT);
+  assert.equal(bundle.counts.orders, 2);
+  const archived = bundle.data.orders.find((o) => o.number === 'OP-000101');
+  assert.equal(archived.archivedAt, '2026-12-01T10:00:00.000Z', 'дата архива в файле');
+  assert.equal(archived.archiveReason, 'старый');
+  db.close();
+});
+
+test('заказы: архивное состояние восстанавливается при импорте', () => {
+  const src = seedFull();
+  const oid2 = createOrder(src, { number: 'OP-000101', customer: 'Архивный', total: 0 });
+  addOrderItem(src, oid2, { productId: null, name: 'Дверь', width: 900, height: 2000, quantity: 1, unitPrice: 50000, total: 50000 });
+  recalcOrderTotal(src, oid2);
+  src.prepare('UPDATE orders SET archived_at = ?, archive_reason = ? WHERE id = ?')
+    .run('2026-12-01T10:00:00.000Z', 'старый', oid2);
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['orders'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  importBackupBundle(dst, bundle, store, { mode: 'replace' });
+  const row = dst.prepare("SELECT archived_at, archive_reason FROM orders WHERE number = 'OP-000101'").get();
+  assert.equal(row.archived_at, '2026-12-01T10:00:00.000Z');
+  assert.equal(row.archive_reason, 'старый');
+  // В рабочем списке его нет, в архивном — есть.
+  assert.ok(!store.listOrders(dst).some((o) => o.number === 'OP-000101'), 'не в рабочем списке');
+  assert.ok(store.listOrders(dst, { archived: true }).some((o) => o.number === 'OP-000101'), 'в архиве');
+  dst.close();
+});
+
+test('заказы: «дополнить» пропускает занятый номер, «заменить» — заменяет', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['orders'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  // Свой заказ с тем же номером.
+  const own = createOrder(dst, { number: 'OP-000100', customer: 'Свой', total: 0 });
+  addOrderItem(dst, own, { productId: null, name: 'Своё', width: 1000, height: 1000, quantity: 1, unitPrice: 100, total: 100 });
+  recalcOrderTotal(dst, own);
+
+  const merge = importOrdersBundle(dst, bundle.data.orders, store, { mode: 'merge' });
+  assert.equal(merge.skipped, 1, 'занятый номер пропущен');
+  assert.equal(merge.created, 0);
+  assert.equal(dst.prepare("SELECT customer FROM orders WHERE number = 'OP-000100'").get().customer, 'Свой',
+    'чужой заказ не перезаписан');
+
+  const replace = importOrdersBundle(dst, bundle.data.orders, store, { mode: 'replace' });
+  assert.equal(replace.replaced, 1, 'заказ заменён');
+  assert.equal(replace.created, 1);
+  assert.equal(dst.prepare("SELECT customer FROM orders WHERE number = 'OP-000100'").get().customer, 'ООО «Тест»',
+    'заказ из файла заменил прежний');
+  dst.close();
+});
+
+test('заказы: заказы вне файла не удаляются', () => {
+  const src = seedFull();
+  const bundle = JSON.parse(JSON.stringify(exportBackupBundle(src, { sections: ['orders'] })));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  const own = createOrder(dst, { number: 'OP-000777', customer: 'Чужой', total: 0 });
+  addOrderItem(dst, own, { productId: null, name: 'Своё', width: 1000, height: 1000, quantity: 1, unitPrice: 100, total: 100 });
+
+  importOrdersBundle(dst, bundle.data.orders, store, { mode: 'replace' });
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM orders WHERE number = 'OP-000777'").get().n, 1,
+    'заказ вне файла остался');
+  dst.close();
+});
+
+test('заказы: битый заказ в списке отклоняется до записи', () => {
+  const db = openDatabase(':memory:');
+  const bad = {
+    format: ORDERS_FORMAT, version: 1,
+    data: { orders: [{ number: 'OP-1', items: [] }] },
+  };
+  assert.throws(() => validateOrdersBundle(bad), /нет ни одной позиции/);
+  assert.throws(() => validateOrdersBundle({ format: ORDERS_FORMAT, version: 1, data: {} }), /нет списка заказов/);
+  assert.throws(() => validateOrdersBundle({ format: ORDERS_FORMAT, version: 1, data: { orders: [] } }),
+    /нет ни одного заказа/);
+  db.close();
+});
+
+// ─── Характеристики ────────────────────────────────────────────────────
+
+test('характеристики: выгружаются и переносятся отдельным разделом', () => {
+  const src = seedFull();
+  const b = exportCharacteristicsBundle(src);
+  assert.equal(b.format, CHARACTERISTICS_FORMAT);
+  assert.ok(b.data.mat_attrs.some((a) => a.id === 'attr-1'));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  const res = importCharacteristicsBundle(dst, JSON.parse(JSON.stringify(b)), { mode: 'merge' });
+  assert.equal(res.created.mat_attrs + res.updated.mat_attrs, b.data.mat_attrs.length);
+  assert.equal(dst.prepare("SELECT name FROM mat_attrs WHERE id = 'attr-1'").get().name, 'Ширина');
+  dst.close();
+});
+
+test('характеристики: «заменить» не удаляет используемую характеристику', () => {
+  // У mat_values стоит ON DELETE CASCADE: удали характеристику — пропадут
+  // значения у всех материалов. Поэтому replace чистит только неиспользуемые.
+  const src = seedFull();
+  const b = JSON.parse(JSON.stringify(exportCharacteristicsBundle(src)));
+  src.close();
+
+  const dst = openDatabase(':memory:');
+  tx(dst, () => {
+    dst.prepare('INSERT INTO mat_attrs (id, code, name, name_norm, value_type) VALUES (?,?,?,?,?)')
+      .run('attr-used', 'ispolzuemaya', 'Используемая', 'используемая', 'text');
+    dst.prepare('INSERT INTO mat_attrs (id, code, name, name_norm, value_type) VALUES (?,?,?,?,?)')
+      .run('attr-free', 'svobodnaya', 'Свободная', 'свободная', 'text');
+    dst.prepare('INSERT INTO mat_groups (id, code, name) VALUES (?,?,?)').run('mg-other', 'other', 'Другая');
+    dst.prepare('INSERT INTO mat_items (id, code, name, group_id, is_active) VALUES (?,?,?,?,?)')
+      .run('item-x', 'X1', 'Материал', 'mg-other', 1);
+    dst.prepare('INSERT INTO mat_values (item_id, attr_id, value_text) VALUES (?,?,?)')
+      .run('item-x', 'attr-used', 'значение');
+  });
+
+  importCharacteristicsBundle(dst, b, { mode: 'replace' });
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_attrs WHERE id = 'attr-used'").get().n, 1,
+    'используемая характеристика уцелела');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_values WHERE attr_id = 'attr-used'").get().n, 1,
+    'значение не пропало');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_attrs WHERE id = 'attr-free'").get().n, 0,
+    'неиспользуемая удалена');
+  dst.close();
+});
+
+test('характеристики: в файле единого обмена только описания, без значений', () => {
+  // Значения принадлежат материалам: если бы они ехали ещё и с
+  // характеристиками, при импорте одного раздела значения бы задублировались.
+  const db = seedFull();
+  const b = exportBackupBundle(db, { sections: ['characteristics'] });
+  assert.ok(!('mat_values' in b.data.characteristics.data), 'значений в разделе характеристик нет');
+  assert.ok(b.data.characteristics.data.mat_attrs.length >= 1);
+  db.close();
+});
+
+// ─── Маршруты и интерфейс ──────────────────────────────────────────────
+
+test('обмен: маршруты единого файла защищены', () => {
+  const src = readFileSync(new URL('../src/app/server.js', import.meta.url), 'utf8');
+  assert.match(src, /path === '\/api\/backup\/summary'/, 'сводка для меню');
+  assert.match(src, /path === '\/api\/backup\/export\.json'/, 'выгрузка');
+  assert.match(src, /path === '\/api\/backup\/import'/, 'загрузка');
+
+  // Импорт — только администратору: он меняет всю базу.
+  const imp = src.slice(src.indexOf("path === '/api/backup/import'"));
+  assert.match(imp.slice(0, 500), /requireRole\('admin'\)/, 'импорт только администратору');
+
+  // Выгрузка отдаёт файл с понятным именем и датой.
+  assert.match(src, /oknaprofi-backup-\$\{stamp\}\.json/, 'имя файла с датой');
+});
+
+test('обмен: тело импорта вмещает файл с фотографиями', () => {
+  const src = readFileSync(new URL('../src/app/server.js', import.meta.url), 'utf8');
+  const m = /const MAX_IMPORT_BODY = (\d+) \* 1024 \* 1024;/.exec(src);
+  assert.ok(m && Number(m[1]) >= 128, 'предел не меньше 128 МБ');
+  // И маршрут единого импорта читает тело с этим пределом, а не с обычным.
+  const imp = src.slice(src.indexOf("path === '/api/backup/import'"));
+  assert.match(imp.slice(0, 500), /readBody\(req, MAX_IMPORT_BODY\)/, 'читает с пределом импорта');
+});
+
+test('обмен: в интерфейсе одно меню с галочками всех разделов', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="btn-backup"/, 'кнопка меню');
+  // Отдельные кнопки обмена убраны: они дублировали бы меню.
+  for (const old of ['btn-mat-export', 'btn-mat-import', 'btn-furn-export', 'btn-sys-export',
+    'btn-constructive-export', 'btn-import-order']) {
+    assert.ok(!html.includes(`id="${old}"`), `старая кнопка ${old} убрана`);
+  }
+
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /async function openBackupDialog\(/, 'меню открывается');
+  // Все семь разделов есть в меню, с галочками.
+  for (const id of BACKUP_SECTION_IDS) {
+    assert.match(app, new RegExp(`id: '${id}'`), `раздел ${id} есть в меню`);
+  }
+  assert.match(app, /type: 'checkbox', class: 'backup-section'/, 'галочки разделов');
+  assert.match(app, /id: 'backup-all'/, 'галочка «Всё»');
+  assert.match(app, /Сохраню|Сохранить в файл|backup-export/, 'кнопка выгрузки');
+});
+
+test('обмен: в меню сказано про картинки материалов', () => {
+  // Пользователь должен знать, что фото едут вместе с материалами, а не
+  // искать потом, почему карточки пустые.
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /Картинки материалов\s*\n?\s*\+?\s*'переносятся вместе с материалами|Картинки материалов/, 'упомянуты картинки');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="btn-backup"[^>]*title="[^"]*материалы/, 'подсказка перечисляет разделы');
+});

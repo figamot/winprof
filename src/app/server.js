@@ -63,8 +63,10 @@ import { appVersion } from './version.js';
 import {
   exportOrderBundle, importOrderBundle,
   exportMaterialsBundle, importMaterialsBundle,
+  exportSystemsBundle, importSystemsBundle,
   exportFurnitureBundle, importFurnitureBundle,
   exportConstructiveBundle, importConstructiveBundle,
+  exportBackupBundle, importBackupBundle, backupSummary, BACKUP_SECTIONS,
 } from '../store/transfer.js';
 import {
   authenticate, createSession, getSession, destroySession, parseCookies,
@@ -93,7 +95,7 @@ const MAX_BODY = 5 * 1024 * 1024;
  * эскизами тоже крупнее обычного запроса. Отдельный предел держим явным, чтобы
  * импорт не упирался в 413 на большой, но нормальной базе.
  */
-const MAX_IMPORT_BODY = 64 * 1024 * 1024;
+const MAX_IMPORT_BODY = 128 * 1024 * 1024;
 
 /**
  * Content-Disposition по RFC 6266: ASCII-запасной вариант и filename* в UTF-8.
@@ -3002,6 +3004,62 @@ export function createServer(db) {
         });
         // Размеры конструктива применяются к движку при каждом рендере, но
         // заказ мог быть уже открыт — пусть клиент перерисует холст сам.
+        return json(res, 200, { ok: true, ...result });
+      }
+
+      // ─── Единый обмен данными ───────────────────────────────────────
+      //
+      // Один файл на все разделы: материалы (с фотографиями), фурнитура,
+      // цвета, характеристики, системы, заказы, конструктив. Клиент отмечает
+      // галочками, что сохранить или загрузить; сюда приходит список
+      // разделов. Формат — конверт oknaprofi-backup, внутри которого лежат
+      // те же конверты, что у отдельных экспортов: проверка и импорт каждого
+      // раздела остаются прежними.
+      //
+      // Почему один маршрут, а не семь: при переносе на новый сервер нужно
+      // загрузить всё сразу и в правильном порядке (характеристики →
+      // материалы → системы → фурнитура → заказы). По отдельным кнопкам
+      // порядок приходилось держать в голове, и легко было получить каталог
+      // без характеристик или системы без материалов.
+      if (method === 'GET' && path === '/api/backup/summary') {
+        return json(res, 200, {
+          ok: true,
+          sections: BACKUP_SECTIONS,
+          counts: backupSummary(db),
+        });
+      }
+
+      if (method === 'GET' && path === '/api/backup/export.json') {
+        const sections = url.searchParams.get('sections') ?? undefined;
+        const bundle = exportBackupBundle(db, { sections });
+        const body = Buffer.from(JSON.stringify(bundle, null, 2), 'utf8');
+        const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': contentDisposition(`oknaprofi-backup-${stamp}.json`),
+          'Content-Length': body.length,
+        });
+        return res.end(body);
+      }
+
+      if (method === 'POST' && path === '/api/backup/import') {
+        requireRole('admin');
+        const body = await readBody(req, MAX_IMPORT_BODY);
+        const result = importBackupBundle(db, body, store, {
+          mode: body?.mode === 'replace' ? 'replace' : 'merge',
+          sections: body?.sections,
+        });
+        writeAudit(db, {
+          actor: user.login,
+          action: 'backup.import',
+          entity: 'backup',
+          entityId: null,
+          details: {
+            mode: result.mode,
+            sections: result.sections,
+            skippedSections: result.skippedSections,
+          },
+        });
         return json(res, 200, { ok: true, ...result });
       }
 

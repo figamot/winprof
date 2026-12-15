@@ -8,7 +8,19 @@ export async function api(path, opts = {}) {
   let data;
   try { data = JSON.parse(text); } catch { data = { raw: text }; }
   if (!res.ok) {
-    const msg = data?.error?.message ?? `HTTP ${res.status}`;
+    // 413 приходит ДВУМЯ разными путями, и лечатся они по-разному:
+    //   • от приложения — JSON с понятным текстом, его и показываем;
+    //   • от прокси (nginx) — HTML-страница, JSON не разбирается, и
+    //     пользователь видел голое «HTTP 413» без единой подсказки.
+    // Второй случай — самый частый при переносе базы на новый сервер:
+    // nginx по умолчанию не принимает тело больше мегабайта, и выгрузка
+    // с фото упирается в него раньше, чем в приложение.
+    let msg = data?.error?.message ?? `HTTP ${res.status}`;
+    if (res.status === 413 && !data?.error?.message) {
+      msg = 'файл слишком большой: его не принял веб-сервер перед приложением '
+        + '(HTTP 413). Увеличьте client_max_body_size в настройках nginx '
+        + '(в deploy/nginx-oknaprofi.conf это 160m) и перезагрузите его.';
+    }
     // details несёт машинную причину (например, список непересчитанных
     // позиций) — без него интерфейс может показать только общий текст.
     throw Object.assign(new Error(msg), {

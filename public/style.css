@@ -376,6 +376,13 @@ button.ghost.danger { color: #c0392b; }
   font-size: 12px;
 }
 
+/* Разделитель внутри панели инструментов: отделяет «создать» от «перенести»,
+   чтобы импорт не жали по ошибке вместо новой записи. */
+.toolbar-sep {
+  width: 1px; align-self: stretch; margin: 0 2px;
+  background: var(--line);
+}
+
 /* Колонка «Системы»: у универсального материала систем много, поэтому
    перечень ограничен тремя и счётчиком. Полный список — в подсказке. */
 .mat-systems-list { display: inline; line-height: 1.45; }
@@ -3053,4 +3060,76 @@ table.spec td.art {
 table.spec th.art {
   white-space: normal;
   max-width: 108px;
+}
+
+/* ─── Единый обмен данными: меню разделов ─────────────────────────────── */
+/* Кнопка в верхней панели: доступна с любой вкладки, потому что переносит
+   не только материалы, но и заказы с конструктивом. */
+.topbar-transfer { white-space: nowrap; }
+
+.backup-box { width: min(620px, 94vw); }
+.backup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 14px 6px;
+  overflow-y: auto;
+}
+.backup-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.backup-row:hover { background: #f3f6fa; }
+.backup-row input { flex: none; margin: 0; transform: translateY(1px); }
+.backup-name { font-weight: 600; color: #1b2735; white-space: nowrap; }
+.backup-note { color: #7b8798; font-size: 11.5px; }
+/* «Всё» отделено плашкой: это переключатель всех галочек, а не ещё один
+   раздел, и путать его с ними нельзя. */
+.backup-row-all {
+  margin: 0 14px 6px;
+  background: #f5f8fc;
+  border: 1px solid #e2e9f2;
+}
+.backup-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 0;
+  font-size: 12.5px;
+  color: #5b6b7b;
+}
+.backup-mode-select {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #d6dbe3;
+  border-radius: 7px;
+  font-size: 12.5px;
+  background: #fff;
+}
+.backup-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 14px 14px;
+}
+.backup-status {
+  flex-basis: 100%;
+  min-height: 16px;
+  font-size: 12px;
+  color: #5b6b7b;
+  word-break: break-word;
+}
+
+/* Узкий экран: подпись и счётчик раздела переносим на следующую строку,
+   иначе они наезжают друг на друга. */
+@media (max-width: 560px) {
+  .backup-row { flex-wrap: wrap; }
+  .backup-note { flex-basis: 100%; padding-left: 24px; }
 }

@@ -16,6 +16,7 @@
  *   { format: 'oknaprofi-materials',    version: 1, exportedAt, data: {...} }
  *   { format: 'oknaprofi-furniture',    version: 1, exportedAt, data: {...} }
  *   { format: 'oknaprofi-constructive', version: 1, exportedAt, data: {...} }
+ *   { format: 'oknaprofi-systems',      version: 1, exportedAt, data: {...} }
  *
  * Маркер нужен, чтобы отличить свой файл от чужого и не пытаться разобрать
  * случайный JSON: при импорте проверяются и маркер, и версия. Четыре разных
@@ -27,6 +28,7 @@
 import { randomUUID } from 'node:crypto';
 import { sumCents } from '../core/money.js';
 import { defaultSystemId, resolveSystemId } from './systems.js';
+import { getOrder } from './db.js';
 
 /** Маркер и версия формата заказа. */
 export const ORDER_FORMAT = 'oknaprofi-order';
@@ -43,6 +45,22 @@ export const FURNITURE_VERSION = 1;
 /** Маркер и версия формата настроек конструктора. */
 export const CONSTRUCTIVE_FORMAT = 'oknaprofi-constructive';
 export const CONSTRUCTIVE_VERSION = 1;
+
+/** Маркер и версия формата систем. */
+export const SYSTEMS_FORMAT = 'oknaprofi-systems';
+export const SYSTEMS_VERSION = 1;
+
+/** Маркер и версия формата справочника характеристик. */
+export const CHARACTERISTICS_FORMAT = 'oknaprofi-characteristics';
+export const CHARACTERISTICS_VERSION = 1;
+
+/** Маркер и версия формата всех заказов. */
+export const ORDERS_FORMAT = 'oknaprofi-orders';
+export const ORDERS_VERSION = 1;
+
+/** Маркер и версия единого файла обмена (несколько разделов в одном файле). */
+export const BACKUP_FORMAT = 'oknaprofi-backup';
+export const BACKUP_VERSION = 1;
 
 /** Ошибка импорта с HTTP-статусом: клиент показывает текст как есть. */
 function badRequest(message, code = 'bad_import') {
@@ -80,6 +98,11 @@ export function exportOrderBundle(order) {
       deliveryState: order.deliveryState ?? null,
       approval: Boolean(order.approval),
       difficult: Boolean(order.difficult),
+      // Архив — это состояние заказа, а не удаление: при переносе на другой
+      // сервер он должен остаться в архиве, иначе всплывёт в рабочем списке.
+      archivedAt: order.archivedAt ?? null,
+      archivedBy: order.archivedBy ?? null,
+      archiveReason: order.archiveReason ?? null,
       planning: order.planning ?? [],
       contacts: order.contacts ?? [],
       extraFields: order.extraFields ?? [],
@@ -164,6 +187,9 @@ export function validateOrderBundle(raw) {
     deliveryState: src.deliveryState ? String(src.deliveryState) : null,
     approval: Boolean(src.approval),
     difficult: Boolean(src.difficult),
+    archivedAt: src.archivedAt ? String(src.archivedAt) : null,
+    archivedBy: src.archivedBy ? String(src.archivedBy) : null,
+    archiveReason: src.archiveReason ? String(src.archiveReason) : null,
     planning: Array.isArray(src.planning) ? src.planning : [],
     contacts: Array.isArray(src.contacts) ? src.contacts : [],
     extraFields: Array.isArray(src.extraFields) ? src.extraFields : [],
@@ -224,18 +250,60 @@ const MATERIAL_TABLES = [
  * @param {object} db
  * @returns {object} конверт с базой
  */
-export function exportMaterialsBundle(db) {
+export function exportMaterialsBundle(db, opts = {}) {
+  // Фильтр по материалам нужен единому файлу обмена: «Материалы» и «Цвета» —
+  // это одна таблица mat_items, разделённая по группе mg-colors. Без фильтра
+  // выгрузка материалов утащила бы цвета, даже если галочка «Цвета» снята.
+  const itemFilter = typeof opts.itemFilter === 'function' ? opts.itemFilter : null;
   const data = {};
   const counts = {};
+
   // Справочник систем: связи system_items ссылаются на них, и без него
   // импорт не смог бы создать связи в базе, где этих систем ещё нет.
   data.systems = db.prepare('SELECT id, code, name, note, sorting FROM systems ORDER BY sorting, name').all();
   counts.systems = data.systems.length;
+
+  const allItems = db.prepare('SELECT * FROM mat_items').all();
+  const items = itemFilter ? allItems.filter(itemFilter) : allItems;
+  const itemIds = new Set(items.map((r) => r.id));
+
   for (const table of MATERIAL_TABLES) {
+    if (table === 'mat_items') {
+      data[table] = items;
+      counts[table] = items.length;
+      continue;
+    }
+    if (table === 'mat_values') {
+      const rows = db.prepare('SELECT * FROM mat_values').all()
+        .filter((r) => !itemFilter || itemIds.has(r.item_id));
+      data[table] = rows;
+      counts[table] = rows.length;
+      continue;
+    }
+    if (table === 'system_items') {
+      const rows = db.prepare('SELECT * FROM system_items').all()
+        .filter((r) => !itemFilter || itemIds.has(r.item_id));
+      data[table] = rows;
+      counts[table] = rows.length;
+      continue;
+    }
+    if (table === 'mat_groups') {
+      // Группы — только те, на которые ссылаются выгружаемые материалы:
+      // цвета и материалы делят справочник групп, и лишняя группа в разделе
+      // «Цвета» выглядела бы как данные, которых в разделе нет.
+      const rows = db.prepare('SELECT * FROM mat_groups').all()
+        .filter((g) => !itemFilter || items.some((it) => it.group_id === g.id));
+      data[table] = rows;
+      counts[table] = rows.length;
+      continue;
+    }
+    // Единицы, характеристики и их группы — маленькие справочники, без
+    // которых материалы не описать. Берём целиком.
     const rows = db.prepare(`SELECT * FROM ${table}`).all();
     data[table] = rows;
     counts[table] = rows.length;
   }
+
   // Фотографии — отдельной секцией и в base64.
   //
   // В JSON байтов нет, поэтому BLOB кодируется в base64 (+33% объёма). Без
@@ -245,7 +313,8 @@ export function exportMaterialsBundle(db) {
   // Секция необязательная: файл без неё читается как раньше, поэтому старые
   // выгрузки и выгрузки без фото остаются совместимыми.
   try {
-    const photos = db.prepare('SELECT * FROM mat_item_photos ORDER BY item_id, sorting, id').all();
+    const photos = db.prepare('SELECT * FROM mat_item_photos ORDER BY item_id, sorting, id').all()
+      .filter((r) => !itemFilter || itemIds.has(r.item_id));
     data.mat_item_photos = photos.map((r) => ({
       ...r,
       // Buffer → base64. node:sqlite отдаёт Uint8Array, приводим явно.
@@ -422,6 +491,11 @@ const MATERIAL_KEYS = {
  */
 export function importMaterialsBundle(db, raw, opts = {}) {
   const mode = opts.mode === 'replace' ? 'replace' : 'merge';
+  // Область замены. Материалы и цвета живут в одной таблице mat_items и
+  // делят справочники групп, характеристик и единиц. В едином файле обмена
+  // это два разных раздела: «заменить материалы» не должно сносить цвета (и
+  // наоборот). По умолчанию — весь каталог, как было в отдельном файле.
+  const scope = opts.scope === 'colors' || opts.scope === 'non-colors' ? opts.scope : 'all';
   const { data } = validateMaterialsBundle(raw);
 
   // Проверяем ссылочную целостность до записи: значения обязаны ссылаться на
@@ -458,8 +532,30 @@ export function importMaterialsBundle(db, raw, opts = {}) {
   db.exec('BEGIN');
   try {
     if (mode === 'replace') {
-      // Порядок обратный вставке: сначала зависимые таблицы.
-      for (const table of [...MATERIAL_TABLES].reverse()) db.exec(`DELETE FROM ${table}`);
+      if (scope === 'all') {
+        // Порядок обратный вставке: сначала зависимые таблицы.
+        for (const table of [...MATERIAL_TABLES].reverse()) db.exec(`DELETE FROM ${table}`);
+      } else {
+        // Заменяем только свою часть каталога. Удаляем материалы области и
+        // всё, что на них ссылается; справочники (группы, единицы,
+        // характеристики) остаются — их делят оба раздела, и их значения
+        // обновятся ниже обычным upsert.
+        const victims = db.prepare('SELECT id, group_id FROM mat_items').all()
+          .filter((it) => (scope === 'colors'
+            ? it.group_id === 'mg-colors'
+            : it.group_id !== 'mg-colors'));
+        const delItem = db.prepare('DELETE FROM mat_items WHERE id = ?');
+        const delVal = db.prepare('DELETE FROM mat_values WHERE item_id = ?');
+        const delLink = db.prepare('DELETE FROM system_items WHERE item_id = ?');
+        let delPhoto = null;
+        try { delPhoto = db.prepare('DELETE FROM mat_item_photos WHERE item_id = ?'); } catch { delPhoto = null; }
+        for (const it of victims) {
+          delVal.run(it.id);
+          if (delPhoto) delPhoto.run(it.id);
+          delLink.run(it.id);
+          delItem.run(it.id);
+        }
+      }
     }
 
     // Системы из файла: создаём недостающие, существующие не трогаем. Связи
@@ -523,9 +619,12 @@ export function importMaterialsBundle(db, raw, opts = {}) {
     const photoRows = Array.isArray(data.mat_item_photos) ? data.mat_item_photos : [];
     if (photoRows.length) {
       try {
-        if (mode === 'replace') db.exec('DELETE FROM mat_item_photos');
+        // При замене всего каталога чистим все фото; при замене области
+        // фото удалённых материалов уже удалены выше, а фото материалов из
+        // файла перезапишутся ниже (DELETE по item_id в ветке merge).
+        if (mode === 'replace' && scope === 'all') db.exec('DELETE FROM mat_item_photos');
         const touched = new Set(photoRows.map((r) => r?.item_id).filter(Boolean));
-        if (mode !== 'replace') {
+        if (mode !== 'replace' || scope !== 'all') {
           const del = db.prepare('DELETE FROM mat_item_photos WHERE item_id = ?');
           for (const itemId of touched) del.run(itemId);
         }
@@ -605,6 +704,10 @@ export function importOrderBundle(db, raw, store, opts = {}) {
     if (order.approval || order.difficult) {
       db.prepare('UPDATE orders SET approval = ?, difficult = ? WHERE id = ?')
         .run(order.approval ? 1 : 0, order.difficult ? 1 : 0, orderId);
+    }
+    if (order.archivedAt) {
+      db.prepare('UPDATE orders SET archived_at = ?, archived_by = ?, archive_reason = ? WHERE id = ?')
+        .run(order.archivedAt, order.archivedBy ?? null, order.archiveReason ?? null, orderId);
     }
     return orderId;
   });
@@ -1121,6 +1224,873 @@ export function importConstructiveBundle(db, raw) {
   } catch (e) {
     db.exec('ROLLBACK');
     throw e;
+  }
+  return result;
+}
+
+// ─── Системы ──────────────────────────────────────────────────────────
+
+/**
+ * Таблицы, которые целиком принадлежат системам.
+ *
+ * Настройки конструктива, цвета слоёв и связи с материалами/фурнитурой не
+ * имеют смысла без системы: их ключ — `system_id`. Поэтому они едут вместе
+ * с системами, а не отдельными файлами.
+ */
+const SYSTEMS_TABLES = [
+  'constructive_settings',
+  'constructive_colors',
+  'system_items',
+  'system_furniture',
+];
+
+/**
+ * Собрать переносимый образ систем.
+ *
+ * Зачем отдельный файл, если есть экспорт конструктива: там системы едут
+ * попутно, чтобы настройкам было куда лечь, и только с четырьмя полями
+ * (id, code, name, sorting). Здесь — система целиком: активность, порядок,
+ * минимальные размеры, максимальный вес створки, настройки, цвета и привязка
+ * материалов с фурнитурой. Это и есть «перенести производство на новый
+ * сервер».
+ *
+ * Даты создания и изменения не выгружаются: они локальные для базы, и на
+ * новом сервере честнее поставить текущую, чем унаследовать чужую.
+ *
+ * @param {object} db
+ * @returns {object} конверт с системами
+ */
+export function exportSystemsBundle(db) {
+  const data = {};
+  const counts = {};
+
+  data.systems = db.prepare(`
+    SELECT id, code, name, note, is_active, sorting,
+           min_width, min_height, max_sash_weight
+      FROM systems ORDER BY sorting, name
+  `).all();
+  counts.systems = data.systems.length;
+
+  data.constructive_settings = db.prepare(
+    'SELECT system_id, key, value FROM constructive_settings ORDER BY system_id, key',
+  ).all();
+  counts.constructive_settings = data.constructive_settings.length;
+
+  data.constructive_colors = db.prepare(
+    'SELECT system_id, key, value FROM constructive_colors ORDER BY system_id, key',
+  ).all();
+  counts.constructive_colors = data.constructive_colors.length;
+
+  // Связи с материалами и фурнитурой. В файле — только id: сами материалы
+  // едут своим файлом (база материалов), фурнитура — своим.
+  data.system_items = db.prepare(
+    'SELECT system_id, item_id FROM system_items ORDER BY system_id, item_id',
+  ).all();
+  counts.system_items = data.system_items.length;
+
+  data.system_furniture = db.prepare(
+    'SELECT system_id, set_ref FROM system_furniture ORDER BY system_id, set_ref',
+  ).all();
+  counts.system_furniture = data.system_furniture.length;
+
+  return {
+    format: SYSTEMS_FORMAT,
+    version: SYSTEMS_VERSION,
+    exportedAt: new Date().toISOString(),
+    app: 'ОкнаПрофи',
+    counts,
+    data,
+  };
+}
+
+/**
+ * Проверить конверт систем.
+ *
+ * @param {object} raw
+ * @returns {{data: object, counts: object}}
+ */
+export function validateSystemsBundle(raw) {
+  if (!raw || typeof raw !== 'object') throw badRequest('файл пуст или не является JSON-объектом');
+  if (raw.format !== SYSTEMS_FORMAT) {
+    throw badRequest(
+      `это не файл систем «ОкнаПрофи»: ожидался формат "${SYSTEMS_FORMAT}", `
+      + `получено "${raw.format ?? 'без маркера'}"`,
+    );
+  }
+  if (Number(raw.version) > SYSTEMS_VERSION) {
+    throw badRequest(
+      `файл создан более новой версией программы (версия формата ${raw.version}, `
+      + `поддерживается до ${SYSTEMS_VERSION})`,
+    );
+  }
+  const data = raw.data;
+  if (!data || typeof data !== 'object') throw badRequest('в файле нет раздела data');
+
+  if (!Array.isArray(data.systems) || !data.systems.length) {
+    throw badRequest('в файле нет ни одной системы');
+  }
+  for (const table of SYSTEMS_TABLES) {
+    const rows = data[table];
+    if (rows !== undefined && !Array.isArray(rows)) {
+      throw badRequest(`раздел ${table} должен быть массивом`);
+    }
+  }
+
+  // У системы обязан быть идентификатор и название: по идентификатору на неё
+  // ссылаются сохранённые заказы (`spec.system`), по названию её выбирают.
+  const seen = new Set();
+  for (const sys of data.systems) {
+    const id = String(sys?.id ?? '').trim();
+    const name = String(sys?.name ?? '').trim();
+    if (!id) throw badRequest('в файле есть система без идентификатора');
+    if (!name) throw badRequest(`у системы «${id}» не указано название`);
+    if (seen.has(id)) throw badRequest(`система «${id}» встречается в файле дважды`);
+    seen.add(id);
+  }
+
+  // Размеры конструктива — числа: на них строится геометрия, и строка
+  // «66 мм» вместо 66 дала бы NaN во всех расчётах.
+  for (const row of data.constructive_settings ?? []) {
+    if (!row || typeof row !== 'object' || !row.key) {
+      throw badRequest('в настройках конструиктива есть строка без ключа');
+    }
+    if (!Number.isFinite(Number(row.value))) {
+      throw badRequest(`настройка «${row.key}»: значение должно быть числом`);
+    }
+  }
+
+  const counts = { systems: data.systems.length };
+  for (const table of SYSTEMS_TABLES) {
+    counts[table] = Array.isArray(data[table]) ? data[table].length : 0;
+  }
+  return { data, counts };
+}
+
+/**
+ * Импортировать системы.
+ *
+ * Режимы:
+ *   merge   — недостающие системы создаются, существующие обновляются по
+ *             полям; настройки, цвета и связи добавляются к имеющимся;
+ *   replace — то же, но настройки, цвета и связи систем из файла сначала
+ *             удаляются: то, что убрали в источнике, исчезнет и здесь.
+ *
+ * Системы, которых нет в файле, не удаляются никогда. Удаление системы —
+ * отдельное действие с проверкой, что она не используется в заказах; делать
+ * его побочным эффектом импорта нельзя.
+ *
+ * @param {object} db
+ * @param {object} raw — конверт
+ * @param {{mode?: 'merge'|'replace'}} [opts]
+ * @returns {object} отчёт
+ */
+export function importSystemsBundle(db, raw, opts = {}) {
+  const { data } = validateSystemsBundle(raw);
+  const mode = opts.mode === 'replace' ? 'replace' : 'merge';
+  const now = new Date().toISOString();
+
+  const result = {
+    mode,
+    counts: {},
+    created: {},
+    updated: {},
+    systems: { created: 0, updated: 0, skipped: 0 },
+    // Связи могут ссылаться на материалы и фурнитуру, которых в этой базе
+    // нет: на новом сервере сначала импортируют справочники, потом системы.
+    // Молча потерять связь нельзя — её потом ищут глазами в каталоге.
+    missing: { items: [], furniture: [] },
+  };
+
+  const hasTable = (t) => {
+    try {
+      return Boolean(db.prepare(
+        "SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name=?",
+      ).get(t));
+    } catch { return false; }
+  };
+
+  db.exec('BEGIN');
+  try {
+    // 1. Системы: создать недостающие, обновить существующие.
+    for (const sys of data.systems) {
+      const id = String(sys.id).trim();
+      const name = String(sys.name).trim();
+      const code = sys.code ? String(sys.code).trim() : null;
+      const note = sys.note ? String(sys.note) : null;
+      const isActive = sys.is_active === 0 ? 0 : 1;
+      const sorting = Number.isFinite(Number(sys.sorting)) ? Math.trunc(Number(sys.sorting)) : 100;
+      const minW = Math.trunc(Number(sys.min_width) || 0);
+      const minH = Math.trunc(Number(sys.min_height) || 0);
+      const maxW = Math.trunc(Number(sys.max_sash_weight) || 0);
+
+      const exists = db.prepare('SELECT 1 AS x FROM systems WHERE id = ?').get(id);
+      if (exists) {
+        // Идентификатор не меняем: на него ссылаются заказы. Остальное —
+        // из файла: перенос производства означает «как в источнике».
+        db.prepare(`UPDATE systems SET code=?, name=?, note=?, is_active=?,
+          sorting=?, min_width=?, min_height=?, max_sash_weight=?, updated_at=?
+          WHERE id=?`).run(code, name, note, isActive, sorting, minW, minH, maxW, now, id);
+        result.systems.updated += 1;
+        result.updated.systems = (result.updated.systems ?? 0) + 1;
+      } else {
+        // Артикул системы уникален: если он занят другой системой, импорт
+        // упал бы на индексе. Освобождаем поле, а не роняем весь импорт.
+        let useCode = code;
+        if (useCode && db.prepare('SELECT 1 AS x FROM systems WHERE code = ?').get(useCode)) {
+          useCode = null;
+        }
+        db.prepare(`INSERT INTO systems
+          (id, code, name, note, is_active, sorting, min_width, min_height,
+           max_sash_weight, created_at, updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+          id, useCode, name, note, isActive, sorting, minW, minH, maxW, now, now,
+        );
+        result.systems.created += 1;
+        result.created.systems = (result.created.systems ?? 0) + 1;
+      }
+    }
+
+    // 2. Настройки, цвета и связи систем из файла.
+    const fileSystemIds = data.systems.map((s) => String(s.id).trim());
+
+    if (mode === 'replace' && fileSystemIds.length) {
+      const ph = fileSystemIds.map(() => '?').join(',');
+      for (const table of SYSTEMS_TABLES) {
+        if (!hasTable(table)) continue;
+        db.prepare(`DELETE FROM ${table} WHERE system_id IN (${ph})`).run(...fileSystemIds);
+      }
+    }
+
+    // 2а. Настройки конструктива: ключ — (system_id, key), поэтому REPLACE.
+    if (hasTable('constructive_settings')) {
+      const upsert = db.prepare(`INSERT INTO constructive_settings
+        (system_id, key, value, updated_at) VALUES (?,?,?,?)
+        ON CONFLICT(system_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`);
+      let written = 0;
+      for (const row of data.constructive_settings ?? []) {
+        const sid = String(row?.system_id ?? '').trim();
+        if (!sid || !row?.key) continue;
+        const value = Number(row.value);
+        if (!Number.isFinite(value)) continue;
+        upsert.run(sid, String(row.key), value, now);
+        written += 1;
+      }
+      result.counts.constructive_settings = (data.constructive_settings ?? []).length;
+      result.created.constructive_settings = written;
+      result.updated.constructive_settings = 0;
+    }
+
+    // 2б. Цвета слоёв.
+    if (hasTable('constructive_colors')) {
+      const upsert = db.prepare(`INSERT INTO constructive_colors
+        (system_id, key, value, updated_at) VALUES (?,?,?,?)
+        ON CONFLICT(system_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`);
+      let written = 0;
+      for (const row of data.constructive_colors ?? []) {
+        const sid = String(row?.system_id ?? '').trim();
+        if (!sid || !row?.key) continue;
+        upsert.run(sid, String(row.key), row.value == null ? null : String(row.value), now);
+        written += 1;
+      }
+      result.counts.constructive_colors = (data.constructive_colors ?? []).length;
+      result.created.constructive_colors = written;
+      result.updated.constructive_colors = 0;
+    }
+
+    // 2в. Связи с материалами. Материала может не быть в этой базе — тогда
+    // связь не создаётся, а материал попадает в отчёт.
+    if (hasTable('system_items')) {
+      const ins = db.prepare('INSERT OR IGNORE INTO system_items (system_id, item_id) VALUES (?,?)');
+      const hasItem = db.prepare('SELECT 1 AS x FROM mat_items WHERE id = ?');
+      const missing = new Set();
+      let written = 0;
+      for (const row of data.system_items ?? []) {
+        const sid = String(row?.system_id ?? '').trim();
+        const itemId = String(row?.item_id ?? '').trim();
+        if (!sid || !itemId) continue;
+        if (!hasItem.get(itemId)) { missing.add(itemId); continue; }
+        ins.run(sid, itemId);
+        written += 1;
+      }
+      result.counts.system_items = (data.system_items ?? []).length;
+      result.created.system_items = written;
+      result.updated.system_items = 0;
+      result.missing.items = [...missing];
+    }
+
+    // 2г. Связи с фурнитурой.
+    if (hasTable('system_furniture')) {
+      const ins = db.prepare('INSERT OR IGNORE INTO system_furniture (system_id, set_ref) VALUES (?,?)');
+      const hasSet = db.prepare('SELECT 1 AS x FROM furn_sets WHERE ref = ?');
+      const missing = new Set();
+      let written = 0;
+      for (const row of data.system_furniture ?? []) {
+        const sid = String(row?.system_id ?? '').trim();
+        const setRef = String(row?.set_ref ?? '').trim();
+        if (!sid || !setRef) continue;
+        if (!hasSet.get(setRef)) { missing.add(setRef); continue; }
+        ins.run(sid, setRef);
+        written += 1;
+      }
+      result.counts.system_furniture = (data.system_furniture ?? []).length;
+      result.created.system_furniture = written;
+      result.updated.system_furniture = 0;
+      result.missing.furniture = [...missing];
+    }
+
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return result;
+}
+
+// ─── Характеристики ───────────────────────────────────────────────────
+
+/** Таблицы справочника характеристик. */
+const CHARACTERISTIC_TABLES = ['mat_attr_groups', 'mat_attrs', 'mat_attr_aliases'];
+
+/** Первичные ключи таблиц характеристик. */
+const CHARACTERISTIC_KEYS = {
+  mat_attr_groups: ['id'],
+  mat_attrs: ['id'],
+  mat_attr_aliases: ['id'],
+};
+
+/**
+ * Собрать переносимый образ справочника характеристик.
+ *
+ * Только описания характеристик (код, название, тип, единица, варианты) —
+ * без значений у материалов: значения принадлежат материалам и едут в
+ * разделе «Материалы». Отдельный раздел нужен, чтобы завести справочник на
+ * чистом сервере до загрузки номенклатуры.
+ *
+ * @param {object} db
+ * @returns {object} конверт
+ */
+export function exportCharacteristicsBundle(db) {
+  const data = {};
+  const counts = {};
+  for (const table of CHARACTERISTIC_TABLES) {
+    const rows = db.prepare(`SELECT * FROM ${table}`).all();
+    data[table] = rows;
+    counts[table] = rows.length;
+  }
+  return {
+    format: CHARACTERISTICS_FORMAT,
+    version: CHARACTERISTICS_VERSION,
+    exportedAt: new Date().toISOString(),
+    app: 'ОкнаПрофи',
+    counts,
+    data,
+  };
+}
+
+/**
+ * Проверить конверт характеристик.
+ *
+ * @param {object} raw
+ * @returns {{data: object, counts: object}}
+ */
+export function validateCharacteristicsBundle(raw) {
+  if (!raw || typeof raw !== 'object') throw badRequest('файл пуст или не является JSON-объектом');
+  if (raw.format !== CHARACTERISTICS_FORMAT) {
+    throw badRequest(
+      `это не файл характеристик «ОкнаПрофи»: ожидался формат "${CHARACTERISTICS_FORMAT}", `
+      + `получено "${raw.format ?? 'без маркера'}"`,
+    );
+  }
+  if (Number(raw.version) > CHARACTERISTICS_VERSION) {
+    throw badRequest(
+      `файл создан более новой версией программы (версия формата ${raw.version}, `
+      + `поддерживается до ${CHARACTERISTICS_VERSION})`,
+    );
+  }
+  const data = raw.data;
+  if (!data || typeof data !== 'object') throw badRequest('в файле нет раздела data');
+  if (!Array.isArray(data.mat_attrs)) throw badRequest('в файле нет раздела характеристик (mat_attrs)');
+  for (const table of CHARACTERISTIC_TABLES) {
+    const rows = data[table];
+    if (rows !== undefined && !Array.isArray(rows)) {
+      throw badRequest(`раздел ${table} должен быть массивом`);
+    }
+  }
+  const counts = {};
+  for (const table of CHARACTERISTIC_TABLES) counts[table] = Array.isArray(data[table]) ? data[table].length : 0;
+  return { data, counts };
+}
+
+/**
+ * Импортировать справочник характеристик.
+ *
+ * Режимы:
+ *   merge   — добавить и обновить по id;
+ *   replace — то же, но убрать характеристики и группы, которых нет в файле
+ *             и на которые никто не ссылается.
+ *
+ * Характеристику, на которую ссылаются значения материалов, удалить нельзя:
+ * в схеме стоит ON DELETE CASCADE, и вместе с ней пропали бы значения у
+ * всех материалов. Поэтому replace чистит только неиспользуемые записи —
+ * ради безопасности данных. Полное удаление справочника — отдельное действие.
+ *
+ * @param {object} db
+ * @param {object} raw
+ * @param {{mode?: 'merge'|'replace'}} [opts]
+ * @returns {object} отчёт
+ */
+export function importCharacteristicsBundle(db, raw, opts = {}) {
+  const mode = opts.mode === 'replace' ? 'replace' : 'merge';
+  const { data } = validateCharacteristicsBundle(raw);
+  const result = { mode, counts: {}, created: {}, updated: {}, skipped: {} };
+
+  db.exec('BEGIN');
+  try {
+    if (mode === 'replace') {
+      const fileAttrs = new Set((data.mat_attrs ?? []).map((a) => a?.id).filter(Boolean));
+      const fileGroups = new Set((data.mat_attr_groups ?? []).map((g) => g?.id).filter(Boolean));
+      const usedAttrs = new Set(db.prepare('SELECT DISTINCT attr_id FROM mat_values').all().map((r) => r.attr_id));
+      for (const row of db.prepare('SELECT id FROM mat_attrs').all()) {
+        if (!fileAttrs.has(row.id) && !usedAttrs.has(row.id)) {
+          db.prepare('DELETE FROM mat_attrs WHERE id = ?').run(row.id);
+        }
+      }
+      for (const row of db.prepare('SELECT id FROM mat_attr_groups').all()) {
+        if (fileGroups.has(row.id)) continue;
+        const used = db.prepare('SELECT 1 AS x FROM mat_attrs WHERE group_id = ?').get(row.id);
+        if (!used) db.prepare('DELETE FROM mat_attr_groups WHERE id = ?').run(row.id);
+      }
+    }
+
+    // Порядок важен: группы → характеристики → синонимы (ссылаются на
+    // характеристику).
+    for (const table of CHARACTERISTIC_TABLES) {
+      const rows = data[table] ?? [];
+      result.counts[table] = rows.length;
+      const r = upsertRows(db, table, rows, CHARACTERISTIC_KEYS[table]);
+      result.created[table] = r.created;
+      result.updated[table] = r.updated;
+      result.skipped[table] = r.skipped;
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return result;
+}
+
+// ─── Заказы (все) ─────────────────────────────────────────────────────
+
+/**
+ * Собрать образ всех заказов.
+ *
+ * В отличие от одного заказа (exportOrderBundle), здесь весь список: и
+ * рабочие, и архивные. Архив — это состояние, а не удаление; при переносе на
+ * другой сервер заказ должен остаться в архиве.
+ *
+ * Внутренние id не выгружаются — как и в одиночном заказе.
+ *
+ * @param {object} db
+ * @returns {object} конверт
+ */
+export function exportOrdersBundle(db) {
+  const rows = db.prepare('SELECT id FROM orders ORDER BY id').all();
+  const orders = [];
+  for (const row of rows) {
+    const order = getOrder(db, row.id);
+    if (order) orders.push(exportOrderBundle(order).order);
+  }
+  const items = orders.reduce((n, o) => n + (Array.isArray(o.items) ? o.items.length : 0), 0);
+  return {
+    format: ORDERS_FORMAT,
+    version: ORDERS_VERSION,
+    exportedAt: new Date().toISOString(),
+    app: 'ОкнаПрофи',
+    counts: { orders: orders.length, items },
+    data: { orders },
+  };
+}
+
+/**
+ * Проверить конверт со списком заказов.
+ *
+ * Каждый заказ проверяется той же проверкой, что и одиночный: иначе битый
+ * заказ в середине списка обнаружился бы уже после записи первых.
+ *
+ * @param {object} raw
+ * @returns {{data: object, counts: object}}
+ */
+export function validateOrdersBundle(raw) {
+  if (!raw || typeof raw !== 'object') throw badRequest('файл пуст или не является JSON-объектом');
+  if (raw.format !== ORDERS_FORMAT) {
+    throw badRequest(
+      `это не файл заказов «ОкнаПрофи»: ожидался формат "${ORDERS_FORMAT}", `
+      + `получено "${raw.format ?? 'без маркера'}"`,
+    );
+  }
+  if (Number(raw.version) > ORDERS_VERSION) {
+    throw badRequest(
+      `файл создан более новой версией программы (версия формата ${raw.version}, `
+      + `поддерживается до ${ORDERS_VERSION})`,
+    );
+  }
+  const data = raw.data;
+  if (!data || typeof data !== 'object') throw badRequest('в файле нет раздела data');
+  if (!Array.isArray(data.orders)) throw badRequest('в файле нет списка заказов (orders)');
+  if (!data.orders.length) throw badRequest('в файле нет ни одного заказа');
+  for (const o of data.orders) {
+    validateOrderBundle({ format: ORDER_FORMAT, version: ORDER_VERSION, order: o });
+  }
+  const items = data.orders.reduce((n, o) => n + (Array.isArray(o?.items) ? o.items.length : 0), 0);
+  return { data, counts: { orders: data.orders.length, items } };
+}
+
+/**
+ * Импортировать список заказов.
+ *
+ * Режимы:
+ *   merge   — добавить заказы из файла; заказы с уже занятым номером
+ *             пропускаются (повторный импорт не плодит копии);
+ *   replace — заказы из файла заменяются целиком: старый заказ с тем же
+ *             номером удаляется и создаётся заново из файла.
+ *
+ * Заказы, которых нет в файле, не удаляются никогда: это чужие данные,
+ * которых импорт не касается. Полная очистка — отдельное действие.
+ *
+ * @param {object} db
+ * @param {object} raw
+ * @param {object} store
+ * @param {{mode?: 'merge'|'replace'}} [opts]
+ * @returns {object} отчёт
+ */
+export function importOrdersBundle(db, raw, store, opts = {}) {
+  const mode = opts.mode === 'replace' ? 'replace' : 'merge';
+  const { data } = validateOrdersBundle(raw);
+  const result = {
+    mode,
+    counts: { orders: data.orders.length },
+    created: 0,
+    skipped: 0,
+    replaced: 0,
+    numbers: [],
+  };
+
+  for (const rawOrder of data.orders) {
+    const label = rawOrder?.number ? String(rawOrder.number).trim() : null;
+    const existing = label
+      ? db.prepare('SELECT id FROM orders WHERE number = ?').get(label)
+      : null;
+    if (existing) {
+      if (mode === 'merge') {
+        result.skipped += 1;
+        result.numbers.push({ number: label, status: 'skipped' });
+        continue;
+      }
+      // replace: удаляем только заказ с тем же номером; его позиции и
+      // табличные части уходят каскадом. Заказы вне файла не трогаем.
+      db.prepare('DELETE FROM orders WHERE id = ?').run(existing.id);
+      result.replaced += 1;
+    }
+    const res = importOrderBundle(
+      db,
+      { format: ORDER_FORMAT, version: ORDER_VERSION, order: rawOrder },
+      store,
+      { keepNumber: true },
+    );
+    result.created += 1;
+    result.numbers.push({ number: res.number, status: 'created' });
+  }
+  return result;
+}
+
+// ─── Единый файл обмена ───────────────────────────────────────────────
+
+/** Группа, в которой живут цвета: см. COLOR_GROUP_ID в store/colors.js. */
+const BACKUP_COLOR_GROUP = 'mg-colors';
+
+/** Разделы обмена в порядке показа в меню. */
+export const BACKUP_SECTIONS = [
+  { id: 'materials', label: 'Материалы', hint: 'материалы, группы, единицы, фото' },
+  { id: 'furniture', label: 'Фурнитура', hint: 'наборы, пресеты и состав' },
+  { id: 'colors', label: 'Цвета', hint: 'цвета и покрытия' },
+  { id: 'characteristics', label: 'Характеристики', hint: 'справочник характеристик' },
+  { id: 'systems', label: 'Системы', hint: 'системы, настройки, цвета и привязки' },
+  { id: 'orders', label: 'Заказы', hint: 'все заказы с позициями и схемами' },
+  { id: 'constructive', label: 'Конструктив', hint: 'размеры конструктива и цвета слоёв' },
+];
+
+/** Идентификаторы разделов. */
+export const BACKUP_SECTION_IDS = BACKUP_SECTIONS.map((s) => s.id);
+
+/**
+ * Порядок импорта: зависимости раньше зависимых.
+ *
+ * Характеристики → материалы → цвета → системы → конструктив → фурнитура →
+ * заказы. Связи систем с материалами и фурнитурой разрешаются, только если
+ * справочники уже в базе, поэтому они идут после них.
+ */
+export const BACKUP_IMPORT_ORDER = [
+  'characteristics', 'materials', 'colors', 'systems', 'constructive', 'furniture', 'orders',
+];
+
+/**
+ * Разобрать выбор разделов: массив, строка через запятую, undefined/null.
+ *
+ * `null` означает «все разделы»: так удобно и для экспорта без параметра, и
+ * для импорта старого файла без выбора.
+ *
+ * @param {string[]|string|null|undefined} input
+ * @returns {Set<string>|null}
+ */
+export function normalizeBackupSections(input) {
+  if (input === undefined || input === null) return null;
+  const raw = Array.isArray(input) ? input : String(input).split(',');
+  const ids = raw.map((s) => String(s).trim()).filter(Boolean);
+  if (!ids.length || ids.includes('all')) return null;
+  const known = new Set(ids.filter((id) => BACKUP_SECTION_IDS.includes(id)));
+  return known.size ? known : null;
+}
+
+/**
+ * Сводка по разделам для меню обмена: сколько чего лежит в базе.
+ *
+ * Отдельный запрос, а не разбор готового файла: собирать 20 МБ с фото в
+ * base64 только ради галочек в меню незачем.
+ *
+ * @param {object} db
+ * @returns {object}
+ */
+export function backupSummary(db) {
+  const num = (sql) => Number(db.prepare(sql).get()?.n ?? 0);
+  return {
+    materials: {
+      items: num("SELECT COUNT(*) AS n FROM mat_items WHERE group_id IS NULL OR group_id != 'mg-colors'"),
+      photos: num(`SELECT COUNT(*) AS n FROM mat_item_photos p
+        JOIN mat_items i ON i.id = p.item_id
+        WHERE i.group_id IS NULL OR i.group_id != 'mg-colors'`),
+    },
+    furniture: {
+      sets: num('SELECT COUNT(*) AS n FROM furn_sets'),
+    },
+    colors: {
+      items: num("SELECT COUNT(*) AS n FROM mat_items WHERE group_id = 'mg-colors'"),
+    },
+    characteristics: {
+      attrs: num('SELECT COUNT(*) AS n FROM mat_attrs'),
+    },
+    systems: {
+      systems: num('SELECT COUNT(*) AS n FROM systems'),
+    },
+    orders: {
+      orders: num('SELECT COUNT(*) AS n FROM orders'),
+      items: num('SELECT COUNT(*) AS n FROM order_item'),
+    },
+    constructive: {
+      settings: num('SELECT COUNT(*) AS n FROM constructive_settings'),
+      colors: num('SELECT COUNT(*) AS n FROM constructive_colors'),
+    },
+  };
+}
+
+/**
+ * Собрать единый файл обмена.
+ *
+ * Внутри — те же конверты, что у отдельных экспортов, разложенные по
+ * разделам: так каждый раздел остаётся проверяемым тем же кодом, что и
+ * раньше, а выгрузка/загрузка становится одной операцией.
+ *
+ * @param {object} db
+ * @param {{sections?: string[]|string}} [opts]
+ * @returns {object} конверт
+ */
+export function exportBackupBundle(db, opts = {}) {
+  const wanted = normalizeBackupSections(opts.sections);
+  const data = {};
+  const counts = {};
+  const sections = [];
+
+  const put = (id, bundle, count) => {
+    data[id] = bundle;
+    counts[id] = count;
+    sections.push(id);
+  };
+
+  for (const { id } of BACKUP_SECTIONS) {
+    if (wanted && !wanted.has(id)) continue;
+
+    if (id === 'materials') {
+      const b = exportMaterialsBundle(db, {
+        itemFilter: (it) => it.group_id !== BACKUP_COLOR_GROUP,
+      });
+      if (b.data.mat_items.length) {
+        put(id, b, {
+          items: b.counts.mat_items,
+          photos: b.counts.mat_item_photos ?? 0,
+          groups: b.counts.mat_groups ?? 0,
+        });
+      }
+      continue;
+    }
+    if (id === 'colors') {
+      const b = exportMaterialsBundle(db, {
+        itemFilter: (it) => it.group_id === BACKUP_COLOR_GROUP,
+      });
+      if (b.data.mat_items.length) {
+        put(id, b, { items: b.counts.mat_items });
+      }
+      continue;
+    }
+    if (id === 'characteristics') {
+      const b = exportCharacteristicsBundle(db);
+      if (b.data.mat_attrs.length) {
+        put(id, b, { attrs: b.counts.mat_attrs });
+      }
+      continue;
+    }
+    if (id === 'systems') {
+      const b = exportSystemsBundle(db);
+      if (b.data.systems.length) {
+        put(id, b, {
+          systems: b.counts.systems,
+          settings: b.counts.constructive_settings,
+        });
+      }
+      continue;
+    }
+    if (id === 'furniture') {
+      const b = exportFurnitureBundle(db);
+      if (b.data.furn_sets.length) {
+        put(id, b, { sets: b.counts.furn_sets });
+      }
+      continue;
+    }
+    if (id === 'orders') {
+      const b = exportOrdersBundle(db);
+      if (b.data.orders.length) {
+        put(id, b, { orders: b.counts.orders, items: b.counts.items });
+      }
+      continue;
+    }
+    if (id === 'constructive') {
+      const b = exportConstructiveBundle(db);
+      if (b.data.constructive_settings.length) {
+        put(id, b, {
+          settings: b.counts.constructive_settings,
+          colors: b.counts.constructive_colors,
+        });
+      }
+      continue;
+    }
+  }
+
+  if (!sections.length) {
+    throw badRequest('нечего выгружать: в выбранных разделах нет данных', 'empty_export');
+  }
+
+  return {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: new Date().toISOString(),
+    app: 'ОкнаПрофи',
+    sections,
+    counts,
+    data,
+  };
+}
+
+/**
+ * Проверить единый файл обмена.
+ *
+ * Содержимое разделов проверяется уже при импорте — там же, где решается,
+ * какие разделы берём: файл может быть частичным, и требовать все разделы
+ * сразу нельзя.
+ *
+ * @param {object} raw
+ * @returns {{data: object, present: string[]}}
+ */
+export function validateBackupBundle(raw) {
+  if (!raw || typeof raw !== 'object') throw badRequest('файл пуст или не является JSON-объектом');
+  if (raw.format !== BACKUP_FORMAT) {
+    throw badRequest(
+      `это не файл обмена «ОкнаПрофи»: ожидался формат "${BACKUP_FORMAT}", `
+      + `получено "${raw.format ?? 'без маркера'}"`,
+    );
+  }
+  if (Number(raw.version) > BACKUP_VERSION) {
+    throw badRequest(
+      `файл создан более новой версией программы (версия формата ${raw.version}, `
+      + `поддерживается до ${BACKUP_VERSION})`,
+    );
+  }
+  const data = raw.data;
+  if (!data || typeof data !== 'object') throw badRequest('в файле нет раздела data');
+
+  const present = BACKUP_SECTION_IDS.filter((id) => data[id] !== undefined && data[id] !== null);
+  if (!present.length) throw badRequest('в файле нет ни одного раздела данных');
+  for (const id of present) {
+    const sub = data[id];
+    if (!sub || typeof sub !== 'object' || Array.isArray(sub)) {
+      throw badRequest(`раздел «${id}» должен быть объектом`);
+    }
+  }
+  return { data, present };
+}
+
+/**
+ * Импортировать единый файл обмена.
+ *
+ * Выбранные разделы сначала проверяются ВСЕ, и только потом пишутся:
+ * иначе ошибка в последнем разделе оставила бы базу наполовину залитой.
+ * Внутри разделы идут в порядке зависимостей (см. BACKUP_IMPORT_ORDER).
+ *
+ * @param {object} db
+ * @param {object} raw
+ * @param {object} store
+ * @param {{mode?: 'merge'|'replace', sections?: string[]|string}} [opts]
+ * @returns {object} отчёт по разделам
+ */
+export function importBackupBundle(db, raw, store, opts = {}) {
+  const { data, present } = validateBackupBundle(raw);
+  const mode = opts.mode === 'replace' ? 'replace' : 'merge';
+  const requested = normalizeBackupSections(opts.sections);
+  const selected = BACKUP_SECTION_IDS.filter((id) => present.includes(id)
+    && (!requested || requested.has(id)));
+  if (!selected.length) {
+    throw badRequest('в файле нет выбранных разделов: отметьте те, что есть в файле');
+  }
+
+  const validators = {
+    materials: (sub) => validateMaterialsBundle(sub),
+    colors: (sub) => validateMaterialsBundle(sub),
+    characteristics: (sub) => validateCharacteristicsBundle(sub),
+    systems: (sub) => validateSystemsBundle(sub),
+    constructive: (sub) => validateConstructiveBundle(sub),
+    furniture: (sub) => validateFurnitureBundle(sub),
+    orders: (sub) => validateOrdersBundle(sub),
+  };
+  // Проверка всех выбранных разделов до первой записи в базу.
+  for (const id of selected) validators[id](data[id]);
+
+  const result = {
+    mode,
+    sections: selected,
+    skippedSections: present.filter((id) => !selected.includes(id)),
+    imported: {},
+  };
+
+  for (const id of BACKUP_IMPORT_ORDER) {
+    if (!selected.includes(id)) continue;
+    const sub = data[id];
+    let r;
+    if (id === 'characteristics') r = importCharacteristicsBundle(db, sub, { mode });
+    else if (id === 'materials') r = importMaterialsBundle(db, sub, { mode, scope: 'non-colors' });
+    else if (id === 'colors') r = importMaterialsBundle(db, sub, { mode, scope: 'colors' });
+    else if (id === 'systems') r = importSystemsBundle(db, sub, { mode });
+    else if (id === 'constructive') r = importConstructiveBundle(db, sub);
+    else if (id === 'furniture') r = importFurnitureBundle(db, sub, { mode });
+    else if (id === 'orders') r = importOrdersBundle(db, sub, store, { mode });
+    if (r) result.imported[id] = r;
   }
   return result;
 }
