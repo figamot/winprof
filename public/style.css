@@ -2328,11 +2328,9 @@ table.spec th, table.spec td { padding: 4px 6px; }
 /* Конструктив: прокрутка полей, все поля доступны */
 .constructive-panel { margin-top: 8px; }
 .constructive-panel summary { cursor: pointer; font-weight: 600; font-size: 12px; padding: 4px 0; }
-/* Кнопки «Размеры» и «Названия» в заголовке конструктива: заголовок остаётся
-   липким, и правка подписей/размеров всегда под рукой. Кнопки держим рядом
-   справа, а не разносим по всей ширине. */
+/* Кнопка «Названия» в заголовке конструктива: заголовок остаётся липким, и
+   кнопка правки подписей всегда под рукой. */
 .constructive-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.constructive-summary .summary-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .constructive-summary .mini {
   width: auto;
   height: auto;
@@ -2607,33 +2605,6 @@ table.spec th, table.spec td { padding: 4px 6px; }
   border-top: 1px solid var(--line);
 }
 .labels-spacer { flex: 1 1 auto; }
-
-/* ─── Окно «Размеры элементов» ─── */
-.labels-box.sizes-box { width: min(700px, 94vw); }
-.sizes-title {
-  margin: 0 0 4px;
-  font-size: 10.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-.sizes-row {
-  grid-template-columns: minmax(0, 1fr) 112px;
-  gap: 10px;
-  margin: 2px 0;
-}
-.sizes-name {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  color: var(--ink);
-  line-height: 1.25;
-}
-.sizes-default { font-size: 11px; font-weight: 400; color: #7b8798; }
-.sizes-field { display: flex; align-items: center; gap: 5px; }
-.sizes-input { width: 86px; text-align: right; padding: 4px 6px; }
-.sizes-unit { font-size: 11.5px; color: var(--muted); }
 .pick-search {
   margin: 0 14px 8px;
   padding: 7px 10px;

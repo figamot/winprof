@@ -374,15 +374,10 @@ export function adaptGeometry(geo, schema) {
     ? frameElms.reduce((a, p) => a + (Number(p.len) || 0) * 1000, 0)
     : 2 * (W + H);
 
-  // Длину импоста берём из поля len: в нём уже есть и обрезка по торцам, и
-  // своя длина из schema.elementSizes. Координаты дают длину только по
-  // умолчанию и не знают о назначенном размере заготовки.
   const mullions = (geo.imposts || []).map((m, i) => ({
     id: 'm' + i,
     orientation: m.dir === 'v' ? 'vertical' : 'horizontal',
-    length: Number.isFinite(Number(m.len)) && Number(m.len) > 0
-      ? Math.round(Number(m.len) * 1000)
-      : (m.dir === 'v' ? Math.abs(m.y2 - m.y1) : Math.abs(m.x2 - m.x1)),
+    length: m.dir === 'v' ? (m.y2 - m.y1) : (m.x2 - m.x1),
     x: m.x1,
     y: m.y1,
   }));
@@ -430,23 +425,11 @@ export function adaptGeometry(geo, schema) {
     };
   });
 
-  // Свои размеры штапика. Основная строка «Штапик по заполнениям» считается
-  // по периметру заполнений, а не по элементам штапика. Поэтому назначенная
-  // вручную длина штапика доходит до сметы поправкой: разница между своей и
-  // расчётной длиной каждого элемента. Без поправки правка размера штапика
-  // меняла бы только спецификацию элемента, а строка штапика оставалась прежней.
-  let beadExtraMm = 0;
-  for (const s of geo.shtapik ?? []) {
-    if (!s.customLen) continue;
-    beadExtraMm += ((Number(s.len) || 0) - (Number(s.lenDefault) || 0)) * 1000;
-  }
-
   return {
     outer: { width: outerW, height: outerH },
     frame: { perimeter: framePerimeter },
     mullions,
     panels,
-    beadExtraMm,
   };
 }
 

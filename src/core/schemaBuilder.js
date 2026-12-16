@@ -3964,62 +3964,7 @@ export function buildGeometry(schema) {
     if (e && e.elm != null) e.specKey = keyById.get(String(e.elm)) ?? null;
   }
 
-  const geo = { contours: leaves, profiles, glasses, imposts, onlays, attachments, connections, dropped, shtapik, handles, warnings };
-  // Свои размеры элементов (длина заготовки) — после того как у всех
-  // элементов появились устойчивые ключи _key.
-  applyElementSizes(schema, geo);
-  return geo;
-}
-
-/**
- * Свои размеры элементов: подменить длину заготовки у выбранных деталей.
- *
- * В «Конструктиве» у окна можно назначить свою длину каждому элементу —
- * «Рама Прав», «Рама Верх», створке, импосту, штапику, накладке, добору.
- * Значения лежат в схеме изделия (`schema.elementSizes`, мм) по тому же
- * устойчивому ключу `_key`, что и скрытые элементы: `profile:4`,
- * `impost:12`, `shtapik:7`, `onlay:20`, `attach:3`. Ключ переживает
- * перерисовку и изменение габарита.
- *
- * Подмена идёт ДО расчёта спецификации: расход профиля, импостов, штапика
- * и доборов считается по `len`, поэтому своя длина сразу попадает в смету и
- * подсказку. Координаты не меняются — деталь остаётся на своём месте в
- * контуре, как и при смене обрезки по углу: назначается размер заготовки,
- * а не форма окна.
- *
- * @param {Object} schema — схема изделия (читает elementSizes)
- * @param {Object} geo — результат buildGeometry
- */
-export function applyElementSizes(schema, geo) {
-  const sizes = schema?.elementSizes;
-  if (!sizes || typeof sizes !== 'object') return;
-  const overrides = new Map();
-  for (const [key, value] of Object.entries(sizes)) {
-    const mm = Number(value);
-    if (key && Number.isFinite(mm) && mm > 0) overrides.set(key, mm);
-  }
-  if (!overrides.size) return;
-
-  const apply = (e) => {
-    if (!e || e._key == null) return;
-    const mm = overrides.get(e._key);
-    if (!(mm > 0)) return;
-    e.lenDefault = e.len;      // длина по расчёту — её показывает окно размеров
-    e.len = mm / 1000;         // в геометрии и спецификации длина в метрах
-    e.customLen = true;
-  };
-  for (const e of geo.profiles || []) apply(e);
-  for (const e of geo.shtapik || []) apply(e);
-  for (const e of geo.onlays || []) apply(e);
-  for (const e of geo.attachments || []) apply(e);
-  // Импосты приходят из schema.coordinates: не портим сохранённые координаты
-  // чужой длиной — подменяем объект копией. `len` координаты при каждом
-  // buildGeometry всё равно пересчитывается от торцов.
-  geo.imposts = (geo.imposts || []).map((e) => {
-    const mm = e && e._key != null ? overrides.get(e._key) : null;
-    if (!(mm > 0)) return e;
-    return { ...e, lenDefault: e.len, len: mm / 1000, customLen: true };
-  });
+  return { contours: leaves, profiles, glasses, imposts, onlays, attachments, connections, dropped, shtapik, handles, warnings };
 }
 
 /**
