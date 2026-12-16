@@ -2289,6 +2289,11 @@ function leafCnstrAt(schema, part) {
  */
 export function removeImpostFromSchema(schema, imp) {
   if (!schema || !imp) return false;
+  // Сначала актуализируем торцы половин импостов от текущей геометрии:
+  // после изменения габарита они могут быть от прежнего размера, а по ним
+  // ищется полость для перестройки дерева (иначе остаток импоста получает
+  // не тот контур и после следующего изменения размера режет чужую полость).
+  try { recomputeSplitImpostSpans(schema); } catch { /* не критично */ }
   const target = (schema.coordinates || []).find((c) => c.elm_type === 'Импост'
     && (c === imp || (imp.elm !== undefined && c.elm === imp.elm)));
   if (!target) return false;
@@ -2321,6 +2326,10 @@ export function rebuildTreeFromImposts(schema) {
   const half = (PROFILE_WIDTHS.impost ?? 118) / 2;
   const root = rootContour(schema);
   if (!root) return false;
+
+  // Торцы половин импостов — по текущей геометрии: по ним проверяется,
+  // покрывает ли импост полость, и ищется полость-хозяин для остатка.
+  try { recomputeSplitImpostSpans(schema); } catch { /* не критично */ }
 
   // Старые полости — источник свойств
   const oldLeaves = [];
@@ -2526,6 +2535,8 @@ export function rebuildTreeFromImposts(schema) {
 
   // Локальные позиции импостов — от новых полостей
   try { rebuildContourSizes(schema); } catch { /* не критично */ }
+  // Торцы половин — уже по новой раскладке (часть могла сменить полость)
+  try { recomputeSplitImpostSpans(schema); } catch { /* не критично */ }
   return true;
 }
 
@@ -4090,6 +4101,13 @@ export function resizeSchema(schema, width, height) {
   // Зазор задан конструктивом (половина ширины импоста) и меняться от
   // габарита не должен, поэтому полости берём из абсолютных координат осей.
   rebuildContourSizes(schema);
+  // Торцы половин разрезанных импостов — от новой геометрии. Иначе они
+  // остаются от прежней ширины/высоты, и следующее разбиение полостей
+  // (buildGeometry) или удаление импоста считает их по старым координатам:
+  // половина «заезжает» на соседнюю полость, та ошибочно делится, и на
+  // чертеже остаётся разрыв заполнения. Новые торцы нужны и удалению: оно
+  // ищет полость по фактическому отрезку части импоста.
+  recomputeSplitImpostSpans(schema);
   return schema;
 }
 

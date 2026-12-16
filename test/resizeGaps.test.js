@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createSchema, splitContour, splitCrossedLeaves, applyCrossings, toggleSash,
   layoutContours, buildGeometry, resizeSchema, setConstructive,
-  CONSTRUCTIVE_DEFAULTS, rebuildContourSizes,
+  CONSTRUCTIVE_DEFAULTS, rebuildContourSizes, removeImpostFromSchema,
 } from '../src/core/schemaBuilder.js';
 
 /**
@@ -161,6 +161,112 @@ test('разрыв: возврат к исходной ширине даёт и�
   resizeSchema(s, 2000, 2655);
   resizeSchema(s, 1640, 2655);
   assert.deepEqual(gaps(s), before);
+});
+
+// ─── Удаление импоста и изменение размера ───
+//
+// Половина разрезанного импоста хранит собственные торцы. После увеличения
+// ширины они остаются от прежнего габарита, и половина «заезжает» на соседнюю
+// полость: та ошибочно делится, хотя импоста в ней нет. На чертеже — разрыв
+// заполнения на месте удалённого импоста.
+
+/** Крест 1400×1400: вертикаль 615, горизонталь 700 (разрезана на две части). */
+function cross1400() {
+  const s = createSchema(1400, 1400);
+  addImpostV(s, 615);
+  addImpostH(s, 700);
+  return s;
+}
+
+/** Левая половина горизонтали (та, что в левой полости). */
+function leftHorizHalf(s) {
+  return s.coordinates.find((c) => c.elm_type === 'Импост' && c.dir === 'h' && c.x1 < 600);
+}
+
+/** Полости одной колонки не должны иметь разрыва без импоста на границе. */
+function columnGaps(s) {
+  const leaves = layoutContours(s);
+  const geo = buildGeometry(s);
+  const out = [];
+  for (let i = 0; i < leaves.length; i += 1) {
+    for (let j = i + 1; j < leaves.length; j += 1) {
+      const a = leaves[i]; const b = leaves[j];
+      if (Math.abs(a.x1 - b.x1) > 2 || Math.abs(a.x2 - b.x2) > 2) continue;
+      const top = a.y2 < b.y1 ? a : b;
+      const bot = top === a ? b : a;
+      if (bot.y1 - top.y2 <= 1) continue;
+      const covered = geo.imposts.some((im) => im.dir === 'h'
+        && im.pos > top.y2 - 1 && im.pos < bot.y1 + 1
+        && Math.min(im.x2, top.x2) - Math.max(im.x1, top.x1) > 1);
+      if (!covered) out.push(top.cnstr + '↔' + bot.cnstr);
+    }
+  }
+  return out;
+}
+
+test('разрыв: удалили половину горизонтали и увеличили ширину 1400→2000', () => {
+  fresh();
+  const s = cross1400();
+  const left = leftHorizHalf(s);
+  assert.ok(left, 'левая половина горизонтали найдена');
+  removeImpostFromSchema(s, left);
+  resizeSchema(s, 2000, 1400);
+
+  const leaves = layoutContours(s);
+  assert.equal(leaves.length, 3, 'слева одна полость на всю высоту, справа две');
+  // Левая полость — на всю высоту: именно её разрывало на две части.
+  const leftLeaf = leaves.find((l) => l.x2 < 900);
+  assert.ok(leftLeaf, 'левая полость есть');
+  assert.ok(Math.abs((leftLeaf.y2 - leftLeaf.y1) - 1400) < 2,
+    `левая полость на всю высоту: ${leftLeaf.y2 - leftLeaf.y1}`);
+
+  const gl = buildGeometry(s).glasses;
+  assert.equal(gl.length, 3, 'три стекла: одно слева, два справа');
+  const leftGlass = gl.find((g) => g.cnstr === leftLeaf.cnstr);
+  assert.ok(leftGlass && leftGlass.h > 1100, 'слева одно высокое стекло: ' + (leftGlass && leftGlass.h));
+  assert.ok(!gl.some((g) => g.w < 1 || g.h < 1), 'нет вырожденных стёкол');
+  assert.deepEqual(columnGaps(s), [], 'в колонках нет разрывов без импоста');
+});
+
+test('разрыв: после роста ширины удалили половину горизонтали и изменили ширину ещё раз', () => {
+  fresh();
+  const s = cross1400();
+  resizeSchema(s, 2000, 1400);
+  const left = leftHorizHalf(s);
+  assert.ok(left, 'левая половина горизонтали найдена');
+  removeImpostFromSchema(s, left);
+  resizeSchema(s, 1600, 1400);
+
+  const leaves = layoutContours(s);
+  assert.equal(leaves.length, 3, 'три полости');
+  const leftLeaf = leaves.find((l) => l.x2 < 900);
+  assert.ok(leftLeaf && Math.abs((leftLeaf.y2 - leftLeaf.y1) - 1400) < 2,
+    'левая полость на всю высоту');
+  const gl = buildGeometry(s).glasses;
+  assert.equal(gl.length, 3, 'три стекла без лишнего деления');
+  assert.deepEqual(columnGaps(s), [], 'в колонках нет разрывов без импоста');
+});
+
+test('разрыв: удалили половину вертикали и увеличили высоту 1400→2000', () => {
+  fresh();
+  // Горизонталь ставим первой — вертикаль разрезается на две части.
+  const s = createSchema(1400, 1400);
+  addImpostH(s, 700);
+  addImpostV(s, 615);
+  const top = s.coordinates
+    .filter((c) => c.elm_type === 'Импост' && c.dir === 'v')
+    .sort((a, b) => a.y1 - b.y1)[0];
+  assert.ok(top, 'верхняя половина вертикали найдена');
+  removeImpostFromSchema(s, top);
+  resizeSchema(s, 1400, 2000);
+
+  const leaves = layoutContours(s);
+  assert.equal(leaves.length, 3, 'сверху одна полость во всю ширину, снизу две');
+  // Верхняя полость начинается от верха изделия (y1 = 0) и занимает всю ширину.
+  const topLeaf = leaves.find((l) => l.y1 < 1);
+  assert.ok(topLeaf && Math.abs((topLeaf.x2 - topLeaf.x1) - 1400) < 2,
+    'верхняя полость на всю ширину');
+  assert.equal(buildGeometry(s).glasses.length, 3, 'три стекла');
 });
 
 // ─── Корректность самой пересборки ───
