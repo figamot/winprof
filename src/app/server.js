@@ -2329,9 +2329,9 @@ export function createServer(db) {
       // были одни на всех.
       if (method === 'GET' && path === '/api/constructive') {
         const systemId = resolveSystemId(db, url.searchParams.get('system'));
-        const { values, colors } = getConstructive(db, systemId);
+        const { values, colors, labels } = getConstructive(db, systemId);
         const system = systemId ? getSystem(db, systemId) : null;
-        return json(res, 200, { ok: true, system, systemId, values, colors });
+        return json(res, 200, { ok: true, system, systemId, values, colors, labels });
       }
       if (method === 'PUT' && path === '/api/constructive') {
         requireRole('admin');

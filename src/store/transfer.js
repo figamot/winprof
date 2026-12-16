@@ -1191,7 +1191,9 @@ export function importConstructiveBundle(db, raw) {
     result.created.constructive_settings = cNum;
     result.updated.constructive_settings = uNum;
 
-    // 2. Цвета слоёв: строки (ссылка на цвет и hex), тоже по системам.
+    // 2. Цвета слоёв и названия настроек (ключи label_*): строки, тоже по
+    // системам. Название длиннее 64 символов не должно обрезаться при
+    // восстановлении копии — держим тот же предел 120, что и при сохранении.
     const colors = data.constructive_colors ?? [];
     const updStr = db.prepare(`INSERT INTO constructive_colors (system_id, key, value, updated_at)
       VALUES (?, ?, ?, ?) ON CONFLICT(system_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
@@ -1201,7 +1203,7 @@ export function importConstructiveBundle(db, raw) {
     for (const row of colors) {
       const key = String(row.key ?? '').trim();
       if (!key || !/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(key)) continue;
-      const value = row.value == null ? '' : String(row.value).slice(0, 64);
+      const value = row.value == null ? '' : String(row.value).slice(0, 120);
       const sid = resolveSystemId(db, row.system_id) ?? fallback;
       if (!sid) continue;
       if (existsStr.get(sid, key)) uStr += 1; else cStr += 1;

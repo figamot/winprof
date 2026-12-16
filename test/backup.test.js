@@ -91,7 +91,11 @@ function seedFull() {
 
   // Система с настройками
   createSystem(db, { id: 'sys-a', name: 'Система А', sorting: 10 });
-  saveConstructive(db, 'sys-a', { values: { frame: 66 }, colors: { frame: '#ffffff' } });
+  saveConstructive(db, 'sys-a', {
+    values: { frame: 66 },
+    colors: { frame: '#ffffff' },
+    labels: { frame: 'Ширина рамы', group_frameSash: 'Рама и створка' },
+  });
   // Материал привязан к системе (после её создания: внешний ключ).
   db.prepare('INSERT OR IGNORE INTO system_items (system_id, item_id) VALUES (?,?)').run('sys-a', 'item-1');
 
@@ -251,6 +255,8 @@ test('обмен: полный файл переносится в чистую �
   assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM mat_values WHERE item_id = 'item-1'").get().n, 1);
   assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM systems WHERE id = 'sys-a'").get().n, 1);
   assert.equal(getConstructive(dst, 'sys-a').values.frame, 66, 'настройка системы');
+  assert.equal(getConstructive(dst, 'sys-a').labels.frame, 'Ширина рамы', 'название настройки перенеслось');
+  assert.equal(getConstructive(dst, 'sys-a').labels.group_frameSash, 'Рама и створка', 'название раздела перенеслось');
   // Спецификация элемента приехала вместе с системой и осталась за ней.
   const rules = dst.prepare("SELECT * FROM spec_rules WHERE system_id = 'sys-a'").all();
   assert.equal(rules.length, 1, 'правило спецификации в системе');

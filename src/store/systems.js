@@ -538,14 +538,20 @@ export function setFurnitureSystems(db, setRef, systemIds) {
 /**
  * Настройки конструктива одной системы.
  *
+ * Кроме чисел (`values`) и цветов слоёв (`colors`) возвращает переопределённые
+ * названия настроек (`labels`). Названия лежат в той же текстовой таблице
+ * `constructive_colors` с префиксом `label_`: так они переезжают вместе с
+ * системой при копировании, обмене и резервной копии.
+ *
  * @param {object} db
  * @param {string} systemId
- * @returns {{values: object, colors: object}}
+ * @returns {{values: object, colors: object, labels: object}}
  */
 export function getConstructive(db, systemId) {
   const values = {};
   const colors = {};
-  if (!hasSystems(db)) return { values, colors };
+  const labels = {};
+  if (!hasSystems(db)) return { values, colors, labels };
   try {
     for (const r of db.prepare('SELECT key, value FROM constructive_settings WHERE system_id = ?').all(systemId)) {
       values[r.key] = r.value;
@@ -553,10 +559,14 @@ export function getConstructive(db, systemId) {
   } catch { /* таблицы ещё нет — отдаём пустые значения */ }
   try {
     for (const r of db.prepare('SELECT key, value FROM constructive_colors WHERE system_id = ?').all(systemId)) {
-      colors[r.key] = r.value ?? '';
+      const text = r.value ?? '';
+      // Пустое название — «как по умолчанию»; хранить его отдельно незачем.
+      if (r.key.startsWith('label_')) {
+        if (text.trim()) labels[r.key.slice(6)] = text;
+      } else colors[r.key] = text;
     }
   } catch { /* таблицы ещё нет */ }
-  return { values, colors };
+  return { values, colors, labels };
 }
 
 /**
@@ -591,6 +601,24 @@ export function saveConstructive(db, systemId, data) {
     for (const [k, v] of Object.entries(data.colors)) {
       if (!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(k)) continue;
       updClr.run(systemId, k, v == null ? '' : String(v).slice(0, 64), now);
+      saved += 1;
+    }
+  }
+  // Названия настроек конструктива: присланный набор заменяет прежние
+  // переопределения целиком — пустое или отсутствующее название возвращает
+  // подпись по умолчанию. Ключ хранится с префиксом label_ в той же таблице,
+  // что и цвета слоёв.
+  if (data?.labels && typeof data.labels === 'object') {
+    db.prepare("DELETE FROM constructive_colors WHERE system_id = ? AND substr(key, 1, 6) = 'label_'")
+      .run(systemId);
+    const updLabel = db.prepare(`INSERT INTO constructive_colors (system_id, key, value, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(system_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+    for (const [k, v] of Object.entries(data.labels)) {
+      if (!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(k)) continue;
+      const text = String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (!text) continue;
+      updLabel.run(systemId, `label_${k}`, text, now);
       saved += 1;
     }
   }

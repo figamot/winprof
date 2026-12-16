@@ -194,6 +194,87 @@ test('настройки: мусор в значениях не сохраняе
   db.close();
 });
 
+// ─── Названия настроек конструктива ──────────────────────────────────
+
+test('названия: переименование хранится у системы, а не у всех сразу', () => {
+  const db = openDatabase(':memory:');
+  const pvh = createSystem(db, { name: 'ПВХ 70', copyFrom: DEFAULT_SYSTEM_ID }).system;
+  const saved = saveConstructive(db, pvh.id, {
+    labels: {
+      frame: '  Ширина рамы  ',
+      group_frameSash: 'Рама и створка ПВХ',
+      check_onlayOutline: 'Показывать контур накладок',
+    },
+  });
+  assert.equal(saved, 3);
+  const own = getConstructive(db, pvh.id);
+  assert.equal(own.labels.frame, 'Ширина рамы', 'пробелы по краям убраны');
+  assert.equal(own.labels.group_frameSash, 'Рама и створка ПВХ');
+  assert.equal(own.labels.check_onlayOutline, 'Показывать контур накладок');
+  // У соседней системы названия остались по умолчанию.
+  assert.deepEqual(getConstructive(db, DEFAULT_SYSTEM_ID).labels, {}, 'у ОДА названия не изменились');
+  db.close();
+});
+
+test('названия: пустой набор возвращает подписи по умолчанию', () => {
+  const db = openDatabase(':memory:');
+  saveConstructive(db, DEFAULT_SYSTEM_ID, { labels: { frame: 'Своё название' } });
+  assert.equal(getConstructive(db, DEFAULT_SYSTEM_ID).labels.frame, 'Своё название');
+  // «Сбросить названия» в окне присылает пустой объект: переопределения
+  // стираются, подписи снова берутся из CONSTRUCTIVE_LABELS.
+  saveConstructive(db, DEFAULT_SYSTEM_ID, { labels: {} });
+  assert.deepEqual(getConstructive(db, DEFAULT_SYSTEM_ID).labels, {});
+  db.close();
+});
+
+test('названия: цвета и названия не путаются в одной таблице', () => {
+  const db = openDatabase(':memory:');
+  saveConstructive(db, DEFAULT_SYSTEM_ID, {
+    colors: { onlayHex: '#FFFFFF' },
+    labels: { frame: 'Ширина рамы' },
+  });
+  const c = getConstructive(db, DEFAULT_SYSTEM_ID);
+  assert.equal(c.colors.onlayHex, '#FFFFFF', 'цвет на месте');
+  assert.ok(!('frame' in c.colors), 'название не попало в цвета слоёв');
+  assert.equal(c.labels.frame, 'Ширина рамы', 'название на месте');
+  assert.ok(!('label_frame' in c.labels), 'префикс хранения наружу не торчит');
+  // В таблице лежит с префиксом label_ — так его переносят копия и обмен.
+  assert.equal(db.prepare(
+    "SELECT value FROM constructive_colors WHERE system_id = ? AND key = 'label_frame'",
+  ).get(DEFAULT_SYSTEM_ID).value, 'Ширина рамы');
+  db.close();
+});
+
+test('названия: копируются вместе с конструктивом системы', () => {
+  const db = openDatabase(':memory:');
+  saveConstructive(db, DEFAULT_SYSTEM_ID, { labels: { frame: 'Ширина рамы', group_impost: 'Импост' } });
+  const pvh = createSystem(db, { name: 'ПВХ 70', copyFrom: DEFAULT_SYSTEM_ID }).system;
+  assert.equal(getConstructive(db, pvh.id).labels.frame, 'Ширина рамы', 'новая система получила названия образца');
+  assert.equal(getConstructive(db, pvh.id).labels.group_impost, 'Импост');
+  // Дальше названия правятся независимо.
+  saveConstructive(db, pvh.id, { labels: { frame: 'Ширина рамы ПВХ' } });
+  assert.equal(getConstructive(db, DEFAULT_SYSTEM_ID).labels.frame, 'Ширина рамы', 'у ОДА не изменилось');
+  db.close();
+});
+
+test('названия: мусор и длинные строки не ломают сохранение', () => {
+  const db = openDatabase(':memory:');
+  const saved = saveConstructive(db, DEFAULT_SYSTEM_ID, {
+    labels: {
+      frame: 'Д'.repeat(200),
+      'плохой ключ': 'не сохранится',
+      '1плохо': 'тоже нет',
+      sash: '   ',
+    },
+  });
+  assert.equal(saved, 1, 'сохранилось только годное название');
+  const labels = getConstructive(db, DEFAULT_SYSTEM_ID).labels;
+  assert.equal(labels.frame.length, 120, 'длинное название обрезано до 120 символов');
+  assert.ok(!('плохой ключ' in labels) && !('1плохо' in labels), 'кривые ключи отброшены');
+  assert.ok(!('sash' in labels), 'пустое название не хранится');
+  db.close();
+});
+
 // ─── Связи: материалы и фурнитура ─────────────────────────────────────
 
 test('связи: материал может работать в нескольких системах', () => {

@@ -97,6 +97,24 @@ test('системы: счётчики в конверте совпадают с
   db.close();
 });
 
+test('системы: названия настроек конструктива едут вместе с системой', () => {
+  const src = blankDb();
+  seedSystem(src, 'sys-a', 'Система А');
+  saveConstructive(src, 'sys-a', {
+    labels: { frame: 'Ширина рамы', group_impost: 'Импост ПВХ' },
+  });
+  const bundle = JSON.parse(JSON.stringify(exportSystemsBundle(src)));
+  const dst = blankDb();
+  importSystemsBundle(dst, bundle);
+  const c = getConstructive(dst, 'sys-a');
+  assert.equal(c.labels.frame, 'Ширина рамы', 'название поля перенеслось');
+  assert.equal(c.labels.group_impost, 'Импост ПВХ', 'название раздела перенеслось');
+  assert.equal(c.colors.frame, '#ffffff', 'цвета слоёв не смешались с названиями');
+  assert.equal(c.values.frame, 66, 'размеры на месте');
+  src.close();
+  dst.close();
+});
+
 // ─── Проверка файла ────────────────────────────────────────────────────
 
 test('системы: чужой файл не принимается', () => {

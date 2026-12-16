@@ -146,6 +146,29 @@ test('POST /api/orders: изделие в системе из справочни
   });
 });
 
+test('названия настроек конструктива: сохраняются и возвращаются по системе', async () => {
+  await withServer(async (call) => {
+    const sys = createSystem(call.db, { id: 'labels-sys', name: 'Система с названиями' });
+    assert.equal(sys.ok, true, sys.error);
+    const put = await call('PUT', '/api/constructive', {
+      system: 'labels-sys',
+      values: { frame: 70 },
+      colors: { onlayHex: '#FFFFFF' },
+      labels: { frame: 'Ширина рамы', group_frameSash: 'Рама' },
+    });
+    assert.equal(put.status, 200, JSON.stringify(put.json));
+    const got = await call('GET', '/api/constructive?system=labels-sys');
+    assert.equal(got.status, 200);
+    assert.equal(got.json.labels.frame, 'Ширина рамы', 'название поля');
+    assert.equal(got.json.labels.group_frameSash, 'Рама', 'название раздела');
+    assert.equal(got.json.values.frame, 70, 'размеры сохранились вместе с названиями');
+    assert.equal(got.json.colors.onlayHex, '#FFFFFF', 'цвета слоёв тоже');
+    // У другой системы названий нет: переопределения не текут между системами.
+    const oda = await call('GET', '/api/constructive?system=oda-13-30');
+    assert.deepEqual(oda.json.labels, {});
+  });
+});
+
 test('цвета: система из справочника видит палитру и цвета каталога', async () => {
   await withServer(async (call) => {
     const sys = createSystem(call.db, { id: 'new-sys', name: 'Новая система' });

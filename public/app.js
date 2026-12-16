@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=363';
-import { normalizeRule } from './cnnRules.js?v=363';
+import { api, money, el } from './lib.js?v=364';
+import { normalizeRule } from './cnnRules.js?v=364';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=363';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=363';
+} from './schemaBuilder.js?v=364';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=364';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=363';
+} from './elementSpec.js?v=364';
 
 const state = {
   catalog: null,
@@ -53,6 +53,9 @@ const state = {
   insertsList: [],    // cat.inserts из БД
   colorsList: [],     // cat.clrs из БД
   palettes: { ral: [], sikkens: [], wood: [], textures: [] }, // палитры по слоям
+  // Переименованные настройки конструктива текущей системы: ключ настройки →
+  // название. Пусто — берутся подписи по умолчанию из CONSTRUCTIVE_LABELS.
+  constructiveLabels: {},
   systemsList: [],    // cat.production_params из БД
   // Canvas builder state
   builder: {
@@ -679,13 +682,27 @@ const CONSTRUCTIVE_LABELS = {
  * импоста было нельзя. Теперь настройки одной детали идут подряд.
  */
 const CONSTRUCTIVE_GROUPS = [
-  { title: 'Рама и створка', keys: ['frame', 'frameInner', 'sash', 'glazingGap'] },
-  { title: 'Импост', keys: ['impost', 'impostEdgeInset', 'impostMullionGap'] },
-  { title: 'Штапик', keys: ['shtapik', 'shtapikInset', 'shtapikImpostInset'] },
-  { title: 'Заполнение (стеклопакет)', keys: ['sashGlassInset', 'fixedGlassInset', 'impostGlassInset'] },
-  { title: 'Накладки', keys: ['onlayFrame', 'onlaySash', 'onlayOffset', 'sashOnlayInset',
+  { key: 'frameSash', title: 'Рама и створка', keys: ['frame', 'frameInner', 'sash', 'glazingGap'] },
+  { key: 'impost', title: 'Импост', keys: ['impost', 'impostEdgeInset', 'impostMullionGap'] },
+  { key: 'shtapik', title: 'Штапик', keys: ['shtapik', 'shtapikInset', 'shtapikImpostInset'] },
+  { key: 'glazing', title: 'Заполнение (стеклопакет)', keys: ['sashGlassInset', 'fixedGlassInset', 'impostGlassInset'] },
+  { key: 'onlay', title: 'Накладки', keys: ['onlayFrame', 'onlaySash', 'onlayOffset', 'sashOnlayInset',
     'onlayMullionWidth', 'onlayMullionEdge', 'onlayMullionGap'] },
 ];
+
+/**
+ * Название настройки конструктива: переопределённое в текущей системе или
+ * подпись по умолчанию. Названия хранятся у каждой системы свои, поэтому при
+ * переключении системы подписи меняются вместе с размерами.
+ *
+ * @param {string} key — ключ настройки (frame, group_impost, check_..., corner_...)
+ * @param {string} fallback — название по умолчанию
+ * @returns {string}
+ */
+function constructiveLabel(key, fallback) {
+  const custom = state.constructiveLabels?.[key];
+  return (typeof custom === 'string' && custom.trim()) ? custom : fallback;
+}
 
 /** Короткие пояснения к полям — во всплывающей подсказке на наведении. */
 const CONSTRUCTIVE_HINTS = {
@@ -715,7 +732,7 @@ function renderConstructiveGrid() {
   const shown = new Set(CONSTRUCTIVE_GROUPS.flatMap((g) => g.keys));
   const groups = [...CONSTRUCTIVE_GROUPS];
   const rest = Object.keys(CONSTRUCTIVE_DEFAULTS).filter((k) => !shown.has(k));
-  if (rest.length) groups.push({ title: 'Прочее', keys: rest });
+  if (rest.length) groups.push({ key: 'other', title: 'Прочее', keys: rest });
 
   const addField = (key) => {
     const inp = el('input', {
@@ -741,7 +758,7 @@ function renderConstructiveGrid() {
       markConstructiveDirty();
     });
     const label = el('label', { class: 'constructive-row' },
-      el('span', {}, CONSTRUCTIVE_LABELS[key] || key), inp);
+      el('span', {}, constructiveLabel(key, CONSTRUCTIVE_LABELS[key] || key)), inp);
     if (CONSTRUCTIVE_HINTS[key]) label.title = CONSTRUCTIVE_HINTS[key];
     return label;
   };
@@ -751,7 +768,8 @@ function renderConstructiveGrid() {
     const keys = g.keys.filter((k) => k in CONSTRUCTIVE_DEFAULTS);
     if (!keys.length) continue;
     const group = el('div', { class: 'constructive-group' });
-    group.append(el('div', { class: 'constructive-group-title' }, g.title));
+    group.append(el('div', { class: 'constructive-group-title' },
+      constructiveLabel('group_' + g.key, g.title)));
     for (const key of keys) group.append(addField(key));
     grid.append(group);
   }
@@ -764,7 +782,8 @@ function renderConstructiveGrid() {
   // открытое окно. Хранится в constructive_settings рядом с ширинами профилей
   // и сохраняется кнопкой «Сохранить изменения конструктива».
   const sizeGroup = el('div', { class: 'constructive-group' });
-  sizeGroup.append(el('div', { class: 'constructive-group-title' }, 'Габарит и площадь'));
+  sizeGroup.append(el('div', { class: 'constructive-group-title' },
+    constructiveLabel('group_size', 'Габарит и площадь')));
 
   const check = el('input', { type: 'checkbox', id: 'chk-attach-in-size' });
   check.checked = sizeOptions().attachInSize === true;
@@ -775,7 +794,8 @@ function renderConstructiveGrid() {
       + 'Включите, чтобы габарит и площадь считались по полному выносу — '
       + 'вместе с приставными профилями. Выключено — только по раме. '
       + 'Настройка общая для всех изделий.',
-  }, check, el('span', {}, 'Учитывать доборы в габарите и площади'));
+  }, check, el('span', {}, constructiveLabel('check_attachInSize',
+    'Учитывать доборы в габарите и площади')));
 
   check.addEventListener('change', () => {
     // Правило общее, поэтому в схему изделия не пишем: оно живёт в настройках
@@ -811,7 +831,8 @@ function renderConstructiveGrid() {
   // имеется в виду, а по картинке угла — сразу видно, какая деталь длинная.
   // Настройка общая для всех изделий, как и габарит с площадью.
   const cornerGroup = el('div', { class: 'constructive-group corner-group' });
-  cornerGroup.append(el('div', { class: 'constructive-group-title' }, 'Соединение углов'));
+  cornerGroup.append(el('div', { class: 'constructive-group-title' },
+    constructiveLabel('group_corner', 'Соединение углов')));
 
   /**
    * Пиктограмма угла — контурная, как иконки в заказе.
@@ -856,10 +877,20 @@ function renderConstructiveGrid() {
    * галка всегда стоит под кнопками, а не отсчитывается от левого края.
    */
   const cornerRow = (key, cutKey, title, hint) => {
+    // Ключ названия строки — по галочке обрезки: она у каждой строки своя и
+    // однозначно задаёт деталь. Сигнатуру не расширяем: подпись «Рама» или
+    // «Накладка створки» и так уже передаётся параметром.
+    const titleKey = {
+      cornerCutFrame: 'corner_frame',
+      cornerCutSash: 'corner_sash',
+      cornerCutFrameOnlay: 'corner_frameOnlay',
+      cornerCutSashOnlay: 'corner_sashOnlay',
+    }[cutKey] || 'corner_frame';
+    const titleText = constructiveLabel(titleKey, title);
     const box = el('div', { class: 'corner-block' });
-    box.append(el('div', { class: 'corner-row-title', title: hint }, title));
+    box.append(el('div', { class: 'corner-row-title', title: hint }, titleText));
     const body = el('div', { class: 'corner-body' });
-    const opts = el('div', { class: 'corner-options', role: 'radiogroup', 'aria-label': title });
+    const opts = el('div', { class: 'corner-options', role: 'radiogroup', 'aria-label': titleText });
     for (const code of CORNER_CODES) {
       const info = CORNER_JOINTS[code];
       const selected = cornerOptions()[key] === code;
@@ -885,7 +916,7 @@ function renderConstructiveGrid() {
         // спецификации с материалами.
         recalcCells();
         markConstructiveDirty();
-        toast(`Соединение углов (${title.toLowerCase()}): ${info.label.toLowerCase()} — не забудьте сохранить конструктив`);
+        toast(`Соединение углов (${titleText.toLowerCase()}): ${info.label.toLowerCase()} — не забудьте сохранить конструктив`);
       });
       opts.append(btn);
     }
@@ -900,7 +931,7 @@ function renderConstructiveGrid() {
       title: 'Деталь укорачивается по длине с двух сторон на ширину встречной — '
         + 'так получается классический прямой угол. Выключено — длина детали '
         + 'равна габариту стороны, без среза.',
-    }, chk, el('span', {}, 'Обрезать по углу'));
+    }, chk, el('span', {}, constructiveLabel('check_cornerCut', 'Обрезать по углу')));
     chk.addEventListener('change', () => {
       // Правило общее, поэтому в схему изделия не пишем: оно живёт в
       // настройках конструктива и сохраняется кнопкой «Сохранить».
@@ -911,8 +942,8 @@ function renderConstructiveGrid() {
       recalcCells();
       markConstructiveDirty();
       toast(chk.checked
-        ? `Обрезка по углу (${title.toLowerCase()}): включена — не забудьте сохранить конструктив`
-        : `Обрезка по углу (${title.toLowerCase()}): выключена, длина равна габариту — не забудьте сохранить конструктив`);
+        ? `Обрезка по углу (${titleText.toLowerCase()}): включена — не забудьте сохранить конструктив`
+        : `Обрезка по углу (${titleText.toLowerCase()}): выключена, длина равна габариту — не забудьте сохранить конструктив`);
     });
     body.append(chkRow);
     box.append(body);
@@ -945,7 +976,7 @@ function renderConstructiveGrid() {
     title: 'Накладка лежит снаружи, поэтому изнутри её закрывает дерево. '
       + 'Включите, чтобы её форма показывалась штриховым контуром поверх дерева — '
       + 'так видно, как сойдутся углы накладок. На расчёт и суммы не влияет.',
-  }, outlineChk, el('span', {}, 'Показывать контур накладок'));
+  }, outlineChk, el('span', {}, constructiveLabel('check_onlayOutline', 'Показывать контур накладок')));
   outlineChk.addEventListener('change', () => {
     // Настройка отображения: пересчёт изделия не нужен, только перерисовка.
     setOnlayOutlineOptions({ showOnlayOutline: outlineChk.checked });
@@ -1021,27 +1052,29 @@ function renderColorSettings() {
   };
 
   // Дерево: цвет один на раму, импост, створку и штапик
-  box.append(el('div', { class: 'color-group-title' }, 'Дерево (Sikkens)'));
+  box.append(el('div', { class: 'color-group-title' },
+    constructiveLabel('group_colorWood', 'Дерево (Sikkens)')));
   // Тона дерева: сначала палитра Sikkens, затем прочие тона из справочника
   const woodItems = withSaved([
     ...(pal.sikkens || []).map((x) => ({ ...x, group: 'Sikkens' })),
     ...(pal.wood || []).map((x) => ({ ...x, group: 'Тона дерева' })),
   ], COLOR_STATE.woodColor, 'Цвет');
-  box.append(colorRow('Цвет дерева', woodItems, COLOR_STATE.woodColor, (it) => {
+  box.append(colorRow(constructiveLabel('color_woodColor', 'Цвет дерева'), woodItems, COLOR_STATE.woodColor, (it) => {
     setColors({ woodColor: it ? it.ref : '', woodHex: it ? it.hex : '' });
     apply();
   }));
   // Текстура хранится названием породы, а не ссылкой: рисунок зависит от породы
   const texItems = withSaved(pal.textures || [], COLOR_STATE.woodTexture, 'Порода');
-  box.append(colorRow('Текстура (порода)', texItems, COLOR_STATE.woodTexture, (it) => {
+  box.append(colorRow(constructiveLabel('color_woodTexture', 'Текстура (порода)'), texItems, COLOR_STATE.woodTexture, (it) => {
     setColors({ woodTexture: it ? it.name : '' });
     apply();
   }, (it) => it.name));
 
   // Накладки: алюминий, палитра RAL
-  box.append(el('div', { class: 'color-group-title' }, 'Алюминиевые накладки (RAL)'));
+  box.append(el('div', { class: 'color-group-title' },
+    constructiveLabel('group_colorRal', 'Алюминиевые накладки (RAL)')));
   const ralItems = withSaved(pal.ral || [], COLOR_STATE.onlayColor, 'Цвет');
-  box.append(colorRow('Цвет накладок', ralItems, COLOR_STATE.onlayColor, (it) => {
+  box.append(colorRow(constructiveLabel('color_onlayColor', 'Цвет накладок'), ralItems, COLOR_STATE.onlayColor, (it) => {
     setColors({ onlayColor: it ? it.ref : '', onlayHex: it ? it.hex : '' });
     apply();
   }));
@@ -1076,8 +1109,8 @@ const VISUAL_LABELS = {
 
 /** Группы ползунков: слой → ключи. */
 const VISUAL_GROUPS = [
-  { title: 'Объём накладок', keys: ['onlayVolume', 'onlayShadow', 'onlayEdge'] },
-  { title: 'Объём дерева', keys: ['woodVolume', 'woodShadow', 'woodEdge'] },
+  { key: 'visualOnlay', title: 'Объём накладок', keys: ['onlayVolume', 'onlayShadow', 'onlayEdge'] },
+  { key: 'visualWood', title: 'Объём дерева', keys: ['woodVolume', 'woodShadow', 'woodEdge'] },
 ];
 
 /** Отрисовать ползунки объёма слоёв. */
@@ -1086,12 +1119,13 @@ function renderVisualSettings() {
   if (!box) return;
   box.innerHTML = '';
   for (const group of VISUAL_GROUPS) {
-    box.append(el('div', { class: 'color-group-title' }, group.title));
+    box.append(el('div', { class: 'color-group-title' },
+      constructiveLabel('group_' + group.key, group.title)));
     for (const key of group.keys) {
       if (!(key in VISUAL_DEFAULTS)) continue;
       const [lo, hi, step] = VISUAL_RANGE[key];
       const row = el('label', { class: 'constructive-row visual-row' });
-      const name = el('span', {}, VISUAL_LABELS[key] || key);
+      const name = el('span', {}, constructiveLabel('visual_' + key, VISUAL_LABELS[key] || key));
       const val = el('span', { class: 'visual-value' }, Number(VISUAL_STATE[key]).toFixed(2));
       const inp = el('input', {
         type: 'range', min: String(lo), max: String(hi), step: String(step),
@@ -1129,6 +1163,165 @@ function renderVisualSettings() {
   box.append(reset);
 }
 
+/**
+ * Группы названий для окна «Названия настроек»: раздел → его поля.
+ * Собирается по тем же константам, что и панель конструктива, чтобы новое
+ * поле не пришлось добавлять в окно отдельно.
+ *
+ * @returns {{key:string, title:string, items:[string,string][]}[]}
+ */
+function constructiveLabelGroups() {
+  const groups = CONSTRUCTIVE_GROUPS.map((g) => ({
+    key: g.key,
+    title: g.title,
+    items: g.keys.map((k) => [k, CONSTRUCTIVE_LABELS[k] ?? k]),
+  }));
+  const shown = new Set(CONSTRUCTIVE_GROUPS.flatMap((g) => g.keys));
+  const rest = Object.keys(CONSTRUCTIVE_DEFAULTS).filter((k) => !shown.has(k));
+  if (rest.length) {
+    groups.push({ key: 'other', title: 'Прочее', items: rest.map((k) => [k, CONSTRUCTIVE_LABELS[k] ?? k]) });
+  }
+  groups.push({
+    key: 'size',
+    title: 'Габарит и площадь',
+    items: [['check_attachInSize', 'Учитывать доборы в габарите и площади']],
+  });
+  groups.push({
+    key: 'corner',
+    title: 'Соединение углов',
+    items: [
+      ['corner_frame', 'Рама'],
+      ['corner_sash', 'Створка'],
+      ['corner_frameOnlay', 'Накладка рамы'],
+      ['corner_sashOnlay', 'Накладка створки'],
+      ['check_cornerCut', 'Обрезать по углу'],
+      ['check_onlayOutline', 'Показывать контур накладок'],
+    ],
+  });
+  for (const g of VISUAL_GROUPS) {
+    groups.push({
+      key: g.key,
+      title: g.title,
+      items: g.keys.map((k) => ['visual_' + k, VISUAL_LABELS[k] ?? k]),
+    });
+  }
+  groups.push({
+    key: 'colorWood',
+    title: 'Дерево (Sikkens)',
+    items: [
+      ['color_woodColor', 'Цвет дерева'],
+      ['color_woodTexture', 'Текстура (порода)'],
+    ],
+  });
+  groups.push({
+    key: 'colorRal',
+    title: 'Алюминиевые накладки (RAL)',
+    items: [['color_onlayColor', 'Цвет накладок']],
+  });
+  return groups;
+}
+
+/**
+ * Окно «Названия настроек конструктива».
+ *
+ * Названия — часть настроек системы: у ПВХ и дерева одни и те же поля могут
+ * называться по-разному. Правим здесь, а не в панели: в узкой колонке
+ * конструктива четыре десятка текстовых полей не помещаются. Пустое поле —
+ * подпись по умолчанию; «Сбросить названия» очищает все поля. «Сохранить»
+ * сразу записывает конструктив целиком (размеры, цвета, названия), поэтому
+ * нести изменения в основную кнопку не нужно.
+ */
+function openConstructiveLabels() {
+  if (!state.builder.systemRef) {
+    toast('Сначала выберите систему', true);
+    return;
+  }
+  const prev = document.getElementById('constructive-labels-modal');
+  if (prev) prev.remove();
+
+  const systemName = state.builder.systemName || state.builder.systemRef;
+  const overlay = el('div', { id: 'constructive-labels-modal', class: 'pick-overlay' });
+  const box = el('div', { class: 'pick-box labels-box' });
+  const head = el('div', { class: 'pick-head' },
+    el('span', { class: 'pick-title' }, 'Названия настроек конструктива'),
+    el('button', { type: 'button', class: 'pick-close', title: 'Закрыть' }, '×'));
+  box.append(head);
+  box.append(el('div', { class: 'pick-sub' },
+    `Система «${systemName}». Пустое поле — название по умолчанию; `
+    + 'названия хранятся у каждой системы свои.'));
+
+  const body = el('div', { class: 'labels-body' });
+  const inputs = [];
+  for (const group of constructiveLabelGroups()) {
+    const sec = el('div', { class: 'labels-section' });
+    const groupKey = 'group_' + group.key;
+    const groupInput = el('input', {
+      type: 'text', class: 'labels-input labels-group-input', maxlength: '120',
+      value: state.constructiveLabels?.[groupKey] || '',
+      placeholder: group.title,
+      'aria-label': 'Название раздела: ' + group.title,
+    });
+    inputs.push({ key: groupKey, input: groupInput, def: group.title });
+    sec.append(el('label', { class: 'labels-row labels-group-row' },
+      el('span', { class: 'labels-default' }, 'Название раздела'), groupInput));
+    for (const [key, def] of group.items) {
+      const inp = el('input', {
+        type: 'text', class: 'labels-input', maxlength: '120',
+        value: state.constructiveLabels?.[key] || '',
+        placeholder: 'по умолчанию',
+        'aria-label': def,
+      });
+      inp.title = 'По умолчанию: ' + def;
+      inputs.push({ key, input: inp, def });
+      sec.append(el('label', { class: 'labels-row' },
+        el('span', { class: 'labels-default' }, def), inp));
+    }
+    body.append(sec);
+  }
+  box.append(body);
+
+  const resetBtn = el('button', { type: 'button', class: 'ghost' }, 'Сбросить названия');
+  const cancelBtn = el('button', { type: 'button', class: 'ghost' }, 'Отмена');
+  const saveBtn = el('button', { type: 'button', class: 'primary' }, 'Сохранить');
+  resetBtn.addEventListener('click', () => {
+    for (const { input } of inputs) input.value = '';
+  });
+  box.append(el('div', { class: 'labels-actions' },
+    resetBtn, el('span', { class: 'labels-spacer' }), cancelBtn, saveBtn));
+
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onEsc);
+  };
+  const onEsc = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onEsc);
+  head.querySelector('.pick-close').addEventListener('click', close);
+  cancelBtn.addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  saveBtn.addEventListener('click', async () => {
+    const labels = {};
+    for (const { key, input, def } of inputs) {
+      const text = input.value.replace(/\s+/g, ' ').trim();
+      // Совпадает с исходным — не храним: тогда будущая правка подписи по
+      // умолчанию подхватится сама.
+      if (text && text !== def) labels[key] = text.slice(0, 120);
+    }
+    state.constructiveLabels = labels;
+    close();
+    renderConstructiveGrid();
+    renderVisualSettings();
+    renderColorSettings();
+    markConstructiveDirty();
+    // Сохраняем сразу: окно — самостоятельная правка названий, и возвращаться
+    // к основной кнопке «Сохранить изменения конструктива» не нужно.
+    await saveConstructive();
+  });
+
+  overlay.append(box);
+  document.body.append(overlay);
+  setTimeout(() => inputs[0]?.input.focus(), 30);
+}
+
 /** Загрузить размеры конструктива и цвета слоёв с сервера (если сохранены). */
 /**
  * Вернуть настройки конструктива к дефолтам движка.
@@ -1144,6 +1337,7 @@ function resetConstructiveState() {
   resetCornerOptions();
   resetOnlayOutlineOptions();
   resetColors();
+  state.constructiveLabels = {};
 }
 
 async function loadConstructive(systemId = null) {
@@ -1174,6 +1368,7 @@ async function loadConstructive(systemId = null) {
     if (Object.keys(corners).length) setCornerOptions(corners);
     if (Object.keys(outline).length) setOnlayOutlineOptions(outline);
     if (data.colors && Object.keys(data.colors).length) setColors(data.colors);
+    state.constructiveLabels = (data.labels && typeof data.labels === 'object') ? data.labels : {};
   } catch {
     // нет сохранённых значений — остаются значения по умолчанию
   }
@@ -1207,6 +1402,8 @@ async function saveConstructive() {
           ...onlayOutlineOptions(),
         },
         colors: { ...COLOR_STATE },
+        // Названия настроек уходят вместе с размерами и цветами.
+        labels: { ...state.constructiveLabels },
       },
     });
     constructiveDirty = false;
@@ -9246,19 +9443,26 @@ function bind() {
     }
   });
   $('#btn-constructive-save')?.addEventListener('click', () => saveConstructive());
+  // Кнопка «Названия» стоит внутри <summary>: не даём клику свернуть панель.
+  $('#btn-constructive-labels')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openConstructiveLabels();
+  });
   $('#btn-constructive-reset')?.addEventListener('click', () => {
     resetConstructive();
     resetVisual();
     resetColors();
     resetSizeOptions();
     resetOnlayOutlineOptions();
+    state.constructiveLabels = {};
     renderConstructiveGrid();
     renderVisualSettings();
     renderColorSettings();
     renderCanvas();
     renderSpecTable();
     markConstructiveDirty();
-    toast('Размеры сброшены к значениям по умолчанию (не сохранены)');
+    toast('Настройки конструктива сброшены к значениям по умолчанию (не сохранены)');
   });
   $('#btn-reset').addEventListener('click', () => {
     state.builder.discount = 0;
