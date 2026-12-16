@@ -7,6 +7,7 @@ import { openDatabase, tx, upsertProfileSystem, upsertCatalogItem } from '../src
 import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
 import { createSystem } from '../src/store/systems.js';
+import { createSchema, splitContour, buildGeometry } from '../src/core/schemaBuilder.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
@@ -624,5 +625,53 @@ test('API: /api/catalog/db требует входа', async () => {
   await withServer(async (call) => {
     const res = await fetch(`${call.base}/api/catalog/db`);
     assert.equal(res.status, 401);
+  });
+});
+
+// ─── Свои размеры элементов изделия ─────────────────────────────────
+
+test('API: свои размеры элементов учитываются в расчёте и сохраняются в заказе', async () => {
+  await withServer(async (call) => {
+    const schema = createSchema(1400, 1400);
+    splitContour(schema, 1, 'v', 700);
+    const geo = buildGeometry(schema);
+    const frameRight = geo.profiles.find((p) => p.elm_type === 'Рама' && p.pos === 'Прав');
+    const imp = geo.imposts[0];
+    assert.ok(frameRight && imp, 'есть Рама Прав и импост');
+
+    const product = { system: 'pvx-70', width: 1400, height: 1400, schema };
+    const lineQty = (lines, part) => lines.find((l) => l.name.includes(part))?.qty;
+
+    const base = await call('POST', '/api/calc', { product });
+    assert.equal(base.status, 200, JSON.stringify(base.json));
+    const frame0 = lineQty(base.json.lines, 'Профиль рамы');
+    const mullion0 = lineQty(base.json.lines, 'Импост');
+    assert.ok(frame0 > 0 && mullion0 > 0, 'базовые строки рамы и импоста на месте');
+
+    // Рама Прав 1500 вместо 1400 (+0,1 м), импост 900 вместо расчётной длины.
+    schema.elementSizes = { [frameRight._key]: 1500, [imp._key]: 900 };
+    const r = await call('POST', '/api/calc', { product });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.ok(Math.abs(lineQty(r.json.lines, 'Профиль рамы') - (frame0 + 0.1)) < 1e-9,
+      'расход рамы вырос на 0,1 м');
+    assert.ok(Math.abs(lineQty(r.json.lines, 'Импост') - 0.9) < 1e-9,
+      'импост считается по своей длине 900 мм');
+
+    const saved = await call('POST', '/api/orders', { items: [{ product, quantity: 1 }] });
+    assert.equal(saved.status, 201, JSON.stringify(saved.json));
+    const item = saved.json.order.items[0];
+    assert.equal(item.spec.schema.elementSizes[frameRight._key], 1500,
+      'своя длина рамы осталась в схеме позиции');
+    assert.equal(item.spec.schema.elementSizes[imp._key], 900,
+      'своя длина импоста осталась в схеме позиции');
+    assert.ok(Math.abs(lineQty(item.spec.lines, 'Профиль рамы') - (frame0 + 0.1)) < 1e-9,
+      'сохранённая смета учитывает свою длину рамы');
+    assert.ok(Math.abs(lineQty(item.spec.lines, 'Импост') - 0.9) < 1e-9,
+      'сохранённая смета учитывает свою длину импоста');
+
+    const got = await call('GET', `/api/orders/${saved.json.order.number}`);
+    assert.equal(got.status, 200);
+    assert.deepEqual(got.json.order.items[0].spec.schema.elementSizes, schema.elementSizes,
+      'GET заказа отдаёт свои размеры элементов');
   });
 });

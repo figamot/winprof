@@ -165,7 +165,13 @@ export function buildSpecification(geom, catalog, opts = {}) {
   // 4. Штапик по всем заполнениям
   const beadProfile = catalog.profiles[profileIds.bead];
   if (beadProfile) {
-    const totalBead = geom.panels.reduce((s, p) => s + 2 * (p.glazingWidth + p.glazingHeight), 0);
+    // Свои размеры штапика: поправка от adaptGeometry — разница между
+    // назначенной и расчётной длиной элементов штапика (может быть и
+    // отрицательной, если деталь укоротили). Без неё строка считалась бы
+    // только по периметру заполнений и не замечала правку размера.
+    const totalBead = Math.max(0,
+      geom.panels.reduce((s, p) => s + 2 * (p.glazingWidth + p.glazingHeight), 0)
+      + (Number(geom.beadExtraMm) || 0));
     push({
       kind: 'profile', article: beadProfile.article, articleSupplier: beadProfile.articleSupplier || '', name: beadProfile.name,
       unit: 'м', qty: totalBead / 1000, unitPrice: beadProfile.pricePerMeter,

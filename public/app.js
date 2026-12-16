@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=364';
-import { normalizeRule } from './cnnRules.js?v=364';
+import { api, money, el } from './lib.js?v=365';
+import { normalizeRule } from './cnnRules.js?v=365';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=364';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=364';
+} from './schemaBuilder.js?v=365';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=365';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=364';
+} from './elementSpec.js?v=365';
 
 const state = {
   catalog: null,
@@ -1322,6 +1322,219 @@ function openConstructiveLabels() {
   setTimeout(() => inputs[0]?.input.focus(), 30);
 }
 
+/**
+ * Элементы изделия для окна «Размеры элементов»: раздел → список деталей.
+ *
+ * Собирается из текущей геометрии (`buildGeometry`), поэтому в списке ровно
+ * те элементы, что есть в окне: четыре стороны рамы, стороны каждой створки,
+ * импосты, штапик, накладки, приставные профили. У каждого — длина по
+ * расчёту и своя длина, если она уже назначена.
+ *
+ * @returns {{title:string, rows:{key:string, elm:number|null, label:string,
+ *            defMm:number, customMm:number|null}[]}[]}
+ */
+function elementSizeGroups() {
+  const schema = state.builder.schema;
+  if (!schema) return [];
+  const geo = buildGeometry(schema);
+  const sizes = (schema.elementSizes && typeof schema.elementSizes === 'object')
+    ? schema.elementSizes : {};
+  const rowOf = (e, label) => {
+    const mm = Number(sizes[e._key]);
+    // По умолчанию длина — расчётная; у элемента со своим размером она
+    // сохранена в lenDefault, иначе buildGeometry подменил бы её своей.
+    const base = e.customLen ? e.lenDefault : e.len;
+    return {
+      key: e._key,
+      elm: e.elm ?? null,
+      label,
+      defMm: Math.round((Number(base) || 0) * 1000),
+      customMm: Number.isFinite(mm) && mm > 0 ? Math.round(mm) : null,
+    };
+  };
+  const groups = [];
+  const add = (title, rows) => {
+    // Одинаковые подписи (половины разрезанного импоста, два штапика на
+    // импосте) различаем номером детали: иначе непонятно, какую строку правим.
+    const counts = new Map();
+    for (const r of rows) counts.set(r.label, (counts.get(r.label) || 0) + 1);
+    for (const r of rows) {
+      if (counts.get(r.label) > 1) r.label += ` · №${r.elm ?? r.key}`;
+    }
+    if (rows.length) groups.push({ title, rows });
+  };
+  const posOrder = { Лев: 1, Верх: 2, Прав: 3, Низ: 4 };
+  const byPos = (a, b) => (posOrder[a.pos] ?? 9) - (posOrder[b.pos] ?? 9);
+
+  add('Рама', geo.profiles
+    .filter((p) => p.elm_type === 'Рама')
+    .sort(byPos)
+    .map((p) => rowOf(p, `Рама ${p.pos || ''}`.trim())));
+
+  add('Створка', geo.profiles
+    .filter((p) => p.elm_type === 'Створка')
+    .sort((a, b) => (a.cnstr - b.cnstr) || byPos(a, b))
+    .map((p) => rowOf(p, `Створка ${p.pos || ''} · контур ${p.cnstr}`.trim())));
+
+  add('Импост', (geo.imposts || []).map((e) => {
+    const axis = Math.round(Number(e.dir === 'v' ? e.x1 : e.y1) || 0);
+    return rowOf(e, `Импост ${e.dir === 'v' ? 'вертикальный' : 'горизонтальный'} · ось ${axis} мм`);
+  }));
+
+  const SH_IMP_SIDE = {
+    ИмпостЛев: 'слева', ИмпостПрав: 'справа', ИмпостВерх: 'сверху', ИмпостНиз: 'снизу',
+  };
+  add('Штапик', (geo.shtapik || []).map((e) => {
+    const label = String(e.pos || '').startsWith('Импост')
+      ? `Штапик на импосте · ${SH_IMP_SIDE[e.pos] || 'импост'} · полость ${e.cnstr}`
+      : `Штапик ${e.pos || ''} · полость ${e.cnstr}`.trim();
+    return rowOf(e, label);
+  }));
+
+  const ONLAY = {
+    frame: 'Накладка рамы', sash: 'Накладка створки',
+    impost: 'Накладка импоста', 'erker-onlay': 'Накладка эркера',
+  };
+  add('Накладки', (geo.onlays || []).map((e) => {
+    const title = ONLAY[e.kind] || 'Накладка';
+    let label = `${title} ${e.pos || ''}`.trim();
+    if (e.kind === 'sash') {
+      label = `${title} ${e.pos || ''} · контур ${e.cnstr}`.trim();
+    } else if (e.kind === 'impost') {
+      const horiz = Math.abs((e.x2 ?? 0) - (e.x1 ?? 0)) > Math.abs((e.y2 ?? 0) - (e.y1 ?? 0));
+      const axis = Math.round(Number(horiz ? e.y1 : e.x1) || 0);
+      label = `${title} · ось ${axis} мм`;
+    } else if (e.kind === 'erker-onlay') {
+      label = `${title}${e.side ? ' · ' + String(e.side).toLowerCase() : ''}`;
+    }
+    return rowOf(e, label);
+  }));
+
+  add('Приставные профили', (geo.attachments || []).map((e) => {
+    const title = ATTACH_KINDS[e.kind]?.label || e.elm_type || 'Профиль';
+    return rowOf(e, `${title}${e.side ? ' · ' + String(e.side).toLowerCase() : ''}`);
+  }));
+
+  return groups;
+}
+
+/**
+ * Окно «Размеры элементов»: своя длина заготовки на каждый элемент.
+ *
+ * Пустое поле — длина по расчёту; введённое число (мм) — свой размер,
+ * который хранится в схеме изделия (`schema.elementSizes`) и переживает
+ * перезагрузку/сохранение заказа. Правим здесь, а не в узкой панели: строк
+ * в изделии может быть несколько десятков. «Сбросить размеры» очищает поля,
+ * «Сохранить» применяет: движок пересчитывает спецификацию и подсказки.
+ * Геометрия и эскиз не меняются — это размер заготовки, как и при обрезке
+ * по углу.
+ */
+function openElementSizes() {
+  const schema = state.builder.schema;
+  if (!schema) {
+    toast('Сначала откройте или создайте изделие', true);
+    return;
+  }
+  const prev = document.getElementById('element-sizes-modal');
+  if (prev) prev.remove();
+
+  const W = Math.round(schema.width || 0);
+  const H = Math.round(schema.height || 0);
+  const overlay = el('div', { id: 'element-sizes-modal', class: 'pick-overlay' });
+  const box = el('div', { class: 'pick-box labels-box sizes-box' });
+  const head = el('div', { class: 'pick-head' },
+    el('span', { class: 'pick-title' }, 'Размеры элементов'),
+    el('button', { type: 'button', class: 'pick-close', title: 'Закрыть' }, '×'));
+  box.append(head);
+  box.append(el('div', { class: 'pick-sub' },
+    `Окно ${W} × ${H} мм. Пустое поле — длина по расчёту; введённое значение — `
+    + 'свой размер заготовки. Он применяется сразу, эскиз не меняется, '
+    + 'а сохраняется вместе с изделием (кнопка «Сохранить заказ»).'));
+
+  const body = el('div', { class: 'labels-body sizes-body' });
+  const inputs = [];
+  const groups = elementSizeGroups();
+  for (const group of groups) {
+    const sec = el('div', { class: 'labels-section sizes-section' });
+    sec.append(el('div', { class: 'sizes-title' }, group.title));
+    for (const row of group.rows) {
+      const inp = el('input', {
+        type: 'number', class: 'labels-input sizes-input', min: '1', step: '1',
+        value: row.customMm != null ? String(row.customMm) : '',
+        placeholder: 'своё',
+        'aria-label': row.label,
+      });
+      inp.title = `По расчёту: ${row.defMm} мм. Пустое поле — по расчёту`;
+      inputs.push({ key: row.key, input: inp, label: row.label });
+      const name = el('span', { class: 'sizes-name' }, row.label,
+        el('span', { class: 'sizes-default' }, `по расчёту ${row.defMm} мм`));
+      sec.append(el('label', { class: 'labels-row sizes-row' }, name,
+        el('span', { class: 'sizes-field' }, inp, el('span', { class: 'sizes-unit' }, 'мм'))));
+    }
+    body.append(sec);
+  }
+  box.append(body);
+
+  const resetBtn = el('button', { type: 'button', class: 'ghost' }, 'Сбросить размеры');
+  const cancelBtn = el('button', { type: 'button', class: 'ghost' }, 'Отмена');
+  const saveBtn = el('button', { type: 'button', class: 'primary' }, 'Сохранить');
+  resetBtn.addEventListener('click', () => {
+    for (const { input } of inputs) input.value = '';
+  });
+  box.append(el('div', { class: 'labels-actions' },
+    resetBtn, el('span', { class: 'labels-spacer' }), cancelBtn, saveBtn));
+
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onEsc);
+  };
+  const onEsc = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onEsc);
+  head.querySelector('.pick-close').addEventListener('click', close);
+  cancelBtn.addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  saveBtn.addEventListener('click', () => {
+    const next = {};
+    for (const { key, input, label } of inputs) {
+      const raw = input.value.trim().replace(',', '.');
+      if (!raw) continue;
+      const mm = Number(raw);
+      if (!Number.isFinite(mm) || mm <= 0) {
+        input.focus();
+        toast(`«${label}»: размер должен быть положительным числом, мм`, true);
+        return;
+      }
+      next[key] = Math.round(mm);
+    }
+    const prevSizes = (schema.elementSizes && typeof schema.elementSizes === 'object')
+      ? schema.elementSizes : {};
+    // Сравниваем без учёта порядка ключей: иначе «Сохранить» без правок
+    // писалось бы в историю и пересчитывало изделие впустую.
+    const norm = (obj) => {
+      const out = {};
+      for (const k of Object.keys(obj).sort()) {
+        const mm = Number(obj[k]);
+        if (Number.isFinite(mm) && mm > 0) out[k] = Math.round(mm);
+      }
+      return JSON.stringify(out);
+    };
+    if (norm(next) === norm(prevSizes)) {
+      close();
+      return;
+    }
+    pushHistory();
+    if (Object.keys(next).length) schema.elementSizes = next;
+    else delete schema.elementSizes;
+    close();
+    recalcCells();
+    toast('Размеры элементов применены');
+  });
+
+  overlay.append(box);
+  document.body.append(overlay);
+  setTimeout(() => inputs[0]?.input.focus(), 30);
+}
+
 /** Загрузить размеры конструктива и цвета слоёв с сервера (если сохранены). */
 /**
  * Вернуть настройки конструктива к дефолтам движка.
@@ -2278,7 +2491,10 @@ function specElementOfHit(hit, schema) {
       ? Math.abs(i.x1 - d.x1) < 2 && Math.abs(i.y1 - d.y1) < 2
       : Math.abs(i.y1 - d.y1) < 2 && Math.abs(i.x1 - d.x1) < 2));
     if (!imp) return null;
-    const len = vert ? Math.abs(imp.y2 - imp.y1) : Math.abs(imp.x2 - imp.x1);
+    // Длина — из элемента: в ней уже есть и торцы, и своя длина заготовки.
+    const len = Number(imp.len) > 0
+      ? Number(imp.len) * 1000
+      : (vert ? Math.abs(imp.y2 - imp.y1) : Math.abs(imp.x2 - imp.x1));
     return {
       elm: imp.elm,
       elm_type: 'Импост',
@@ -3719,7 +3935,7 @@ function describeHit(h) {
         ...matRows,
         ['Сторона', sideText],
         ['Высота профиля', Math.round(a.height) + ' мм'],
-        ['Длина', Math.round((a.len || 0) * 1000) + ' мм'],
+        ['Длина', Math.round((a.len || 0) * 1000) + ' мм' + (a.customLen ? ' (своя)' : '')],
       ],
     };
   }
@@ -3735,7 +3951,7 @@ function describeHit(h) {
       rows: [
         ['Номер элемента', num ?? '—'],
         ...matRows,
-        ['Длина', Math.round((p.len || 0) * 1000) + ' мм'],
+        ['Длина', Math.round((p.len || 0) * 1000) + ' мм' + (p.customLen ? ' (своя)' : '')],
         ...extra,
       ],
     };
@@ -3750,7 +3966,7 @@ function describeHit(h) {
       rows: [
         ['Номер элемента', num ?? '—'],
         ...matRows,
-        ['Длина', Math.round((len || 0) * 1000) + ' мм'],
+        ['Длина', Math.round((len || 0) * 1000) + ' мм' + (p.customLen ? ' (своя)' : '')],
       ],
     };
   }
@@ -3793,7 +4009,7 @@ function describeHit(h) {
       rows: [
         ['Номер элемента', num ?? '—'],
         ...matRows,
-        ['Длина', Math.round((sh.len || 0) * 1000) + ' мм'],
+        ['Длина', Math.round((sh.len || 0) * 1000) + ' мм' + (sh.customLen ? ' (своя)' : '')],
       ],
     };
   }
@@ -3806,7 +4022,7 @@ function describeHit(h) {
       rows: [
         ['Номер элемента', num ?? '—'],
         ...matRows,
-        ['Длина', Math.round((o.len || 0) * 1000) + ' мм'],
+        ['Длина', Math.round((o.len || 0) * 1000) + ' мм' + (o.customLen ? ' (своя)' : '')],
       ],
     };
   }
@@ -9443,7 +9659,13 @@ function bind() {
     }
   });
   $('#btn-constructive-save')?.addEventListener('click', () => saveConstructive());
-  // Кнопка «Названия» стоит внутри <summary>: не даём клику свернуть панель.
+  // Кнопки «Размеры» и «Названия» стоят внутри <summary>: не даём клику
+  // свернуть панель.
+  $('#btn-element-sizes')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openElementSizes();
+  });
   $('#btn-constructive-labels')?.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
