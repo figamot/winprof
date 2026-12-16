@@ -1264,6 +1264,105 @@ test('уравнивание: сильно другая ширина импос�
   }
 });
 
+// ─── Уравнивание при нулевой ширине импоста ──────────────────────────
+//
+// В «Безрамном остеклении» импост (стойка) настраивается шириной 0 мм, и
+// полости ряда смыкаются вплотную. Раньше проверка требовала зазор больше
+// 1 мм и отказывала «полости ряда разделены не одним импостом», хотя импост
+// на месте — просто нулевой ширины.
+
+test('уравнивание: импост нулевой ширины — полости смыкаются, но это не отказ', () => {
+  const saved = { ...PROFILE_WIDTHS };
+  setConstructive({ frame: 78, frameInner: 68, frameLeft: 20, frameTop: 110,
+    frameRight: 20, frameBottom: 39, sash: 81, sashLeft: 0.01, sashTop: 39,
+    sashRight: 0.01, sashBottom: 39, impost: 0, shtapik: 0, shtapikInset: 0,
+    shtapikImpostInset: 0, glazingGap: 6, sashGlassInset: 0, fixedGlassInset: 10,
+    impostGlassInset: 0, impostEdgeInset: 0, impostMullionGap: 0 });
+  try {
+    const s = createSchema(2000, 1400);
+    const { parts } = splitContour(s, 1, 'v', 400);
+    toggleSash(s, parts[0].cnstr);
+    toggleSash(s, parts[1].cnstr);
+    const before = layoutContours(s).sort((a, b) => a.x1 - b.x1);
+    assert.equal(Math.round(before[1].x1 - before[0].x2), 0, 'полости сомкнуты: импост 0 мм');
+    assert.equal(glassSizes(s).length, 2, 'в обеих створках есть стекло');
+
+    const res = equalizeFillings(s, before.map((l) => l.cnstr), 'h');
+    assert.equal(res.ok, true, 'уравнивание прошло: ' + (res.reason || ''));
+
+    const after = layoutContours(s).sort((a, b) => a.x1 - b.x1);
+    assert.equal(Math.round(after[0].x2), 1000, 'импост встал на середину ряда');
+    assert.equal(Math.round(after[1].x1), 1000, 'полости по-прежнему сомкнуты');
+    const w = glassSizes(s).map((g) => g.w);
+    assert.equal(new Set(w).size, 1, 'ширины стёкол равны: ' + w.join(','));
+    assert.ok(cavitiesSane(s), 'раскладка целая');
+    const im = (s.coordinates || []).filter((c) => c.elm_type === 'Импост');
+    assert.ok(im.length > 0 && im.every((c) => c.x1 === c.x2), 'импост остался нулевой ширины');
+  } finally {
+    setConstructive(saved);
+  }
+});
+
+test('уравнивание: три створки в ряд с нулевым импостом — без отказа', () => {
+  const saved = { ...PROFILE_WIDTHS };
+  setConstructive({ frame: 78, frameInner: 68, frameLeft: 20, frameTop: 110,
+    frameRight: 20, frameBottom: 39, sash: 81, sashLeft: 0.01, sashTop: 39,
+    sashRight: 0.01, sashBottom: 39, impost: 0, shtapik: 0, shtapikInset: 0,
+    shtapikImpostInset: 0, glazingGap: 6, sashGlassInset: 0, fixedGlassInset: 10,
+    impostGlassInset: 0, impostEdgeInset: 0, impostMullionGap: 0 });
+  try {
+    const s = createSchema(2000, 1400);
+    penV(s, 300);
+    penV(s, 700);
+    const leaves = layoutContours(s).sort((a, b) => a.x1 - b.x1);
+    assert.equal(leaves.length, 3, 'три полости');
+    for (const l of leaves) toggleSash(s, l.cnstr);
+    const res = equalizeFillings(s, leaves.map((l) => l.cnstr), 'h');
+    assert.equal(res.ok, true, 'уравнивание прошло: ' + (res.reason || ''));
+
+    const after = layoutContours(s).sort((a, b) => a.x1 - b.x1);
+    for (let i = 0; i + 1 < after.length; i += 1) {
+      assert.ok(Math.abs((after[i + 1].x1 - after[i].x2)) < 1, 'полости сомкнуты');
+    }
+    // Отступы полостей разные: у крайних створок стекло отступает от рамы
+    // на 20 + 6 мм, у средней — только на зазор 6 мм. Поэтому полости не
+    // строго по трети, а с поправкой на отступы: 673 + 653 + 673.
+    assert.ok(Math.abs(after[0].x2 - 673) < 2, 'первый импост — 673 мм: ' + after[0].x2);
+    assert.ok(Math.abs(after[1].x2 - 1326) < 2, 'второй импост — 1326 мм: ' + after[1].x2);
+    const w = glassSizes(s).map((g) => Math.round(g.w));
+    assert.equal(new Set(w).size, 1, 'ширины стёкол равны: ' + w.join(','));
+    assert.ok(cavitiesSane(s), 'раскладка целая');
+  } finally {
+    setConstructive(saved);
+  }
+});
+
+test('уравнивание: по вертикали с нулевым импостом — высоты створок равны', () => {
+  const saved = { ...PROFILE_WIDTHS };
+  setConstructive({ frame: 78, frameInner: 68, frameLeft: 20, frameTop: 110,
+    frameRight: 20, frameBottom: 39, sash: 81, sashLeft: 0.01, sashTop: 39,
+    sashRight: 0.01, sashBottom: 39, impost: 0, shtapik: 0, shtapikInset: 0,
+    shtapikImpostInset: 0, glazingGap: 6, sashGlassInset: 0, fixedGlassInset: 10,
+    impostGlassInset: 0, impostEdgeInset: 0, impostMullionGap: 0 });
+  try {
+    const s = createSchema(1400, 2000);
+    penH(s, 500);
+    const leaves = layoutContours(s).sort((a, b) => a.y1 - b.y1);
+    assert.equal(leaves.length, 2, 'две полости по вертикали');
+    for (const l of leaves) toggleSash(s, l.cnstr);
+    const res = equalizeFillings(s, leaves.map((l) => l.cnstr), 'v');
+    assert.equal(res.ok, true, 'уравнивание прошло: ' + (res.reason || ''));
+
+    const h = glassSizes(s).map((g) => g.h);
+    assert.equal(new Set(h).size, 1, 'высоты стёкол равны: ' + h.join(','));
+    assert.ok(cavitiesSane(s), 'раскладка целая');
+    const im = (s.coordinates || []).filter((c) => c.elm_type === 'Импост');
+    assert.ok(im.length > 0 && im.every((c) => c.y1 === c.y2), 'горизонтальный импост нулевой ширины');
+  } finally {
+    setConstructive(saved);
+  }
+});
+
 // ─── Отступ штапика от импоста ───────────────────────────────────────
 
 test('shtapikImpostInset: положительный отступ отодвигает штапик от импоста', () => {

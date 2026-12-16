@@ -3143,6 +3143,11 @@ export function equalizeFillings(schema, cnstrs, axis) {
   // берём из самой геометрии — это фактический зазор между полостями, — а не
   // из глобальной настройки конструива: схема могла быть построена при другой
   // ширине профиля, и тогда сравнение с настройкой отказывало без причины.
+  //
+  // Разделитель может быть НУЛЕВОЙ ширины: в «Безрамном остеклении» импост
+  // (стойка) настраивается 0 мм, и полости смыкаются вплотную. Тогда ось
+  // импоста лежит на границе полостей, а не в середине зазора; это не повод
+  // отказывать — импост есть, просто его ширина 0.
   const dividers = [];
   for (let i = 0; i + 1 < chain.length; i += 1) {
     const a = chain[i];
@@ -3150,11 +3155,12 @@ export function equalizeFillings(schema, cnstrs, axis) {
     const gapLo = byX ? a.x2 : a.y2;
     const gapHi = byX ? b.x1 : b.y1;
     const gap = gapHi - gapLo;
-    // Полости налезают друг на друга или соприкасаются — разделителя нет
-    if (!(gap > 1)) {
+    // Полости налезают друг на друга — разделителя нет
+    if (gap < -1) {
       return { ok: false, reason: 'полости ряда разделены не одним импостом' };
     }
-    const mid = (gapLo + gapHi) / 2;
+    const zeroGap = !(gap > 1);
+    const mid = zeroGap ? gapLo : (gapLo + gapHi) / 2;
     const im = (schema.coordinates || []).find((c) => {
       if (c.elm_type !== 'Импост') return false;
       const vert = c.dir === 'v';
@@ -3167,7 +3173,8 @@ export function equalizeFillings(schema, cnstrs, axis) {
       return Math.min(a2, cHi) - Math.max(a1, cLo) > 1;
     });
     if (!im) return { ok: false, reason: 'между полостями ряда нет импоста' };
-    dividers.push({ elm: im, width: gap, half: gap / 2 });
+    const width = Math.max(0, gap);
+    dividers.push({ elm: im, width, half: width / 2 });
   }
 
   const chainCnstrs = chain.map((l) => l.cnstr);
