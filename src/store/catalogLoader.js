@@ -8,6 +8,7 @@
  */
 
 import * as mat from './materials.js';
+import { getSystem } from './systems.js';
 
 /** Профильная система по умолчанию: параметры деревянной системы ОДА. */
 export const DEFAULT_PROFILE_SYSTEM = {
@@ -25,6 +26,60 @@ export const DEFAULT_PROFILE_SYSTEM = {
   minHeight: 300,
   maxSashWeight: 120,
 };
+
+/**
+ * Профильная система из справочника конструктора (systems + constructive_settings).
+ *
+ * ProfileSystem для geometry.js хранит ширины профилей отдельными полями, а в
+ * новой модели они лежат ключами конструктива (`frame`, `sash`, `impost`,
+ * `shtapik`, `frameInner`, `sashGlassInset`). Собираем объект из них, чтобы
+ * расчёт в системе из нового справочника шёл по её настройкам, а не по
+ * встроенным дефолтам. Чего в настройках нет — берём из DEFAULT_PROFILE_SYSTEM.
+ *
+ * @param {object} db
+ * @param {string} key — id, code или название системы
+ * @returns {Object|null}
+ */
+function loadSystemFromSettings(db, key) {
+  if (!key) return null;
+  let sys;
+  try { sys = getSystem(db, key); } catch { sys = null; }
+  if (!sys) return null;
+
+  const c = {};
+  try {
+    // Таблица могла быть создана до появления систем (без system_id) — тогда
+    // настройки одни на всех, это и есть система по умолчанию.
+    const cols = db.prepare('PRAGMA table_info(constructive_settings)').all().map((r) => r.name);
+    const rows = cols.includes('system_id')
+      ? db.prepare('SELECT key, value FROM constructive_settings WHERE system_id = ?').all(sys.id)
+      : db.prepare('SELECT key, value FROM constructive_settings').all();
+    for (const r of rows) {
+      const n = Number(r.value);
+      if (Number.isFinite(n)) c[r.key] = n;
+    }
+  } catch { /* настроек нет — остаются дефолты движка */ }
+
+  const base = DEFAULT_PROFILE_SYSTEM;
+  const num = (k, def) => (Number.isFinite(c[k]) ? c[k] : def);
+  return {
+    ...base,
+    id: sys.id,
+    name: sys.name ?? base.name,
+    frameWidth: num('frame', base.frameWidth),
+    sashWidth: num('sash', base.sashWidth),
+    mullionWidth: num('impost', base.mullionWidth),
+    beadWidth: num('shtapik', base.beadWidth),
+    frameRebate: num('frameInner', base.frameRebate),
+    sashRebate: num('sashGlassInset', base.sashRebate),
+    // glazingGap в конструктиве — нахлёст створки (бывает отрицательным),
+    // а в старой геометрии gap — зазор; отрицательный туда не переносим.
+    gap: c.glazingGap > 0 ? c.glazingGap : base.gap,
+    minWidth: sys.minWidth > 0 ? sys.minWidth : base.minWidth,
+    minHeight: sys.minHeight > 0 ? sys.minHeight : base.minHeight,
+    maxSashWeight: sys.maxSashWeight > 0 ? sys.maxSashWeight : base.maxSashWeight,
+  };
+}
 
 /**
  * Загрузить профильную систему.
@@ -68,6 +123,14 @@ export function loadProfileSystemFromDb(db, systemId) {
       };
     }
   } catch { /* таблицы может не быть — идём дальше */ }
+
+  // Системы из справочника конструктора. Для них нет записи в profile_system:
+  // ширины профилей и фальцы лежат в constructive_settings, а сама система —
+  // в systems. Без этой ветки любое изделие в системе, заведённой в новом
+  // справочнике (копия ОДА, ПВХ, RED MAX…), не сохранялось: расчёт отвечал
+  // «профильная система ... не найдена», хотя конструктор с ней работал.
+  const fromSystems = loadSystemFromSettings(db, key);
+  if (fromSystems) return fromSystems;
 
   // Система по умолчанию — для пустого идентификатора и для известных
   // обозначений деревянной системы ОДА, с которой работает конструктор.

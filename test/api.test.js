@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { openDatabase, tx, upsertProfileSystem, upsertCatalogItem } from '../src/store/db.js';
 import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
+import { createSystem } from '../src/store/systems.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
@@ -119,6 +120,43 @@ test('POST /api/calc: неизвестная система → 400', async () =
     const r = await call('POST', '/api/calc', { product: { ...PRODUCT, system: 'nope' } });
     assert.equal(r.status, 400);
     assert.equal(r.json.ok, false);
+  });
+});
+
+test('POST /api/orders: изделие в системе из справочника систем сохраняется', async () => {
+  await withServer(async (call) => {
+    // Система заведена в новом справочнике (systems), записи в profile_system
+    // у неё нет — как у RED MAX 58 серия из прайса. Раньше расчёт отвечал 400
+    // «профильная система ... не найдена» ещё до сборки спецификации.
+    const sys = createSystem(call.db, { id: 'new-sys', name: 'Новая система' });
+    assert.equal(sys.ok, true, sys.error);
+    const product = { ...PRODUCT, system: 'new-sys' };
+
+    const calc = await call('POST', '/api/calc', { product });
+    assert.equal(calc.status, 200, JSON.stringify(calc.json));
+    assert.ok(calc.json.lines.length >= 4, 'спецификация собрана');
+
+    const saved = await call('POST', '/api/orders', { items: [{ product, quantity: 1 }] });
+    assert.equal(saved.status, 201, JSON.stringify(saved.json));
+    const item = saved.json.order.items[0];
+    assert.equal(item.spec.system, 'new-sys', 'система записана в позицию');
+    assert.ok(item.spec.lines.length >= 4, 'строки спецификации сохранены');
+    assert.ok(Number.isFinite(item.total), 'итог позиции рассчитан');
+    assert.ok(Number.isFinite(saved.json.order.total), 'итог заказа рассчитан');
+  });
+});
+
+test('POST /api/preview.svg: чертёж системы из справочника систем', async () => {
+  await withServer(async (call) => {
+    const sys = createSystem(call.db, { id: 'new-sys', name: 'Новая система' });
+    assert.equal(sys.ok, true, sys.error);
+    const res = await call.fetch('/api/preview.svg', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ product: { ...PRODUCT, system: 'new-sys' } }),
+    });
+    assert.equal(res.status, 200, await res.text());
+    assert.match(res.headers.get('content-type') ?? '', /image\/svg\+xml/);
   });
 });
 

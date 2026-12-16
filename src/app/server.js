@@ -2494,9 +2494,10 @@ export function createServer(db) {
       if (method === 'POST' && path === '/api/preview.svg') {
         const body = await readBody(req);
         if (!body.product) return fail(res, 400, 'bad_request', 'нужно поле product');
-        // Чертёж — по тем же размерам конструктива, что и расчёт
-        applyConstructiveFromDb(db);
-        // Сначала пробуем старый демо-каталог, потом MDM-таблицы
+        // Чертёж — по тем же размерам конструктива, что и расчёт: для системы
+        // изделия, а не для системы по умолчанию.
+        applyConstructiveFromDb(db, undefined, body.product.system);
+        // Сначала пробуем старый демо-каталог, потом системы/настройки
         let system = store.getProfileSystem(db, body.product.system);
         if (!system) system = loadProfileSystemFromDb(db, body.product.system);
         if (!system) return fail(res, 400, 'bad_request', `профильная система "${body.product.system}" не найдена`);

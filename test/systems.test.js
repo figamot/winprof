@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import * as coreEngine from '../src/core/schemaBuilder.js';
 import { applyConstructiveFromDb } from '../src/store/constructive.js';
 import { openDatabase, tx, getOrder } from '../src/store/db.js';
+import { loadProfileSystemFromDb } from '../src/store/catalogLoader.js';
 import * as store from '../src/store/db.js';
 import * as mat from '../src/store/materials.js';
 import {
@@ -539,6 +540,34 @@ test('изоляция: правка ПВХ не меняет расчёт де�
   // настройки ПВХ.
   applyConstructiveFromDb(db, coreEngine, DEFAULT_SYSTEM_ID);
   assert.deepEqual(coreEngine.buildGeometry(schema), woodGeo, 'дерево считается как раньше');
+  db.close();
+});
+
+test('расчёт: профильная система из справочника систем находится', () => {
+  // RED MAX и другие системы из прайса заведены в systems, а не в старом
+  // profile_system. Расчёт и сохранение изделия в такой системе падали с
+  // «профильная система ... не найдена».
+  const db = openDatabase(':memory:');
+  const r = createSystem(db, { id: 'red-max-58-seriya', name: 'RED MAX 58 серия' });
+  assert.equal(r.ok, true, r.error);
+  saveConstructive(db, 'red-max-58-seriya', {
+    values: { frame: 70, frameInner: 68, sash: 81, impost: 82, shtapik: 40, glazingGap: -25, sashGlassInset: 68 },
+  });
+
+  const ps = loadProfileSystemFromDb(db, 'red-max-58-seriya');
+  assert.ok(ps, 'система найдена, а не null');
+  assert.equal(ps.id, 'red-max-58-seriya');
+  assert.equal(ps.name, 'RED MAX 58 серия');
+  assert.equal(ps.frameWidth, 70, 'ширина рамы — из конструктива системы');
+  assert.equal(ps.sashWidth, 81, 'ширина створки — из конструктива');
+  assert.equal(ps.mullionWidth, 82, 'ширина импоста — из конструктива');
+  assert.equal(ps.beadWidth, 40, 'ширина штапика — из конструктива');
+  assert.equal(ps.gap, 3, 'отрицательный glazingGap не переносится в зазор геометрии');
+
+  // Неизвестная система по-прежнему не находится: ошибка, а не тихий дефолт.
+  assert.equal(loadProfileSystemFromDb(db, 'nope'), null);
+  // Знакомая ОДА находится и без записи в systems (старые базы/тесты).
+  assert.equal(loadProfileSystemFromDb(db, 'oda-13-30').id, 'oda-13-30');
   db.close();
 });
 
