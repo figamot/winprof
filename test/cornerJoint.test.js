@@ -367,7 +367,7 @@ test('миграция: обе настройки объявлены со зна
 
 test('интерфейс: блок «Соединение углов» в панели конструктива', () => {
   const fn = APP.slice(APP.indexOf('function renderConstructiveGrid'));
-  const body = fn.slice(0, 14000);
+  const body = fn.slice(0, 20000);
   assert.match(body, /Соединение углов/, 'заголовок блока');
   assert.match(body, /cornerGroup/, 'группа');
   assert.match(body, /cornerRow\('cornerJointFrame'/, 'строка рамы');
@@ -376,7 +376,7 @@ test('интерфейс: блок «Соединение углов» в пан
 
 test('интерфейс: выбор с пиктограммой, а не выпадающий список', () => {
   const fn = APP.slice(APP.indexOf('function renderConstructiveGrid'));
-  const body = fn.slice(0, 14000);
+  const body = fn.slice(0, 20000);
   assert.match(body, /cornerIcon/, 'пиктограмма');
   assert.match(body, /createElementNS/, 'рисуется как SVG');
   assert.match(body, /radiogroup/, 'группа переключателей');

@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=366';
-import { normalizeRule } from './cnnRules.js?v=366';
+import { api, money, el } from './lib.js?v=367';
+import { normalizeRule } from './cnnRules.js?v=367';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=366';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=366';
+} from './schemaBuilder.js?v=367';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=367';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=366';
+} from './elementSpec.js?v=367';
 
 const state = {
   catalog: null,
@@ -667,7 +667,7 @@ const CONSTRUCTIVE_LABELS = {
   shtapikInset: 'Штапик: отступ от внутреннего края рамы, мм (можно <0)',
   shtapikImpostInset: 'Штапик: отступ от импоста, мм (можно <0)',
   glazingGap: 'Зазор рама–створка',
-  sashGlassInset: 'Отступ стекла в створке, мм',
+  sashGlassInset: 'Отступ стекла в створке, мм (можно <0)',
   fixedGlassInset: 'Отступ стекла в глухом контуре, мм',
   impostGlassInset: 'Стеклопакет: доп. отступ от импоста, мм (можно <0)',
   onlayOffset: 'Накладка: отступ от габарита рамы',
@@ -747,7 +747,13 @@ const CONSTRUCTIVE_HINTS = {
     + 'этот зазор отодвигает торец ещё дальше, оставляя видимый шов. '
     + 'Ноль — торец вплотную к кромке.',
   shtapikImpostInset: 'Насколько штапик отодвинут от кромки импоста. Отрицательное значение — штапик заходит на импост.',
-  impostGlassInset: 'Добавка к отступу стекла только на тех сторонах полости, которые примыкают к импосту.',
+  sashGlassInset: 'Отступ стекла от края контура створки. Отрицательное значение — стекло заходит под профиль створки: '
+    + 'стеклопакет получается больше полости, его размер и площадь в спецификации считаются по фактическому стеклу. '
+    + 'Ноль — стекло вровень с контуром створки.',
+  fixedGlassInset: 'Отступ стекла от края глухого контура. Отрицательное значение — стекло заходит под профиль рамы '
+    + '(стеклопакет больше полости). Ноль — стекло вровень с контуром.',
+  impostGlassInset: 'Добавка к отступу стекла только на тех сторонах полости, которые примыкают к импосту. '
+    + 'Может быть отрицательной: стекло заходит на импост (под профиль) на эту величину.',
   onlayMullionWidth: 'Ширина алюминиевой накладки на импост. Может отличаться от ширины самого импоста.',
   onlayMullionEdge: 'Насколько торец накладки импоста отступает от торца самого импоста.',
   onlayMullionGap: 'Зазор между накладками двух импостов на их пересечении — чтобы не налезали друг на друга.',
@@ -775,14 +781,24 @@ function renderConstructiveGrid() {
     const shown = sideBase ? (raw > 0 ? String(raw) : '') : String(PROFILE_WIDTHS[key]);
     const inp = el('input', {
       type: 'number', step: '1', value: shown,
-      ...(sideBase ? { placeholder: String(Math.round(Number(PROFILE_WIDTHS[sideBase]) || 0)) } : {}),
+      ...(sideBase ? { min: '0', placeholder: String(Math.round(Number(PROFILE_WIDTHS[sideBase]) || 0)) } : {}),
       'data-key': key, class: 'prop-num' + (sideBase ? ' prop-side-width' : ''),
     });
     if (CONSTRUCTIVE_HINTS[key]) inp.title = CONSTRUCTIVE_HINTS[key];
     // Перестроение сразу при каждом изменении, без кнопок подтверждения
     inp.addEventListener('input', () => {
       const v = inp.value.trim() === '' ? 0 : Number(inp.value);
-      if (!Number.isFinite(v) || v < 0) return;
+      if (!Number.isFinite(v)) return;
+      // Отрицательные значения — обычное дело для отступов и зазоров: стекло
+      // может заходить под профиль створки, штапик — на импост, торец импоста —
+      // в паз рамы. Запрещены только отрицательные СВОИ ширины сторон: там
+      // 0 означает «как общая», и минус читался бы как «общая» молча.
+      if (sideBase && v < 0) {
+        // Возвращаем прежнее значение в поле, чтобы оно не показывало минус,
+        // который на самом деле не применился.
+        inp.value = raw > 0 ? String(raw) : '';
+        return;
+      }
       setConstructive({ [key]: v });
       // Общая ширина изменилась — в пустых полях сторон обновляем подсказку:
       // сторона без своего значения берёт новую общую ширину.
@@ -1530,6 +1546,10 @@ async function saveConstructive() {
           .catch(() => {});
       }
     }
+    // Текущее изделие считалось по прежним настройкам конструктива: сервер
+    // применяет их из базы, а не из полей панели. После сохранения пересчёт
+    // подтягивает новые размеры (стекло, профили, итог) без перезагрузки.
+    recalcCells();
   } catch (e) {
     if (st) st.textContent = 'Не сохранено: ' + e.message;
     toast('Не удалось сохранить: ' + e.message, true);
