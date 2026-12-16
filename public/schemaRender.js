@@ -6,10 +6,10 @@
 import {
   buildGeometry, layoutContours, rootContour, buildMuntins, mirrorGeo, fillSizeOf, handleSpot,
   attachmentsBounds,
-  KIND_SASH, PROFILE_WIDTHS, resolvePalette, shadeHex, onlayLook, woodLook,
+  KIND_SASH, PROFILE_WIDTHS, sideWidths, resolvePalette, shadeHex, onlayLook, woodLook,
   cornerOptions, ringPolysForJoint, onlayOutlineOptions,
   CORNER_H_LONG, CORNER_V_LONG, CORNER_MITER,
-} from './schemaBuilder.js?v=364';
+} from './schemaBuilder.js?v=365';
 
 // Геометрия подписей размеров. Объявлена до drawSchema: от неё зависит расчёт
 // отступов холста под размерные линии.
@@ -389,7 +389,8 @@ const LABEL_LINE = 16;
  * зависит: галка меняет только длину заготовки в спецификации.
  *
  * @param {{x1:number,y1:number,x2:number,y2:number}} r — габарит кольца, мм
- * @param {number} pw — ширина профиля кольца, мм
+ * @param {number|{left:number,top:number,right:number,bottom:number}} pw —
+ *   общая ширина профиля кольца или своя ширина каждой стороны, мм
  * @param {number} joint — код соединения
  * @param {boolean} [_cutByCorner] — не используется, см. выше
  * @returns {{Лев:Object, Прав:Object, Верх:Object, Низ:Object}} прямоугольники
@@ -429,6 +430,19 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
   // Накладки оказываются ближе к наблюдателю, дерево уходит за них.
   // Нужен уже здесь: на виде снаружи зеркалятся и границы приставных профилей.
   const flipX = opts.view === 'outside';
+
+  /**
+   * Ширины сторон кольца с учётом зеркала вида снаружи.
+   *
+   * Геометрия на виде снаружи уже отражена (X' = W − X), поэтому своя ширина
+   * правой стороны встаёт слева, а левой — справа. Верх и низ не меняются.
+   * Без этого при разных ширинах сторон кольцо и хотзоны не совпадали бы с
+   * зеркальной геометрией.
+   */
+  const sideW = (kind) => {
+    const w = sideWidths(kind);
+    return flipX ? { left: w.right, right: w.left, top: w.top, bottom: w.bottom } : w;
+  };
 
   // ─── Габарит для подгонки ───
   // Приставные профили (добор, эркер, соединитель рам) выходят ЗА габарит
@@ -833,8 +847,9 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
   };
 
   // ─── 4. Рама: 4 профиля по внешнему периметру изделия (как в референсе).
-  // Каждый профиль — полоса шириной 78 мм, которая лежит ВНУТРИ изделия.
-  const FR = PROFILE_WIDTHS.frame;
+  // Каждый профиль — полоса внутри изделия; ширина своя у каждой стороны
+  // (0 в настройке — общая ширина профиля рамы).
+  const FR = sideW('frame');
   // Светотень дерева: тот же приём, что у накладок, но мягче — дерево матовое.
   // Регулируется ползунками woodVolume / woodShadow / woodEdge.
   const wlook = woodLook();
@@ -949,7 +964,11 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     for (const pos of positions) {
       const q = rects[pos];
       if (!visProf(type, pos, cnstr)) continue;
-      rectHit('profile', pos, q.x, q.y, q.x + q.w, q.y + q.h, { elm_type: type, pos });
+      // На виде снаружи сторона на экране зеркальна физической: рамка «Прав»
+      // стоит слева. Ширины уже зеркалированы (sideW), поэтому и профиль для
+      // проверки скрытия и подсказки берём по физической стороне.
+      rectHit('profile', pos, q.x, q.y, q.x + q.w, q.y + q.h,
+        { elm_type: type, pos: profPos(pos) });
     }
     for (const pos of positions) {
       if (!visProf(type, pos, cnstr)) continue;
@@ -957,9 +976,13 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     }
   };
 
-  // Профиль по типу и позиции — для проверки скрытия отдельной стороны
+  // Профиль по типу и позиции — для проверки скрытия отдельной стороны.
+  // На виде снаружи левая и правая стороны на экране — зеркало физических.
+  const profPos = (pos) => (flipX
+    ? (pos === 'Лев' ? 'Прав' : pos === 'Прав' ? 'Лев' : pos)
+    : pos);
   const profAt = (type, pos, cnstr) => geo.profiles.find((p) => p.elm_type === type
-    && p.pos === pos && (cnstr == null || p.cnstr === cnstr));
+    && p.pos === profPos(pos) && (cnstr == null || p.cnstr === cnstr));
   const visProf = (type, pos, cnstr) => {
     const p = profAt(type, pos, cnstr);
     return !p || vis(p);
@@ -1032,10 +1055,10 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
   }
 
 
-  // ─── 4b. Створки: собственный периметр 81 мм внутри контура створки
+  // ─── 4b. Створки: собственный периметр внутри контура створки
   for (const leaf of geo.contours) {
     if (leaf.kind !== KIND_SASH) continue;
-    const SW = PROFILE_WIDTHS.sash;
+    const SW = sideW('sash');
     const sx1 = leaf.x1, sy1 = leaf.y1, sx2 = leaf.x2, sy2 = leaf.y2;
     // Кольцо створки — по своему правилу соединения углов: профиль створки
     // отличается от профиля рамы, и пилят его отдельно. Галка «Обрезать по
@@ -1311,9 +1334,11 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
       : (flipX ? W - (spotOrig.apexX ?? spotOrig.x) : (spotOrig.apexX ?? spotOrig.x));
     const hy = mirrored ? mirrored.y : spotOrig.y;
     // Дальние углы створки (противоположная ручке сторона) — тоже на
-    // внутренней кромке своего профиля.
-    const farX = handleLeft ? leaf.x2 - PROFILE_WIDTHS.sash : leaf.x1 + PROFILE_WIDTHS.sash;
-    const corners = [[farX, leaf.y2 - PROFILE_WIDTHS.sash], [farX, leaf.y1 + PROFILE_WIDTHS.sash]];
+    // внутренней кромке своего профиля. Своя ширина стороны створки
+    // сдвигает кромку именно с этой стороны.
+    const swH = sideW('sash');
+    const farX = handleLeft ? leaf.x2 - swH.right : leaf.x1 + swH.left;
+    const corners = [[farX, leaf.y2 - swH.top], [farX, leaf.y1 + swH.bottom]];
     ctx.save();
     ctx.strokeStyle = TRI_STROKE;
     ctx.lineWidth = TRI_WIDTH;
@@ -1345,10 +1370,10 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     // снаружи X уже отражён в geo, а верх и низ при повороте вокруг
     // вертикальной оси не меняются.
     if (furnOpenTypeOf(schema, leaf.cnstr, openTypes) === OPEN_TYPE_TURN_TILT) {
-      const inset = PROFILE_WIDTHS.sash;
-      const baseY = leaf.y1 + inset;
-      const apexY = leaf.y2 - inset;
-      const base = [[leaf.x1 + inset, baseY], [leaf.x2 - inset, baseY]];
+      const swT = sideW('sash');
+      const baseY = leaf.y1 + swT.bottom;
+      const apexY = leaf.y2 - swT.top;
+      const base = [[leaf.x1 + swT.left, baseY], [leaf.x2 - swT.right, baseY]];
       const apexX = (leaf.x1 + leaf.x2) / 2;
       for (const [bx, by] of base) {
         ctx.moveTo(X(bx), Y(by));

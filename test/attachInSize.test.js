@@ -165,8 +165,12 @@ test('габарит: эркер и соединитель тоже учитыв
 
 test('сервер: читает опцию из настроек конструктива', () => {
   assert.match(SERVER, /sizeOptions\(\)\.attachInSize/, 'adaptGeometry берёт глобальное значение');
-  assert.match(SERVER, /setSizeOptions\(\{ attachInSize: values\.attachInSize \}\)/,
-    'applyConstructiveFromDb применяет флаг из базы');
+  // applyConstructiveFromDb передаёт движку все известные ему правила расчёта
+  // из таблицы настроек — attachInSize и накладки снаружи разом.
+  assert.match(SERVER, /for \(const k of Object\.keys\(engine\.SIZE_DEFAULTS \|\| \{\}\)\)/,
+    'applyConstructiveFromDb читает правила из базы');
+  assert.match(SERVER, /engine\.setSizeOptions\(size\)/,
+    'applyConstructiveFromDb применяет флаги из базы');
 });
 
 test('сервер: конструктор может передать своё значение для предпросмотра', () => {

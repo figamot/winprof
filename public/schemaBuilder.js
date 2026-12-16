@@ -18,7 +18,14 @@ import { pickRuleDetailed } from './cnnRules.js';
 export const CONSTRUCTIVE_DEFAULTS = {
   frame: 78,        // профиль рамы (дерево-алюминий)
   frameInner: 68,   // внутренняя часть
+  // Свои ширины сторон рамы и створки (мм). 0 — «как общая» (frame / sash):
+  // тогда сторона берёт ширину общего профиля. Нужны, когда верх, низ или
+  // боковины пилятся из профиля другой ширины (например, нижняя рама шире).
+  // Своя ширина стороны меняет полосу кольца на эскизе, отступ полости с этой
+  // стороны и длину встречных деталей при обрезке по углу.
+  frameLeft: 0, frameTop: 0, frameRight: 0, frameBottom: 0,
   sash: 81,         // профиль створки
+  sashLeft: 0, sashTop: 0, sashRight: 0, sashBottom: 0,
   impost: 118,      // импост дерево-алюминий
   shtapik: 45,      // штапик: ширина профиля (мм)
   shtapikInset: 0,  // штапик: отступ от внутреннего края рамы до внешнего края штапика (мм, может быть <0)
@@ -68,6 +75,37 @@ export function setConstructive(values = {}) {
     if (Number.isFinite(n)) PROFILE_WIDTHS[k] = n;
   }
   return { ...PROFILE_WIDTHS };
+}
+
+/** Ключи своих ширин сторон рамы и створки. 0 — общая ширина (frame/sash). */
+export const SIDE_WIDTH_KEYS = {
+  frame: { left: 'frameLeft', top: 'frameTop', right: 'frameRight', bottom: 'frameBottom' },
+  sash: { left: 'sashLeft', top: 'sashTop', right: 'sashRight', bottom: 'sashBottom' },
+};
+
+/**
+ * Ширины сторон кольца рамы или створки, мм.
+ *
+ * У стороны может быть своя ширина (0 — «как общая»). Углы: `left` —
+ * Рама/Створка Лев, `top` — Верх, `right` — Прав, `bottom` — Низ.
+ *
+ * @param {'frame'|'sash'} kind
+ * @returns {{left:number, top:number, right:number, bottom:number}}
+ */
+export function sideWidths(kind) {
+  const isSash = kind === 'sash';
+  const base = Math.max(0, Number(isSash ? PROFILE_WIDTHS.sash : PROFILE_WIDTHS.frame) || 0);
+  const keys = SIDE_WIDTH_KEYS[isSash ? 'sash' : 'frame'];
+  const pick = (key) => {
+    const v = Number(PROFILE_WIDTHS[key]);
+    return Number.isFinite(v) && v > 0 ? v : base;
+  };
+  return {
+    left: pick(keys.left),
+    top: pick(keys.top),
+    right: pick(keys.right),
+    bottom: pick(keys.bottom),
+  };
 }
 
 // ─── Визуализация объёма накладок ────────────────────────────────────
@@ -354,8 +392,13 @@ export const DEFAULT_BUILDER_PROPS = {
  * (добор, эркер, соединитель рам). По умолчанию выключено: раньше в заказ шёл
  * габарит только по раме, и включать это молча нельзя — площади и суммы в уже
  * сохранённых заказах разъехались бы. См. adaptGeometry.
+ *
+ * addOnlaysOutside — добавлять ли алюминиевые накладки снаружи. По умолчанию
+ * включено: раньше накладки строились всегда, и их материалы (профиль
+ * накладки, клипсы, уголки, уплотнители) уже входили в спецификацию. Снятая
+ * галка убирает слой накладок целиком — с эскиза, из подсказок и из расчёта.
  */
-export const SIZE_DEFAULTS = { attachInSize: false };
+export const SIZE_DEFAULTS = { attachInSize: false, addOnlaysOutside: true };
 
 /** Активные правила габарита и площади. */
 export const SIZE_STATE = { ...SIZE_DEFAULTS };
@@ -636,6 +679,39 @@ export function cornerCutLengths(width, height, profileWidth, joint, cutByCorner
   };
 }
 
+/**
+ * Длины деталей кольца, когда ширина сторон разная.
+ *
+ * При обрезке по углу короткая сторона упирается в две встречные и короче на
+ * их ширины. Свои ширины сторон учитываются именно здесь: вертикальная деталь
+ * короче на ширину верха и низа, горизонтальная — на ширину левой и правой.
+ * Если ширина общая, формула совпадает с cornerCutLengths.
+ *
+ * @param {number} width — ширина кольца по габариту, мм
+ * @param {number} height — высота кольца по габариту, мм
+ * @param {{left:number, top:number, right:number, bottom:number}} widths
+ * @param {number} joint — код соединения
+ * @param {boolean} [cutByCorner=true] — обрезать ли по углу
+ * @returns {{horizontal:number, vertical:number}}
+ */
+export function sideCutLengths(width, height, widths, joint, cutByCorner = true) {
+  const w = Math.max(0, Number(width) || 0);
+  const h = Math.max(0, Number(height) || 0);
+  const wl = Math.max(0, Number(widths?.left) || 0);
+  const wr = Math.max(0, Number(widths?.right) || 0);
+  const wt = Math.max(0, Number(widths?.top) || 0);
+  const wb = Math.max(0, Number(widths?.bottom) || 0);
+  if (cutByCorner === false) return { horizontal: w, vertical: h };
+  const code = cornerJointCode(joint) ?? CORNER_H_LONG;
+  if (code === CORNER_MITER) return { horizontal: w, vertical: h };
+  if (code === CORNER_H_LONG) {
+    // Горизонтальные длинные, вертикальные короткие — упираются в верх и низ.
+    return { horizontal: w, vertical: Math.max(0, h - wt - wb) };
+  }
+  // Вертикальные длинные, горизонтальные короткие — упираются в левую и правую.
+  return { horizontal: Math.max(0, w - wl - wr), vertical: h };
+}
+
 // ─── Модель ──────────────────────────────────────────────────────────
 
 export const KIND_FRAME = 0;
@@ -894,10 +970,11 @@ export function oppositeDirection(direction) {
  */
 export function handleSpot(leaf, direction, hRuch) {
   // Ручка крепится по центру профиля створки, вершина треугольника — на его
-  // внутренней кромке.
-  const HALF = (PROFILE_WIDTHS.sash ?? 81) / 2;
-  const W = PROFILE_WIDTHS.sash ?? 81;
+  // внутренней кромке. Своя ширина стороны створки сдвигает и то и другое.
+  const sw = sideWidths('sash');
   const right = handleSideOf(direction) === 'right';
+  const W = right ? sw.right : sw.left;
+  const HALF = W / 2;
   const x = right ? leaf.x2 - HALF : leaf.x1 + HALF;
   const apexX = right ? leaf.x2 - W : leaf.x1 + W;
   const height = Number(hRuch) > 0 ? Number(hRuch) : (leaf.y2 - leaf.y1) / 2;
@@ -1318,12 +1395,12 @@ function leavesFromElements(schema) {
     if (out.some((l) => l.cnstr === c.cnstr)) continue;
     const box = contourBoxFromElements(schema, c.cnstr);
     if (!box) continue;
-    const sw = PROFILE_WIDTHS.sash;
+    const sw = sideWidths('sash');
     out.push({
       cnstr: c.cnstr,
       kind: KIND_SASH,
-      x1: box.x1 + sw, y1: box.y1 + sw,
-      x2: box.x2 - sw, y2: box.y2 - sw,
+      x1: box.x1 + sw.left, y1: box.y1 + sw.bottom,
+      x2: box.x2 - sw.right, y2: box.y2 - sw.top,
       level: 0,
     });
   }
@@ -1484,10 +1561,14 @@ export function profileRing(schema, contour, rect, opts = {}) {
   // полными — иначе на чертеже появились бы щели в углах, а профиль рамы
   // перестал бы быть замкнутым.
   const isSashRing = type === 'Створка';
-  const profileW = isSashRing ? W.sash : W.frame;
+  // Свои ширины сторон кольца (0 — общая ширина рамы/створки): у стороны
+  // может быть свой профиль, поэтому и полоса, и длина встречных деталей
+  // считаются по фактическим ширинам сторон.
+  const widths = sideWidths(isSashRing ? 'sash' : 'frame');
   const joint = isSashRing ? CORNER_STATE.cornerJointSash : CORNER_STATE.cornerJointFrame;
   const cutByCorner = isSashRing ? CORNER_STATE.cornerCutSash : CORNER_STATE.cornerCutFrame;
-  const cut = cornerCutLengths(w, h, profileW, joint, cutByCorner);
+  const cut = sideCutLengths(w, h, widths, joint, cutByCorner);
+  const sideOf = { Лев: 'left', Верх: 'top', Прав: 'right', Низ: 'bottom' };
 
   const mk = (x1_, y1_, x2_, y2_, pos, orientation) => ({
     cnstr: contour.cnstr,
@@ -1498,6 +1579,7 @@ export function profileRing(schema, contour, rect, opts = {}) {
     orientation,
     x1: x1_, y1: y1_, x2: x2_, y2: y2_,
     len: (orientation === 'Вертикальная' ? cut.vertical : cut.horizontal) / 1000,
+    width: widths[sideOf[pos]],
   });
 
   return [
@@ -1626,7 +1708,11 @@ export function fillSizeOf(leaf, glasses) {
  * стыкуются по диагонали угла, кольцо покрывается без перекрытий.
  */
 export function ringPolys(X1, Y1, X2, Y2, t) {
-  const a = X1 + t, bx = X2 - t, c = Y1 + t, d = Y2 - t;
+  // t — общая ширина числом или своя ширина каждой стороны.
+  const w = (t && typeof t === 'object')
+    ? { left: Number(t.left) || 0, top: Number(t.top) || 0, right: Number(t.right) || 0, bottom: Number(t.bottom) || 0 }
+    : { left: Number(t) || 0, top: Number(t) || 0, right: Number(t) || 0, bottom: Number(t) || 0 };
+  const a = X1 + w.left, bx = X2 - w.right, c = Y1 + w.bottom, d = Y2 - w.top;
   return {
     Низ: [[X1, Y1], [X2, Y1], [bx, c], [a, c]],
     Прав: [[X2, Y1], [X2, Y2], [bx, d], [bx, c]],
@@ -1649,7 +1735,8 @@ export function ringPolys(X1, Y1, X2, Y2, t) {
  *   45°                — трапеции на ус.
  *
  * @param {number} X1 @param {number} Y1 @param {number} X2 @param {number} Y2
- * @param {number} t — ширина детали, мм
+ * @param {number|{left:number,top:number,right:number,bottom:number}} t — общая
+ *   ширина детали или своя ширина каждой стороны, мм
  * @param {number} joint — код соединения
  * @param {boolean} [_cutByCorner] — не используется: форма стыка от галки не
  *   зависит. Параметр оставлен, чтобы не менять сигнатуру у вызовов и в копии
@@ -1657,31 +1744,37 @@ export function ringPolys(X1, Y1, X2, Y2, t) {
  * @returns {{Лев:number[][], Прав:number[][], Верх:number[][], Низ:number[][]}}
  */
 export function ringPolysForJoint(X1, Y1, X2, Y2, t, joint, _cutByCorner) {
+  const w = (t && typeof t === 'object')
+    ? { left: Number(t.left) || 0, top: Number(t.top) || 0, right: Number(t.right) || 0, bottom: Number(t.bottom) || 0 }
+    : { left: Number(t) || 0, top: Number(t) || 0, right: Number(t) || 0, bottom: Number(t) || 0 };
+  const wL = w.left, wR = w.right, wT = w.top, wB = w.bottom;
   const code = cornerJointCode(joint) ?? CORNER_H_LONG;
   // Крошечное кольцо: срез делать некуда, детали схлопнулись бы в ноль.
   // Отдаём полные прямоугольники — они перекрываются, но кольцо остаётся
   // замкнутым и не превращается в кашу.
-  if (X2 - X1 <= 2 * t || Y2 - Y1 <= 2 * t) {
+  if (X2 - X1 <= wL + wR || Y2 - Y1 <= wT + wB) {
     return {
-      Низ: [[X1, Y1], [X2, Y1], [X2, Y1 + t], [X1, Y1 + t]],
-      Верх: [[X1, Y2], [X2, Y2], [X2, Y2 - t], [X1, Y2 - t]],
-      Лев: [[X1, Y1], [X1, Y2], [X1 + t, Y2], [X1 + t, Y1]],
-      Прав: [[X2, Y1], [X2, Y2], [X2 - t, Y2], [X2 - t, Y1]],
+      Низ: [[X1, Y1], [X2, Y1], [X2, Y1 + wB], [X1, Y1 + wB]],
+      Верх: [[X1, Y2], [X2, Y2], [X2, Y2 - wT], [X1, Y2 - wT]],
+      Лев: [[X1, Y1], [X1, Y2], [X1 + wL, Y2], [X1 + wL, Y1]],
+      Прав: [[X2, Y1], [X2, Y2], [X2 - wR, Y2], [X2 - wR, Y1]],
     };
   }
-  if (code === CORNER_MITER) return ringPolys(X1, Y1, X2, Y2, t);
+  if (code === CORNER_MITER) return ringPolys(X1, Y1, X2, Y2, w);
   const vFull = code === CORNER_V_LONG;
   const hFull = code === CORNER_H_LONG;
-  // Длинная сторона полная, короткая упирается в неё торцом
-  const vTop = vFull ? Y2 : Y2 - t;
-  const vBot = vFull ? Y1 : Y1 + t;
-  const hLeft = hFull ? X1 : X1 + t;
-  const hRight = hFull ? X2 : X2 - t;
+  // Длинная сторона полная, короткая упирается в неё торцом. Торец короткой
+  // детали отступает на ширину встречной: у вертикальной — на верх и низ,
+  // у горизонтальной — на левую и правую.
+  const vTop = vFull ? Y2 : Y2 - wT;
+  const vBot = vFull ? Y1 : Y1 + wB;
+  const hLeft = hFull ? X1 : X1 + wL;
+  const hRight = hFull ? X2 : X2 - wR;
   return {
-    Низ: [[hLeft, Y1], [hRight, Y1], [hRight, Y1 + t], [hLeft, Y1 + t]],
-    Верх: [[hLeft, Y2], [hRight, Y2], [hRight, Y2 - t], [hLeft, Y2 - t]],
-    Лев: [[X1, vBot], [X1, vTop], [X1 + t, vTop], [X1 + t, vBot]],
-    Прав: [[X2, vBot], [X2, vTop], [X2 - t, vTop], [X2 - t, vBot]],
+    Низ: [[hLeft, Y1], [hRight, Y1], [hRight, Y1 + wB], [hLeft, Y1 + wB]],
+    Верх: [[hLeft, Y2], [hRight, Y2], [hRight, Y2 - wT], [hLeft, Y2 - wT]],
+    Лев: [[X1, vBot], [X1, vTop], [X1 + wL, vTop], [X1 + wL, vBot]],
+    Прав: [[X2, vBot], [X2, vTop], [X2 - wR, vTop], [X2 - wR, vBot]],
   };
 }
 
@@ -2071,8 +2164,14 @@ function buildProfilesOnly(schema) {
  * а не поверх рамы (задача: створка не перекрывает раму).
  */
 export function openingOf(schema) {
-  const f = PROFILE_WIDTHS.frame;
-  return { x1: f, y1: f, x2: schema.width - f, y2: schema.height - f };
+  // Своя ширина стороны рамы сдвигает внутреннюю кромку только с этой
+  // стороны: левая/правая — по X, нижняя/верхняя — по Y.
+  const w = sideWidths('frame');
+  return {
+    x1: w.left, y1: w.bottom,
+    x2: Math.max(w.left, schema.width - w.right),
+    y2: Math.max(w.bottom, schema.height - w.top),
+  };
 }
 
 /**
@@ -3829,18 +3928,22 @@ export function buildGeometry(schema) {
   const H = schema.height;
   const frameFromTemplate = (schema.allElements || []).filter((e) => e.elm_type === 'Рама');
   if (frameFromTemplate.length) {
+    const frameWidths = sideWidths('frame');
+    const frameCut = sideCutLengths(W, H, frameWidths,
+      CORNER_STATE.cornerJointFrame, CORNER_STATE.cornerCutFrame);
+    const sideOf = { Лев: 'left', Верх: 'top', Прав: 'right', Низ: 'bottom' };
     for (const e of frameFromTemplate) {
       // Соединение углов — правило конструктива, а не свойство схемы, поэтому
       // длину пересчитываем и для готовых элементов рамы: иначе настройка
-      // действовала бы только на кольца, собранные заново.
+      // действовала бы только на кольца, собранные заново. Своя ширина стороны
+      // меняет длину коротких встречных деталей — считаем по ней же.
       const vertical = String(e.orientation ?? '') === 'Вертикальная'
         || Math.abs((e.y2 ?? 0) - (e.y1 ?? 0)) > Math.abs((e.x2 ?? 0) - (e.x1 ?? 0));
-      const span = vertical
-        ? Math.abs((e.y2 ?? 0) - (e.y1 ?? 0))
-        : Math.abs((e.x2 ?? 0) - (e.x1 ?? 0));
-      const len = cornerPieceLength(span, vertical, PROFILE_WIDTHS.frame,
-        CORNER_STATE.cornerJointFrame, CORNER_STATE.cornerCutFrame) / 1000;
-      profiles.push({ ...e, elm_type: 'Рама', len });
+      const len = (vertical ? frameCut.vertical : frameCut.horizontal) / 1000;
+      profiles.push({
+        ...e, elm_type: 'Рама', len,
+        width: frameWidths[sideOf[e.pos]] ?? frameWidths.left,
+      });
     }
   } else {
     const root = rootContour(schema);
@@ -3917,15 +4020,20 @@ export function buildGeometry(schema) {
 
   const props = schema.builderProps || DEFAULT_BUILDER_PROPS;
   const sashBoxes = leaves.filter((l) => l.kind === KIND_SASH).map((l) => ({ cnstr: l.cnstr, x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2 }));
-  const onlays = buildOnlays(schema, { enabled: true, sashBoxes });
+  // Накладки снаружи — отдельная галка конструктива. Выключена: слоя накладок
+  // нет ни на эскизе, ни в подсказках, ни в спецификации (их материалы —
+  // профиль накладки, клипсы, уголки, уплотнители — не считаются).
+  const onlaysOutside = sizeOptions().addOnlaysOutside !== false;
+  const onlays = buildOnlays(schema, { enabled: onlaysOutside, sashBoxes });
 
   // Приставные профили (добор, эркер, соединитель рам) — отдельный слой.
   // Живут не в контурах: они крепятся к стороне рамы и не делят полости.
   // Накладка эркера идёт в общий список накладок, чтобы рисоваться и
-  // подсказываться как обычная накладка.
+  // подсказываться как обычная накладка. При выключенных накладках снаружи
+  // её тоже нет — иначе накладка эркера осталась бы в спецификации одна.
   const attach = buildAttachments(schema);
   const attachments = attach.bands;
-  for (const o of attach.onlays) onlays.push(o);
+  if (onlaysOutside) for (const o of attach.onlays) onlays.push(o);
 
   const connections = props.cnns
     ? buildConnections(schema, { profiles: [...profiles, ...onlays.map((o) => ({ ...o, region: 2 }))] }, { rules: schema.cnnRules || [] })

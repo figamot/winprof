@@ -1,11 +1,11 @@
-import { api, money, el } from './lib.js?v=364';
-import { normalizeRule } from './cnnRules.js?v=364';
+import { api, money, el } from './lib.js?v=365';
+import { normalizeRule } from './cnnRules.js?v=365';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
   resizeSchema, rebuildContourSizes, childrenOf, rootContour, isOnlayOnlyContour, isSashContour,
   effectiveFurn, effectiveDirection, effectiveRuch, KIND_SASH, KIND_FRAME,
-  CONSTRUCTIVE_DEFAULTS, setConstructive, resetConstructive, PROFILE_WIDTHS, mirrorGeo, applyCrossings,
+  CONSTRUCTIVE_DEFAULTS, setConstructive, resetConstructive, PROFILE_WIDTHS, sideWidths, mirrorGeo, applyCrossings,
   splitCrossedLeaves, removeImpostFromSchema, moveImpostInSchema, equalizeFillings,
   moveImpostAxisInSchema,
   hideElement, showAllElements, hiddenSet, isElementHidden,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=364';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=364';
+} from './schemaBuilder.js?v=365';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=365';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=364';
+} from './elementSpec.js?v=365';
 
 const state = {
   catalog: null,
@@ -653,7 +653,15 @@ async function loadBuilderData(systemId = null) {
 const CONSTRUCTIVE_LABELS = {
   frame: 'Профиль рамы, ширина',
   frameInner: 'Рама, внутренняя часть',
+  frameLeft: 'Рама Лев, ширина',
+  frameTop: 'Рама Верх, ширина',
+  frameRight: 'Рама Прав, ширина',
+  frameBottom: 'Рама Низ, ширина',
   sash: 'Профиль створки, ширина',
+  sashLeft: 'Створка Лев, ширина',
+  sashTop: 'Створка Верх, ширина',
+  sashRight: 'Створка Прав, ширина',
+  sashBottom: 'Створка Низ, ширина',
   impost: 'Импост, ширина',
   shtapik: 'Штапик: ширина, мм',
   shtapikInset: 'Штапик: отступ от внутреннего края рамы, мм (можно <0)',
@@ -682,13 +690,26 @@ const CONSTRUCTIVE_LABELS = {
  * импоста было нельзя. Теперь настройки одной детали идут подряд.
  */
 const CONSTRUCTIVE_GROUPS = [
-  { key: 'frameSash', title: 'Рама и створка', keys: ['frame', 'frameInner', 'sash', 'glazingGap'] },
+  { key: 'frameSash', title: 'Рама и створка', keys: [
+    'frame', 'frameLeft', 'frameTop', 'frameRight', 'frameBottom', 'frameInner',
+    'sash', 'sashLeft', 'sashTop', 'sashRight', 'sashBottom', 'glazingGap',
+  ] },
   { key: 'impost', title: 'Импост', keys: ['impost', 'impostEdgeInset', 'impostMullionGap'] },
   { key: 'shtapik', title: 'Штапик', keys: ['shtapik', 'shtapikInset', 'shtapikImpostInset'] },
   { key: 'glazing', title: 'Заполнение (стеклопакет)', keys: ['sashGlassInset', 'fixedGlassInset', 'impostGlassInset'] },
   { key: 'onlay', title: 'Накладки', keys: ['onlayFrame', 'onlaySash', 'onlayOffset', 'sashOnlayInset',
     'onlayMullionWidth', 'onlayMullionEdge', 'onlayMullionGap'] },
 ];
+
+/**
+ * Поля своих ширин сторон: сторона → общая ширина, которая подставляется,
+ * пока поле пустое (0 — «как общая»). Нужно и для подсказки в поле ввода,
+ * и для валидации.
+ */
+const SIDE_WIDTH_FIELDS = {
+  frameLeft: 'frame', frameTop: 'frame', frameRight: 'frame', frameBottom: 'frame',
+  sashLeft: 'sash', sashTop: 'sash', sashRight: 'sash', sashBottom: 'sash',
+};
 
 /**
  * Название настройки конструктива: переопределённое в текущей системе или
@@ -706,6 +727,17 @@ function constructiveLabel(key, fallback) {
 
 /** Короткие пояснения к полям — во всплывающей подсказке на наведении. */
 const CONSTRUCTIVE_HINTS = {
+  frameLeft: 'Своя ширина профиля рамы на стороне «Лев». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
+  frameTop: 'Своя ширина профиля рамы на стороне «Верх». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
+  frameRight: 'Своя ширина профиля рамы на стороне «Прав». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
+  frameBottom: 'Своя ширина профиля рамы на стороне «Низ». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
+  sashLeft: 'Своя ширина профиля створки на стороне «Лев». Пусто или 0 — общая ширина «Профиль створки, ширина».',
+  sashTop: 'Своя ширина профиля створки на стороне «Верх». Пусто или 0 — общая ширина «Профиль створки, ширина».',
+  sashRight: 'Своя ширина профиля створки на стороне «Прав». Пусто или 0 — общая ширина «Профиль створки, ширина».',
+  sashBottom: 'Своя ширина профиля створки на стороне «Низ». Пусто или 0 — общая ширина «Профиль створки, ширина».',
+  addOnlaysOutside: 'Добавлять алюминиевые накладки снаружи. Включено — накладки рисуются, '
+    + 'их настройки раскрыты, а материалы (профиль накладки, клипсы, уголки, уплотнители) '
+    + 'входят в спецификацию. Выключено — слоя накладок нет ни на эскизе, ни в расчёте.',
   impostEdgeInset: 'Торец импоста отступает от края проёма рамы. '
     + 'Положительное значение укорачивает импост, отрицательное удлиняет (импост заходит в паз рамы). '
     + 'Длина импоста в спецификации считается с учётом этого отступа.',
@@ -735,16 +767,33 @@ function renderConstructiveGrid() {
   if (rest.length) groups.push({ key: 'other', title: 'Прочее', keys: rest });
 
   const addField = (key) => {
+    // Своя ширина стороны: пустое поле (0 в настройках) — «как общая».
+    // Показываем пустым, а в placeholder — общую ширину рамы/створки, чтобы
+    // не путать её с нулевой шириной профиля.
+    const sideBase = SIDE_WIDTH_FIELDS[key];
+    const raw = Number(PROFILE_WIDTHS[key]);
+    const shown = sideBase ? (raw > 0 ? String(raw) : '') : String(PROFILE_WIDTHS[key]);
     const inp = el('input', {
-      type: 'number', step: '1', value: String(PROFILE_WIDTHS[key]),
-      'data-key': key, class: 'prop-num',
+      type: 'number', step: '1', value: shown,
+      ...(sideBase ? { placeholder: String(Math.round(Number(PROFILE_WIDTHS[sideBase]) || 0)) } : {}),
+      'data-key': key, class: 'prop-num' + (sideBase ? ' prop-side-width' : ''),
     });
     if (CONSTRUCTIVE_HINTS[key]) inp.title = CONSTRUCTIVE_HINTS[key];
     // Перестроение сразу при каждом изменении, без кнопок подтверждения
     inp.addEventListener('input', () => {
-      const v = Number(inp.value);
-      if (!Number.isFinite(v)) return;
+      const v = inp.value.trim() === '' ? 0 : Number(inp.value);
+      if (!Number.isFinite(v) || v < 0) return;
       setConstructive({ [key]: v });
+      // Общая ширина изменилась — в пустых полях сторон обновляем подсказку:
+      // сторона без своего значения берёт новую общую ширину.
+      if (key === 'frame' || key === 'sash') {
+        const base = Math.round(Number(PROFILE_WIDTHS[key]) || 0);
+        for (const k of Object.keys(SIDE_WIDTH_FIELDS)) {
+          if (SIDE_WIDTH_FIELDS[k] !== key) continue;
+          const other = grid.querySelector(`input[data-key="${k}"]`);
+          if (other && other.value.trim() === '') other.placeholder = String(base);
+        }
+      }
       // Ширина импоста — размер, по которому импост делит полость: полости
       // нарезаны на половину этой ширины с каждой стороны. Без пересборки
       // чертёж оставался прежним, и настройка была видна только в цифре
@@ -763,6 +812,40 @@ function renderConstructiveGrid() {
     return label;
   };
 
+  /**
+   * Галка «Добавить накладки снаружи» в разделе «Накладки».
+   *
+   * Включена — накладки строятся, их настройки (ширины, отступы, углы,
+   * объём, цвет) раскрыты, а материалы накладок входят в спецификацию.
+   * Выключена — слоя накладок нет совсем: ни на эскизе, ни в подсказках,
+   * ни в расчёте. Настройка общая для системы, как и остальные размеры
+   * конструктива, и сохраняется кнопкой «Сохранить изменения конструктива».
+   */
+  const addOnlaysCheck = () => {
+    const chk = el('input', { type: 'checkbox', id: 'chk-add-onlays' });
+    chk.checked = sizeOptions().addOnlaysOutside !== false;
+    const row = el('label', {
+      class: 'constructive-check onlay-enable-check',
+      for: 'chk-add-onlays',
+      title: CONSTRUCTIVE_HINTS.addOnlaysOutside,
+    }, chk, el('span', {}, constructiveLabel('check_addOnlaysOutside', 'Добавить накладки снаружи')));
+    chk.addEventListener('change', () => {
+      setSizeOptions({ addOnlaysOutside: chk.checked });
+      // Перестраиваем панель: раздел «Накладки» раскрывается/сворачивается,
+      // пропадают/появляются углы накладок, объём и цвет.
+      renderConstructiveGrid();
+      renderVisualSettings();
+      renderColorSettings();
+      renderCanvas();
+      recalcCells();
+      markConstructiveDirty();
+      toast(chk.checked
+        ? 'Накладки снаружи включены: настройки раскрыты, материалы войдут в спецификацию — не забудьте сохранить конструктив'
+        : 'Накладки снаружи выключены: слой накладок и его материалы убраны из расчёта — не забудьте сохранить конструктив');
+    });
+    return row;
+  };
+
   for (const g of groups) {
     // Пустой раздел не рисуем
     const keys = g.keys.filter((k) => k in CONSTRUCTIVE_DEFAULTS);
@@ -770,6 +853,12 @@ function renderConstructiveGrid() {
     const group = el('div', { class: 'constructive-group' });
     group.append(el('div', { class: 'constructive-group-title' },
       constructiveLabel('group_' + g.key, g.title)));
+    const onlaysOn = sizeOptions().addOnlaysOutside !== false;
+    if (g.key === 'onlay') {
+      group.append(addOnlaysCheck());
+      // Выключено — настройки накладок свёрнуты: остаётся только галка.
+      if (!onlaysOn) { grid.append(group); continue; }
+    }
     for (const key of keys) group.append(addField(key));
     grid.append(group);
   }
@@ -957,11 +1046,14 @@ function renderConstructiveGrid() {
   // Накладки — отдельные детали из алюминия, и пилят их независимо от дерева:
   // раму могут запиливать в прямой угол, а накладку — на ус. Поэтому своя пара
   // настроек на каждую. По умолчанию повторяют дерево, чтобы готовая настройка
-  // ничего не меняла.
-  cornerGroup.append(cornerRow('cornerJointFrameOnlay', 'cornerCutFrameOnlay', 'Накладка рамы',
-    'Как соединяются углы алюминиевых накладок рамы. Правило своё, не от дерева: накладку пилят отдельно, ширина её 68 мм.'));
-  cornerGroup.append(cornerRow('cornerJointSashOnlay', 'cornerCutSashOnlay', 'Накладка створки',
-    'Как соединяются углы алюминиевых накладок створки. Правило своё: накладка створки уже рамы, 39 мм.'));
+  // ничего не меняла. При выключенных накладках снаружи их углы не нужны.
+  const onlaysShown = sizeOptions().addOnlaysOutside !== false;
+  if (onlaysShown) {
+    cornerGroup.append(cornerRow('cornerJointFrameOnlay', 'cornerCutFrameOnlay', 'Накладка рамы',
+      'Как соединяются углы алюминиевых накладок рамы. Правило своё, не от дерева: накладку пилят отдельно, ширина её 68 мм.'));
+    cornerGroup.append(cornerRow('cornerJointSashOnlay', 'cornerCutSashOnlay', 'Накладка створки',
+      'Как соединяются углы алюминиевых накладок створки. Правило своё: накладка створки уже рамы, 39 мм.'));
+  }
 
   // ─── Показ контура накладок ───
   // Накладка лежит снаружи, поэтому на виде изнутри её закрывает дерево, и
@@ -986,7 +1078,8 @@ function renderConstructiveGrid() {
       ? 'Контур накладок показан штриховой линией — не забудьте сохранить конструктив'
       : 'Контур накладок скрыт — не забудьте сохранить конструктив');
   });
-  cornerGroup.append(outlineRow);
+  // Контур накладок показывать нечего, если самих накладок нет.
+  if (onlaysShown) cornerGroup.append(outlineRow);
 
   grid.append(cornerGroup);
 }
@@ -1070,19 +1163,24 @@ function renderColorSettings() {
     apply();
   }, (it) => it.name));
 
-  // Накладки: алюминий, палитра RAL
-  box.append(el('div', { class: 'color-group-title' },
-    constructiveLabel('group_colorRal', 'Алюминиевые накладки (RAL)')));
-  const ralItems = withSaved(pal.ral || [], COLOR_STATE.onlayColor, 'Цвет');
-  box.append(colorRow(constructiveLabel('color_onlayColor', 'Цвет накладок'), ralItems, COLOR_STATE.onlayColor, (it) => {
-    setColors({ onlayColor: it ? it.ref : '', onlayHex: it ? it.hex : '' });
-    apply();
-  }));
+  // Накладки: алюминий, палитра RAL. Накладок снаружи нет — цвет не нужен.
+  const onlaysShown = sizeOptions().addOnlaysOutside !== false;
+  if (onlaysShown) {
+    box.append(el('div', { class: 'color-group-title' },
+      constructiveLabel('group_colorRal', 'Алюминиевые накладки (RAL)')));
+    const ralItems = withSaved(pal.ral || [], COLOR_STATE.onlayColor, 'Цвет');
+    box.append(colorRow(constructiveLabel('color_onlayColor', 'Цвет накладок'), ralItems, COLOR_STATE.onlayColor, (it) => {
+      setColors({ onlayColor: it ? it.ref : '', onlayHex: it ? it.hex : '' });
+      apply();
+    }));
+  }
 
   // Превью текущей палитры
   const p = resolvePalette();
   const prev = el('div', { class: 'color-preview' });
-  for (const [label, hex] of [['дерево', p.wood], ['штапик', p.woodLight], ['накладка', p.alu]]) {
+  const chips = [['дерево', p.wood], ['штапик', p.woodLight]];
+  if (onlaysShown) chips.push(['накладка', p.alu]);
+  for (const [label, hex] of chips) {
     const chip = el('span', { class: 'color-chip', title: label + ' ' + hex });
     chip.style.background = hex;
     chip.append(el('em', {}, label));
@@ -1118,7 +1216,10 @@ function renderVisualSettings() {
   const box = $('#visual-settings');
   if (!box) return;
   box.innerHTML = '';
+  const onlaysShown = sizeOptions().addOnlaysOutside !== false;
   for (const group of VISUAL_GROUPS) {
+    // Накладок снаружи нет — их объём настраивать нечему.
+    if (group.key === 'visualOnlay' && !onlaysShown) continue;
     box.append(el('div', { class: 'color-group-title' },
       constructiveLabel('group_' + group.key, group.title)));
     for (const key of group.keys) {
@@ -1174,7 +1275,12 @@ function constructiveLabelGroups() {
   const groups = CONSTRUCTIVE_GROUPS.map((g) => ({
     key: g.key,
     title: g.title,
-    items: g.keys.map((k) => [k, CONSTRUCTIVE_LABELS[k] ?? k]),
+    items: [
+      ...g.keys.map((k) => [k, CONSTRUCTIVE_LABELS[k] ?? k]),
+      // Галка «Добавить накладки снаружи» живёт в разделе «Накладки»,
+      // поэтому её название тоже можно переименовать.
+      ...(g.key === 'onlay' ? [['check_addOnlaysOutside', 'Добавить накладки снаружи']] : []),
+    ],
   }));
   const shown = new Set(CONSTRUCTIVE_GROUPS.flatMap((g) => g.keys));
   const rest = Object.keys(CONSTRUCTIVE_DEFAULTS).filter((k) => !shown.has(k));
@@ -1890,32 +1996,48 @@ function buildHitItems(t, sch) {
   // кольцо, поэтому хотзона совпадает с деталью на эскизе.
   const W = sch.width, H = sch.height;
   const co = cornerOptions();
+  // На виде снаружи геометрия уже отражена по X, поэтому своя ширина правой
+  // стороны встаёт слева, а левой — справа. Иначе хотзона разошлась бы с
+  // нарисованной деталью.
+  const hitSideW = (kind) => {
+    const w = sideWidths(kind);
+    return t.view === 'outside' ? { ...w, left: w.right, right: w.left } : w;
+  };
+  // На виде снаружи сторона экрана зеркальна физической: «Лев» на экране —
+  // это физическая «Прав». Ширины уже зеркалированы hitSideW, поэтому профиль
+  // ищем по физической стороне.
+  const viewPos = (pos) => (t.view === 'outside'
+    ? (pos === 'Лев' ? 'Прав' : pos === 'Прав' ? 'Лев' : pos)
+    : pos);
   const frameRects = ringRects({ x1: 0, y1: 0, x2: W, y2: H },
-    PROFILE_WIDTHS.frame, co.cornerJointFrame, co.cornerCutFrame);
+    hitSideW('frame'), co.cornerJointFrame, co.cornerCutFrame);
   for (const pos of ['Лев', 'Прав', 'Верх', 'Низ']) {
     const q = frameRects[pos];
-    const prof = (geo.profiles || []).find((p) => p.elm_type === 'Рама' && p.pos === pos);
+    const physPos = viewPos(pos);
+    const prof = (geo.profiles || []).find((p) => p.elm_type === 'Рама' && p.pos === physPos);
     if (prof && !shown(prof)) continue;
     out.push({ kind: 'profile', x: Math.min(X(q.x), X(q.x + q.w)), y: Math.min(Y(q.y), Y(q.y + q.h)),
       w: Math.abs(q.w * t.scale), h: Math.abs(q.h * t.scale),
       key: prof ? prof._key : `profile:Рама:${pos}`,
       // Сам элемент геометрии — из него подсказка берёт номер, материал и длину
-      data: prof || { elm_type: 'Рама', pos } });
+      data: prof || { elm_type: 'Рама', pos: physPos } });
   }
 
   // ─── Профили створок: по 4 детали кольца на створку, по её правилу углов
   for (const leaf of geo.contours || []) {
     if (leaf.kind !== KIND_SASH) continue;
     const sashRects = ringRects({ x1: leaf.x1, y1: leaf.y1, x2: leaf.x2, y2: leaf.y2 },
-      PROFILE_WIDTHS.sash, co.cornerJointSash, co.cornerCutSash);
+      hitSideW('sash'), co.cornerJointSash, co.cornerCutSash);
     for (const pos of ['Лев', 'Прав', 'Верх', 'Низ']) {
       const q = sashRects[pos];
-      const prof = (geo.profiles || []).find((p) => p.elm_type === 'Створка' && p.pos === pos && p.cnstr === leaf.cnstr);
+      const physPos = viewPos(pos);
+      const prof = (geo.profiles || []).find((p) => p.elm_type === 'Створка'
+        && p.pos === physPos && p.cnstr === leaf.cnstr);
       if (prof && !shown(prof)) continue;
       out.push({ kind: 'profile', x: Math.min(X(q.x), X(q.x + q.w)), y: Math.min(Y(q.y), Y(q.y + q.h)),
         w: Math.abs(q.w * t.scale), h: Math.abs(q.h * t.scale),
         key: prof ? prof._key : `profile:Створка:${leaf.cnstr}:${pos}`,
-        data: prof || { elm_type: 'Створка', pos, cnstr: leaf.cnstr } });
+        data: prof || { elm_type: 'Створка', pos: physPos, cnstr: leaf.cnstr } });
     }
   }
 
@@ -9454,6 +9576,7 @@ function bind() {
     resetVisual();
     resetColors();
     resetSizeOptions();
+    resetCornerOptions();
     resetOnlayOutlineOptions();
     state.constructiveLabels = {};
     renderConstructiveGrid();

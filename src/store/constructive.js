@@ -110,9 +110,14 @@ export function applyConstructiveFromDb(db, engine = coreEngine, systemId = null
       if (Number.isFinite(n)) values[r.key] = n;
     }
     engine.setConstructive(values);
-    // Габарит и площадь — не размер профиля, а правило расчёта: отдельное
-    // состояние, но хранится в той же таблице настроек.
-    if ('attachInSize' in values) engine.setSizeOptions({ attachInSize: values.attachInSize });
+    // Габарит и площадь, накладки снаружи — не размеры профиля, а правила
+    // расчёта: отдельное состояние, но хранится в той же таблице настроек.
+    // Передаём все известные движку ключи, чтобы новое правило не забылось.
+    const size = {};
+    for (const k of Object.keys(engine.SIZE_DEFAULTS || {})) {
+      if (k in values) size[k] = values[k];
+    }
+    if (Object.keys(size).length) engine.setSizeOptions(size);
     // Соединение углов рамы, створки и их накладок — тоже правило расчёта,
     // а не размер. Галки «Обрезать по углу» лежат в той же группе: в базе они
     // хранятся числами 0/1, setCornerOptions сам приводит их к boolean.

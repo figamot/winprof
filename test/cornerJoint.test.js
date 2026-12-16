@@ -610,9 +610,9 @@ test('интерфейс: галка «Обрезать по углу» для �
 });
 
 test('интерфейс: переключение галки пересчитывает изделие', () => {
-  const at = APP.indexOf('chk.addEventListener');
+  const at = APP.indexOf('setCornerOptions({ [cutKey]: chk.checked })');
   assert.ok(at > 0, 'обработчик галки есть');
-  const body = APP.slice(at, at + 900);
+  const body = APP.slice(at - 900, at + 700);
   assert.match(body, /setCornerOptions\(\{ \[cutKey\]: chk\.checked \}\)/, 'сохраняет флаг');
   assert.match(body, /renderCanvas\(\)/, 'перерисовывает чертёж');
   assert.match(body, /recalcCells\(\)/, 'пересчитывает стоимость');

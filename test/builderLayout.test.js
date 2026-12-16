@@ -110,7 +110,7 @@ test('конструктив: правка ширины импоста пере�
   const app = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
   const at = app.indexOf("inp.addEventListener('input'");
   assert.ok(at > 0, 'обработчик поля найден');
-  const body = app.slice(at, at + 1200);
+  const body = app.slice(at, at + 2200);
   assert.match(body, /setConstructive/, 'значение применяется');
   assert.match(body, /rebuildContourSizes\(state\.builder\.schema\)/, 'раскладка пересобирается');
   assert.match(body, /recalcCells\(\)/, 'чертёж и расчёт обновляются');
