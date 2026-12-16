@@ -288,10 +288,14 @@ test('обмен: в чистую базу приходят все связи, �
     'связь материала с системой');
   assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_furniture WHERE set_ref = 'furn-set-1'").get().n, 1,
     'связь фурнитуры с системой');
-  // У системы ровно одна своя связь (item-1) и ни одной чужой: в источнике
-  // других связей не было.
-  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_items WHERE system_id = 'sys-a'").get().n, 1,
-    'у системы только её связи');
+  // У системы её материал (item-1) и общий цвет (color-1): цвета — общая
+  // палитра производства, новая система получает их сразу. Чужих связей нет.
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_items WHERE system_id = 'sys-a'").get().n, 2,
+    'у системы её материал и цвет');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_items WHERE system_id = 'sys-a' AND item_id = 'color-1'").get().n, 1,
+    'цвет приходит к системе');
+  assert.equal(dst.prepare("SELECT COUNT(*) AS n FROM system_items WHERE system_id = 'sys-a' AND item_id = 'item-1'").get().n, 1,
+    'материал приходит к системе');
   src.close();
   dst.close();
 });

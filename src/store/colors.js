@@ -17,6 +17,7 @@
  */
 
 import { createItem, updateItem, getItem } from './materials.js';
+import { listSystems, setItemSystems } from './systems.js';
 
 /** Группа номенклатуры, в которой живут цвета. */
 export const COLOR_GROUP_ID = 'mg-colors';
@@ -304,6 +305,11 @@ function findDuplicate(db, name, exceptId = null) {
   return null;
 }
 
+/** Все системы справочника: цвет по умолчанию доступен в каждой. */
+function allSystemIds(db) {
+  return listSystems(db, { withCounts: false }).map((s) => s.id);
+}
+
 /**
  * Создать цвет.
  *
@@ -326,6 +332,11 @@ export function createColor(db, data = {}) {
     unit: 'pcs',
     is_active: 1,
     note: data.note ? String(data.note) : null,
+    // Цвет — общая палитра производства: новый цвет сразу доступен во всех
+    // системах. Раньше он привязывался только к системе по умолчанию, и в
+    // новых системах выбора цвета не было. Нужные системы пользователь
+    // оставляет галочками в карточке цвета.
+    systems: Array.isArray(data.systems) ? data.systems : allSystemIds(db),
     // Признак текстуры пишем всегда: у новой записи он задан явно — галочкой
     // в форме. Иначе цвет с «дубом» в названии попал бы в список пород против
     // воли пользователя, который галочку не ставил.
@@ -364,7 +375,11 @@ export function updateColor(db, id, data = {}) {
 
   const r = updateItem(db, id, patch);
   if (!r.ok) return r;
-  return { ok: true, color: toColor(r.item) };
+  // Системы цвета — полный список галочек из карточки, как у материалов:
+  // замена набора целиком. После записи перечитываем цвет, чтобы вернуть
+  // актуальный состав систем.
+  if (Array.isArray(data?.systems)) setItemSystems(db, id, data.systems);
+  return { ok: true, color: toColor(getItem(db, id)) };
 }
 
 /**

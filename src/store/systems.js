@@ -261,6 +261,13 @@ export function createSystem(db, data) {
         }
       }
     }
+
+    // Цвета — общая палитра производства: новой системе они доступны сразу,
+    // даже если каталог не копировали. Иначе в конструкторе новой системы
+    // выбор цвета пуст. Ненужные цвета снимаются галочками в карточке цвета.
+    db.prepare(`INSERT OR IGNORE INTO system_items (system_id, item_id)
+      SELECT ?, m.id FROM mat_items m WHERE m.group_id = 'mg-colors'`).run(id);
+
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');

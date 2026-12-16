@@ -146,6 +146,28 @@ test('POST /api/orders: изделие в системе из справочни
   });
 });
 
+test('цвета: система из справочника видит палитру и цвета каталога', async () => {
+  await withServer(async (call) => {
+    const sys = createSystem(call.db, { id: 'new-sys', name: 'Новая система' });
+    assert.equal(sys.ok, true, sys.error);
+    // Цвет заведён без явного списка систем — должен попасть во все, включая новую.
+    const created = await call('POST', '/api/colors', { name: 'RAL 9005 тест', kind: 'ral', hex: '#0A0A0A' });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    assert.ok((created.json.color.systems ?? []).some((s) => s.id === 'new-sys'),
+      'цвет привязан к новой системе');
+
+    const pal = await call('GET', '/api/palettes?system=new-sys');
+    assert.equal(pal.status, 200);
+    assert.ok((pal.json.ral ?? []).some((c) => c.name === 'RAL 9005 тест'),
+      'палитра новой системы содержит цвет');
+
+    const cat = await call('GET', '/api/catalog/db?system=new-sys');
+    assert.equal(cat.status, 200);
+    assert.ok((cat.json.colors?.rows ?? []).some((c) => c.name === 'RAL 9005 тест'),
+      'каталог конструктора для новой системы содержит цвет');
+  });
+});
+
 test('POST /api/preview.svg: чертёж системы из справочника систем', async () => {
   await withServer(async (call) => {
     const sys = createSystem(call.db, { id: 'new-sys', name: 'Новая система' });

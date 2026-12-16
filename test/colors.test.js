@@ -22,6 +22,8 @@ import {
   COLOR_KINDS, COLOR_GROUP_ID, normalizeHex, kindFromName, resolveKind,
   toColor, listColors, getColor, createColor, updateColor, nextColorCode,
 } from '../src/store/colors.js';
+import { openDatabase } from '../src/store/db.js';
+import { createSystem } from '../src/store/systems.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
@@ -307,6 +309,72 @@ test('миграция: старые записи не трогаются', () =
     'значения существующих цветов миграция не пишет');
 });
 
+// ─── Цвета в системах ───
+//
+// Цвета — общая палитра производства, но хранятся как материалы: связь
+// system_items. Раньше палитра была только у ОДА 13/30, а системы из прайса
+// ПВХ и новые системы оставались без цветов.
+
+test('цвета: новый цвет доступен во всех системах', () => {
+  const db = openDatabase(':memory:');
+  createSystem(db, { id: 'red-max-58-seriya', name: 'RED MAX 58 серия' });
+  const r = createColor(db, { name: 'RAL 9005 тест', kind: 'ral', hex: '#0A0A0A' });
+  assert.equal(r.ok, true, r.error);
+  const sysIds = r.color.systems.map((s) => s.id);
+  assert.ok(sysIds.includes('red-max-58-seriya'), 'цвет привязан к новой системе');
+  assert.ok(sysIds.includes('oda-13-30'), 'и к системе по умолчанию');
+  const inNew = listColors(db, { system: 'red-max-58-seriya' }).map((c) => c.id);
+  assert.ok(inNew.includes(r.color.id), 'виден в палитре новой системы');
+  db.close();
+});
+
+test('цвета: карточка может оставить цвет только выбранным системам', () => {
+  const db = openDatabase(':memory:');
+  createSystem(db, { id: 'wood-only', name: 'Только дерево' });
+  const r = createColor(db, { name: 'Дуб тест', kind: 'wood' });
+  const upd = updateColor(db, r.color.id, { systems: ['wood-only'] });
+  assert.equal(upd.ok, true, upd.error);
+  assert.deepEqual(upd.color.systems.map((s) => s.id), ['wood-only'], 'вернулся новый состав систем');
+  assert.ok(listColors(db, { system: 'wood-only' }).some((c) => c.id === r.color.id));
+  assert.ok(!listColors(db, { system: 'oda-13-30' }).some((c) => c.id === r.color.id),
+    'в снятой системе цвета нет');
+  db.close();
+});
+
+test('цвета: миграция 035 раздаёт существующие цвета всем системам', () => {
+  const db = openDatabase(':memory:');
+  createSystem(db, { id: 'novaya-sistema', name: 'Новая система' });
+  const r = createColor(db, { name: 'RAL 7000 тест', kind: 'ral' });
+  // Имитируем базу до миграции: цвет привязан только к системе по умолчанию.
+  db.prepare("DELETE FROM system_items WHERE item_id = ? AND system_id <> 'oda-13-30'").run(r.color.id);
+  assert.ok(!listColors(db, { system: 'novaya-sistema' }).some((c) => c.id === r.color.id),
+    'до миграции в новой системе цвета нет');
+
+  const sql = readFileSync(
+    join(__dirname, '..', 'src', 'store', 'migrations', '035_colors_to_systems.sql'), 'utf8');
+  assert.match(sql, /INSERT OR IGNORE INTO system_items/, 'не перезаписывает существующие связи');
+  assert.match(sql, /m\.group_id = 'mg-colors'/, 'только цвета');
+  assert.match(sql, /CROSS JOIN mat_items/, 'каждому цвету — каждая система');
+  db.exec(sql);
+  assert.ok(listColors(db, { system: 'novaya-sistema' }).some((c) => c.id === r.color.id),
+    'после миграции цвет виден в новой системе');
+  const count = db.prepare('SELECT COUNT(*) c FROM system_items WHERE item_id = ?').get(r.color.id).c;
+  db.exec(sql);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM system_items WHERE item_id = ?').get(r.color.id).c, count,
+    'повторный запуск безопасен');
+  db.close();
+});
+
+test('цвета: новая система сразу получает цвета', () => {
+  const db = openDatabase(':memory:');
+  const c = createColor(db, { name: 'Белый тест', kind: 'ral', hex: '#FFFFFF' });
+  const sys = createSystem(db, { id: 'blank-system', name: 'Пустая система' });
+  assert.equal(sys.ok, true, sys.error);
+  assert.ok(listColors(db, { system: 'blank-system' }).some((x) => x.id === c.color.id),
+    'цвет доступен в новой системе без образца');
+  db.close();
+});
+
 // ─── Сервер ───
 
 test('сервер: маршруты инструмента', () => {
@@ -362,7 +430,7 @@ test('интерфейс: переключение вкладки загружа
 
 test('интерфейс: форма цвета', () => {
   const fn = APP.slice(APP.indexOf('function openColorForm'));
-  const body = fn.slice(0, 4000);
+  const body = fn.slice(0, 9000);
   assert.match(body, /name: 'name'/, 'наименование');
   assert.match(body, /name: 'kind'/, 'вид цвета');
   assert.match(body, /name: 'hex'/, 'код цвета');
@@ -381,10 +449,21 @@ test('интерфейс: подсказка зависит от вида', () =
   assert.match(body, /textureRow\.hidden/, 'текстура скрывается у алюминия');
 });
 
-test('интерфейс: после правки цветов палитра перечитывается', () => {
+test('интерфейс: после правки цветов палитра перечитывается для текущей системы', () => {
   const fn = APP.slice(APP.indexOf('async function refreshPalettes'));
-  assert.match(fn.slice(0, 600), /api\('\/api\/palettes'\)/, 'перечитывает палитру');
-  assert.match(fn.slice(0, 600), /renderColorSettings/, 'перерисовывает блок цветов конструктора');
+  const body = fn.slice(0, 900);
+  assert.match(body, /api\('\/api\/palettes' \+ qs\)/, 'перечитывает палитру');
+  assert.match(body, /system=\$\{encodeURIComponent\(systemId\)\}/, 'с системой конструктора');
+  assert.match(body, /renderColorSettings/, 'перерисовывает блок цветов конструктора');
+});
+
+test('интерфейс: форма цвета показывает системы и шлёт их', () => {
+  const fn = APP.slice(APP.indexOf('function openColorForm'));
+  const body = fn.slice(0, 9000);
+  assert.match(body, /colorSystemChecks/, 'галочки систем');
+  assert.match(body, /systems: colorSystemChecks\.filter/, 'состав систем уходит на сервер');
+  assert.match(body, /'Системы'/, 'раздел «Системы» в форме');
+  assert.match(body, /Новый цвет.*отмечается во всех системах|во всех системах/, 'новый цвет — во всех системах');
 });
 
 test('интерфейс: стили инструмента', () => {

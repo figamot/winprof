@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=362';
-import { normalizeRule } from './cnnRules.js?v=362';
+import { api, money, el } from './lib.js?v=363';
+import { normalizeRule } from './cnnRules.js?v=363';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=362';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=362';
+} from './schemaBuilder.js?v=363';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=363';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=362';
+} from './elementSpec.js?v=363';
 
 const state = {
   catalog: null,
@@ -8896,6 +8896,25 @@ function openColorForm(color = null) {
   };
   kindSel.addEventListener('change', syncKind);
 
+  // Системы, в которых доступен цвет. Цвета — общая палитра: новый цвет по
+  // умолчанию отмечается во всех системах, иначе он снова пропал бы в
+  // остальных. Галочки позволяют оставить цвет только нужным системам
+  // (например, породы дерева — только деревянным).
+  const colorSystemIds = new Set(
+    (color ? (color.systems ?? []) : systemCache.map((sys) => sys.id))
+      .map((x) => (typeof x === 'string' ? x : x.id)),
+  );
+  const colorSystemChecks = systemCache.map((sys) => ({
+    id: sys.id,
+    name: sys.name,
+    input: el('input', { type: 'checkbox', ...(colorSystemIds.has(sys.id) ? { checked: 'checked' } : {}) }),
+  }));
+  const colorSystemsBox = el('div', { class: 'mat-systems-pick' },
+    colorSystemChecks.length
+      ? colorSystemChecks.map(({ input, name }) => el('label', { class: 'mat-check' }, input, ' ' + name))
+      : el('p', { class: 'muted' }, 'Систем пока нет — заведите их на вкладке «Системы».'),
+  );
+
   const form = el('form', { class: 'mat-form color-form' },
     el('h3', {}, color ? `Цвет «${color.name}»` : 'Новый цвет'),
     hint,
@@ -8908,6 +8927,11 @@ function openColorForm(color = null) {
       el('label', {}, 'Примечание', noteInput),
       textureRow,
     ),
+    el('h4', {}, 'Системы'),
+    el('p', { class: 'muted mat-hint' },
+      'Цвет доступен в отмеченных системах. Снимите галочку, чтобы цвет '
+      + 'не показывался в палитре этой системы.'),
+    colorSystemsBox,
     el('div', { class: 'mat-form-actions' },
       el('button', { class: 'primary', type: 'submit' }, color ? 'Сохранить' : 'Добавить цвет'),
       el('button', { class: 'ghost', type: 'button', onclick: () => closeColorForm() }, 'Отмена'),
@@ -8923,6 +8947,9 @@ function openColorForm(color = null) {
       ral: kindSel.value === 'wood' ? '' : ralInput.value.trim(),
       texture: kindSel.value === 'wood' ? textureCheck.checked : false,
       note: noteInput.value.trim(),
+      // Полный список галочек: сервер заменяет принадлежность цвету систем
+      // целиком, как в карточке материала.
+      systems: colorSystemChecks.filter((c) => c.input.checked).map((c) => c.id),
     };
     try {
       if (colorEditingId) {
@@ -8956,9 +8983,13 @@ function closeColorForm() {
 }
 
 /** Перечитать палитры: после правки цветов они устарели. */
-async function refreshPalettes() {
+async function refreshPalettes(systemId = state.builder.systemRef || null) {
   try {
-    state.palettes = await api('/api/palettes');
+    // Палитра — своя у каждой системы. Без параметра сервер отдал бы палитру
+    // системы по умолчанию, и в конструкторе чужой системы цвета разошлись бы
+    // с тем, что реально доступно.
+    const qs = systemId ? `?system=${encodeURIComponent(systemId)}` : '';
+    state.palettes = await api('/api/palettes' + qs);
   } catch {
     state.palettes = { ral: [], sikkens: [], wood: [], textures: [] };
   }
