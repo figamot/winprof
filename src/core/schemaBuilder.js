@@ -4038,11 +4038,19 @@ export function buildGeometry(schema) {
     // подтягивается к краю стекла. Иначе на месте снятого профиля оставалась
     // бы пустая полоса, а размер створки — прежним. Лист обновляем: по нему
     // считаются размеры створки в спецификации и подбор фурнитуры.
+    //
+    // Заполнение при этом считается от ИСХОДНОГО контура — так заданные
+    // отступы стекла по сторонам (Верх/Низ/Справа/Лево) продолжают работать:
+    // именно они определяют, где проходит край стекла, а край створки без
+    // профиля встаёт по нему.
     let sashRect = rect;
+    let sashGlass = null;
+    const glassSides = impostSidesOf(schema, leaf);
     if (contour.kind === KIND_SASH) {
       const sw = sideWidths('sash');
-      const probe = glazingRect(contour, rect, impostSidesOf(schema, leaf));
+      const probe = glazingRect(contour, rect, glassSides);
       if (probe.w > 10 && probe.h > 10) {
+        sashGlass = probe;
         sashRect = { ...rect };
         if (!(Number(sw.left) > 0)) sashRect.x1 = Math.max(sashRect.x1, probe.x1);
         if (!(Number(sw.right) > 0)) sashRect.x2 = Math.min(sashRect.x2, probe.x2);
@@ -4081,19 +4089,10 @@ export function buildGeometry(schema) {
     }
 
     // Заполнение: отступ от профиля рамы или створки. На сторонах, примыкающих
-    // к импосту, добавляется настраиваемый impostGlassInset.
-    const g = glazingRect(contour, sashRect, impostSidesOf(schema, leaf));
-    if (contour.kind === KIND_SASH) {
-      // На сторонах без профиля стекло доходит до края створки: отступать
-      // не от чего, а размер створки по этой стороне равен размеру стекла.
-      const sw = sideWidths('sash');
-      if (!(Number(sw.left) > 0)) g.x1 = sashRect.x1;
-      if (!(Number(sw.right) > 0)) g.x2 = sashRect.x2;
-      if (!(Number(sw.bottom) > 0)) g.y1 = sashRect.y1;
-      if (!(Number(sw.top) > 0)) g.y2 = sashRect.y2;
-      g.w = Math.max(0, g.x2 - g.x1);
-      g.h = Math.max(0, g.y2 - g.y1);
-    }
+    // к импосту, добавляется настраиваемый impostGlassInset. Для створки
+    // берём уже посчитанный от исходного контура прямоугольник стекла — его
+    // отступы по сторонам не должны применяться дважды.
+    const g = sashGlass || glazingRect(contour, sashRect, glassSides);
     if (g.w > 10 && g.h > 10) {
       const munCfg = contour.muntins;
       glasses.push({

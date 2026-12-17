@@ -9,7 +9,7 @@ import {
   KIND_SASH, PROFILE_WIDTHS, sideWidths, resolvePalette, shadeHex, onlayLook, woodLook,
   cornerOptions, ringPolysForJoint, onlayOutlineOptions,
   CORNER_H_LONG, CORNER_V_LONG, CORNER_MITER,
-} from './schemaBuilder.js?v=374';
+} from './schemaBuilder.js?v=375';
 
 // Геометрия подписей размеров. Объявлена до drawSchema: от неё зависит расчёт
 // отступов холста под размерные линии.
@@ -250,6 +250,47 @@ export function planDimensions({ W, H, geo, bnd, isVisible }) {
     }
     return ATTACH_LEVELS[ATTACH_LEVELS.length - 1];
   };
+  // ─── Размеры заполнения створки без профиля по стороне ───
+  // Если ширина стороны створки равна нулю, детали там нет, и габарит створки
+  // по этой стороне задаёт стекло. Поэтому и размерная линия снизу (ширина)
+  // или сбоку (высота) ставится по заполнению: створка без профиля по
+  // горизонтальной стороне меряется шириной стекла, по вертикальной — высотой.
+  // Отсутствие профиля видно по геометрии: у створки есть полосы с pos, и
+  // сторона без профиля помечена `_removed`. Так правило работает и для
+  // нулевой ширины, и для стороны, снятой командой «Удалить …».
+  const sashProfiles = (geo.profiles || []).filter((p) => p.elm_type === 'Створка');
+  const sideGone = (pos) => sashProfiles.some((p) => p.pos === pos && p._removed);
+  const fillByWidth = sideGone('Лев') || sideGone('Прав');
+  const fillByHeight = sideGone('Верх') || sideGone('Низ');
+  if (fillByWidth || fillByHeight) {
+    for (const g of (geo.glasses || [])) {
+      if (!visible(g) || g.kind !== KIND_SASH) continue;
+      if (!(g.w > 10 && g.h > 10)) continue;
+      if (fillByWidth) {
+        const span = { from: g.x1, to: g.x2 };
+        const dim = {
+          kind: 'fill-width', readOnly: true, axis: 'h',
+          label: String(Math.round(g.w)),
+          from: span.from, to: span.to,
+          level: packLevel('h', span),
+        };
+        hDims.push(dim);
+        placed.h.push(dim);
+      }
+      if (fillByHeight) {
+        const span = { from: g.y1, to: g.y2 };
+        const dim = {
+          kind: 'fill-height', readOnly: true, axis: 'v',
+          label: String(Math.round(g.h)),
+          from: span.from, to: span.to,
+          level: packLevel('v', span),
+        };
+        vDims.push(dim);
+        placed.v.push(dim);
+      }
+    }
+  }
+
   const attachDims = [];
   const seenSize = new Set();
   for (const a of (geo.attachments || [])) {

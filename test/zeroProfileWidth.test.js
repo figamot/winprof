@@ -23,6 +23,8 @@ import {
 } from '../src/core/schemaBuilder.js';
 import { adaptGeometry } from '../src/app/server.js';
 import { buildSpecification } from '../src/core/specification.js';
+import { planDimensions } from '../public/schemaRender.js';
+import { attachmentsBounds } from '../src/core/schemaBuilder.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
@@ -201,6 +203,78 @@ test('сторона створки 0: размер створки по этой
   assert.equal(Math.round(panel.sashWidth), Math.round(panel.glazingWidth), 'sashWidth — по стеклу');
   assert.equal(Math.round(panel.sashHeight), Math.round(panel.glazingHeight), 'sashHeight — по стеклу');
   assert.equal(Math.round(panel.sashProfileMm), 0, 'профиля створки нет');
+});
+
+test('сторона створки 0: отступы стекла по сторонам продолжают работать', () => {
+  // Отступ задаёт, где проходит край стекла; край створки без профиля встаёт
+  // по нему. Поэтому и при нулевой стороне отступ стекла должен менять
+  // картинку, а не игнорироваться.
+  const at = (widths) => {
+    const s = windowSchema();
+    resetConstructive();
+    setConstructive({ ...CONSTRUCTIVE_DEFAULTS, ...BASE, ...widths });
+    const geo = buildGeometry(s);
+    const leaf = geo.contours.find((c) => c.kind === 5);
+    const glass = geo.glasses.find((g) => g.kind === 5);
+    return { leaf, glass };
+  };
+
+  // Обычная ширина стороны: отступ двигает только стекло.
+  const normal1 = at({ sashGlassInsetLeft: 10 });
+  const normal2 = at({ sashGlassInsetLeft: 120 });
+  assert.equal(Math.round(normal1.glass.x1), Math.round(normal1.leaf.x1 + 10), 'отступ 10 — стекло у края');
+  assert.equal(Math.round(normal2.glass.x1), Math.round(normal2.leaf.x1 + 120), 'отступ 120 — стекло глубже');
+  assert.equal(Math.round(normal1.leaf.x1), Math.round(normal2.leaf.x1), 'створка с профилем не двигается');
+
+  // Сторона без профиля: отступ двигает край стекла, а за ним — край створки.
+  const zero10 = at({ sashLeft: 0, sashGlassInsetLeft: 10 });
+  const zero120 = at({ sashLeft: 0, sashGlassInsetLeft: 120 });
+  assert.equal(Math.round(zero10.glass.x1), Math.round(zero10.leaf.x1), 'стекло и створка по отступу 10');
+  assert.equal(Math.round(zero120.glass.x1), Math.round(zero120.leaf.x1), 'стекло и створка по отступу 120');
+  assert.ok(Math.abs(zero120.glass.x1 - zero10.glass.x1) > 100, 'разные отступы дают разные края');
+  // Когда без профиля обе боковые стороны — ширина створки равна ширине стекла.
+  const both10 = at({ sashLeft: 0, sashRight: 0, sashGlassInsetLeft: 10 });
+  assert.equal(Math.round(both10.glass.w), Math.round(both10.leaf.x2 - both10.leaf.x1),
+    'ширина створки равна ширине стекла при нулевых боковых сторонах');
+
+  // То же для верхней стороны.
+  const top10 = at({ sashTop: 0, sashGlassInsetTop: 10 });
+  const top40 = at({ sashTop: 0, sashGlassInsetTop: 40 });
+  assert.equal(Math.round(top10.glass.y2), Math.round(top10.leaf.y2), 'верх: стекло по краю створки');
+  assert.ok(Math.abs(top40.glass.y2 - top10.glass.y2) > 20, 'верх: отступ меняет край');
+});
+
+test('размерные линии: при нулевой стороне размер идёт по заполнению', () => {
+  // Створка без профиля по стороне меряется заполнением: снизу — ширина
+  // стекла, сбоку — его высота. При обычных ширинах таких размеров нет.
+  const at = (widths) => {
+    const s = windowSchema();
+    resetConstructive();
+    setConstructive({ ...CONSTRUCTIVE_DEFAULTS, ...BASE, ...widths });
+    const geo = buildGeometry(s);
+    const p = planDimensions({ W: 1400, H: 1400, geo, bnd: attachmentsBounds(s) });
+    const glass = geo.glasses.find((g) => g.kind === 5);
+    return { p, glass, geo };
+  };
+
+  const both = at({ sashLeft: 0, sashRight: 0, sashTop: 0, sashBottom: 0 });
+  const fw = both.p.hDims.filter((d) => d.kind === 'fill-width');
+  const fh = both.p.vDims.filter((d) => d.kind === 'fill-height');
+  assert.equal(fw.length, 1, 'снизу один размер по ширине заполнения');
+  assert.equal(fh.length, 1, 'сбоку один размер по высоте заполнения');
+  assert.equal(fw[0].label, String(Math.round(both.glass.w)), 'ширина — по стеклу');
+  assert.equal(fh[0].label, String(Math.round(both.glass.h)), 'высота — по стеклу');
+  assert.equal(fw[0].readOnly, true, 'размер справочный — правится настройками');
+  assert.equal(fh[0].readOnly, true);
+
+  const base = at({});
+  assert.equal(base.p.hDims.filter((d) => d.kind === 'fill-width').length, 0, 'без нулевых сторон размера нет');
+  assert.equal(base.p.vDims.filter((d) => d.kind === 'fill-height').length, 0);
+
+  // Только боковые стороны нулевые — снизу появляется ширина заполнения.
+  const leftOnly = at({ sashLeft: 0 });
+  assert.equal(leftOnly.p.hDims.filter((d) => d.kind === 'fill-width').length, 1);
+  assert.equal(leftOnly.p.vDims.filter((d) => d.kind === 'fill-height').length, 0);
 });
 
 // ─── Импост ──────────────────────────────────────────────────────────

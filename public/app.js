@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=374';
-import { normalizeRule } from './cnnRules.js?v=374';
+import { api, money, el } from './lib.js?v=375';
+import { normalizeRule } from './cnnRules.js?v=375';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,15 +18,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=374';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=374';
+} from './schemaBuilder.js?v=375';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=375';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=374';
+} from './elementSpec.js?v=375';
 
 const state = {
   catalog: null,
@@ -4465,7 +4465,9 @@ function editDimension(hit) {
   // Справочные размеры не правим: общий габарит складывается из рамы и высоты
   // доборов, а высота добора задана материалом. Подсказываем, что менять.
   if (hit.readOnly) {
-    if (hit.kind === 'attach-size') {
+    if (hit.kind === 'fill-width' || hit.kind === 'fill-height') {
+      toast('Размер задаётся заполнением: его определяют отступ стекла и ширины сторон створки');
+    } else if (hit.kind === 'attach-size') {
       toast(`Высота добора ${hit.label} мм задана материалом — выберите другой профиль`);
     } else {
       toast('Общий габарит = рама + высота доборов. Меняйте габарит изделия');
