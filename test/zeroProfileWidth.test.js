@@ -1,0 +1,218 @@
+/**
+ * Нулевая ширина профиля — «этого элемента нет».
+ *
+ * В конструктиве ширины профилей рамы, створки, импоста и штапика можно
+ * задать нулём. Ноль означает отсутствие детали: её полосы не рисуются, она
+ * не находится хит-тестом, а её материал (и сопутствующие материалы из
+ * спецификации элемента) не попадают в спецификацию изделия.
+ *
+ * Полости при этом не перестраиваются: у импоста нулевой ширины остаётся
+ * деление ряда — так устроено «Безрамное остекление», — а у рамы проём
+ * становится равным габариту изделия.
+ */
+
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+import {
+  createSchema, splitContour, toggleSash, buildGeometry,
+  setConstructive, resetConstructive, CONSTRUCTIVE_DEFAULTS, PROFILE_WIDTHS,
+} from '../src/core/schemaBuilder.js';
+import { adaptGeometry } from '../src/app/server.js';
+import { buildSpecification } from '../src/core/specification.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const APP = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+const BASE = { frame: 66, sash: 81, impost: 80, shtapik: 40 };
+
+const catalog = {
+  profiles: {
+    frame: { id: 'frame', name: 'Профиль рамы', article: 'F', pricePerMeter: 1000 },
+    sash: { id: 'sash', name: 'Профиль створки', article: 'S', pricePerMeter: 1200 },
+    mullion: { id: 'mullion', name: 'Импост', article: 'M', pricePerMeter: 1100 },
+    bead: { id: 'bead', name: 'Штапик', article: 'B', pricePerMeter: 500 },
+  },
+  hardware: {},
+  glazing: { 'std-2': { id: 'std-2', name: 'СПД 2', article: 'SPD2', pricePerM2: 100000, weightPerM2: 30 } },
+};
+
+beforeEach(() => {
+  resetConstructive();
+  setConstructive({ ...CONSTRUCTIVE_DEFAULTS, ...BASE });
+});
+afterEach(() => {
+  resetConstructive();
+});
+
+/** Окно с вертикальным импостом: слева створка, справа глухая полость. */
+function windowSchema() {
+  const s = createSchema(1400, 1400);
+  splitContour(s, 1, 'v', 700, { offset: 0, from: 0, to: 1400 });
+  toggleSash(s, 2);
+  s.defaultMaterials = {
+    frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+  };
+  return s;
+}
+
+function specOf(schema, widths = null) {
+  resetConstructive();
+  setConstructive({ ...CONSTRUCTIVE_DEFAULTS, ...BASE, ...(widths || {}) });
+  const geo = buildGeometry(schema);
+  const a = adaptGeometry(geo, schema);
+  const spec = buildSpecification(a, catalog, {});
+  return { geo, a, spec, names: spec.lines.map((l) => l.name) };
+}
+
+// ─── Рама ────────────────────────────────────────────────────────────
+
+test('рама: ширина 0 убирает полосы рамы и её материал', () => {
+  const base = specOf(windowSchema());
+  assert.ok(base.names.includes('Профиль рамы'), 'в базе рама посчитана');
+  assert.equal(base.a.frame.perimeter, 5600, 'периметр 4×1400');
+
+  const { geo, a, names } = specOf(windowSchema(), { frame: 0 });
+  const frame = geo.profiles.filter((p) => p.elm_type === 'Рама');
+  assert.equal(frame.length, 4, 'профили рамы в геометрии есть');
+  assert.ok(frame.every((p) => p._removed), 'все полосы рамы отсутствуют');
+  assert.equal(a.frame.perimeter, 0, 'периметр рамы нулевой');
+  assert.ok(!names.includes('Профиль рамы'), 'строки материала рамы нет');
+  // Остальные детали не тронуты.
+  assert.ok(names.includes('Импост'), 'импост остался');
+  assert.ok(names.includes('Штапик'), 'штапик остался');
+  assert.ok(names.includes('СПД 2'), 'заполнение осталось');
+});
+
+test('рама: своя ширина стороны важнее нулевой общей', () => {
+  const { geo, a, names } = specOf(windowSchema(), { frame: 0, frameLeft: 20 });
+  const alive = geo.profiles.filter((p) => p.elm_type === 'Рама' && !p._removed);
+  assert.equal(alive.length, 1, 'жива только сторона со своей шириной');
+  assert.equal(alive[0].pos, 'Лев', 'это левая сторона');
+  assert.equal(a.frame.perimeter, 1400, 'в периметре только она');
+  assert.ok(names.includes('Профиль рамы'), 'материал рамы остался для живой стороны');
+});
+
+// ─── Створка ─────────────────────────────────────────────────────────
+
+test('створка: ширина 0 убирает профиль створки и его материал', () => {
+  const base = specOf(windowSchema());
+  assert.ok(base.names.includes('Профиль створки'), 'в базе профиль створки есть');
+
+  const { geo, a, names } = specOf(windowSchema(), { sash: 0 });
+  const sash = geo.profiles.filter((p) => p.elm_type === 'Створка');
+  assert.equal(sash.length, 4, 'профили створки в геометрии есть');
+  assert.ok(sash.every((p) => p._removed), 'все полосы створки отсутствуют');
+  assert.ok(a.panels.filter((p) => p.isSash).every((p) => p.sashProfileMm === 0),
+    'расход профиля створки нулевой');
+  assert.ok(!names.includes('Профиль створки'), 'строки материала створки нет');
+  assert.ok(names.includes('Профиль рамы'), 'рама осталась');
+});
+
+test('створка: своя ширина стороны остаётся, если общая нулевая', () => {
+  const { geo, names } = specOf(windowSchema(), { sash: 0, sashTop: 81 });
+  const alive = geo.profiles.filter((p) => p.elm_type === 'Створка' && !p._removed);
+  assert.equal(alive.length, 1, 'жива одна сторона');
+  assert.equal(alive[0].pos, 'Верх');
+  assert.ok(names.includes('Профиль створки'), 'материал профиля створки остался');
+});
+
+// ─── Импост ──────────────────────────────────────────────────────────
+
+test('импост: ширина 0 убирает импост из спецификации, но деление остаётся', () => {
+  const base = specOf(windowSchema());
+  assert.ok(base.names.includes('Импост'), 'в базе импост есть');
+  assert.equal(base.a.mullions.length, 1);
+
+  const { geo, a, names } = specOf(windowSchema(), { impost: 0 });
+  assert.ok(geo.imposts.every((im) => im._removed), 'импост отсутствует');
+  assert.equal(a.mullions.length, 0, 'в расчёте импоста нет');
+  assert.ok(!names.includes('Импост'), 'строки материала импоста нет');
+  // Деление ряда сохраняется: две полости — два заполнения.
+  assert.equal(a.panels.length, 2, 'полостей по-прежнему две');
+  assert.equal(names.filter((n) => n === 'СПД 2').length, 2, 'заполнения обеих полостей');
+});
+
+test('импост: накладка импоста уходит вместе с ним', () => {
+  const { geo } = specOf(windowSchema(), { impost: 0 });
+  const impostOnlays = geo.onlays.filter((o) => o.kind === 'impost');
+  assert.ok(impostOnlays.length > 0, 'накладки импоста строятся');
+  assert.ok(impostOnlays.every((o) => o._removed), 'они тоже отсутствуют');
+});
+
+// ─── Штапик ──────────────────────────────────────────────────────────
+
+test('штапик: ширина 0 убирает штапик и его материал', () => {
+  const base = specOf(windowSchema());
+  assert.ok(base.names.includes('Штапик'), 'в базе штапик есть');
+  assert.ok(base.a.bead.lenMm > 0);
+
+  const { geo, a, names } = specOf(windowSchema(), { shtapik: 0 });
+  assert.ok(geo.shtapik.every((x) => x._removed), 'полосы штапика отсутствуют');
+  assert.equal(a.bead.lenMm, 0, 'длина штапика нулевая');
+  assert.ok(!names.includes('Штапик'), 'строки материала штапика нет');
+  assert.ok(names.includes('Профиль рамы'), 'остальные детали на месте');
+});
+
+test('рама и створка: накладки отсутствующего профиля тоже скрываются', () => {
+  // Полоса алюминия принадлежит своему профилю: рама нулевой ширины не
+  // должна оставлять накладку (и её материал) висеть на эскизе.
+  const frame0 = specOf(windowSchema(), { frame: 0 }).geo;
+  const frameOnlays = frame0.onlays.filter((o) => o.kind === 'frame');
+  assert.ok(frameOnlays.length > 0, 'накладки рамы строятся');
+  assert.ok(frameOnlays.every((o) => o._removed), 'все накладки рамы отсутствуют');
+  assert.ok(frame0.onlays.filter((o) => o.kind === 'sash').every((o) => !o._removed),
+    'накладки створки не тронуты');
+
+  const sash0 = specOf(windowSchema(), { sash: 0 }).geo;
+  const sashOnlays = sash0.onlays.filter((o) => o.kind === 'sash');
+  assert.ok(sashOnlays.length > 0, 'накладки створки строятся');
+  assert.ok(sashOnlays.every((o) => o._removed), 'все накладки створки отсутствуют');
+  assert.ok(sash0.onlays.filter((o) => o.kind === 'frame').every((o) => !o._removed),
+    'накладки рамы не тронуты');
+});
+
+// ─── Совместно и хит-тесты ───────────────────────────────────────────
+
+test('нулевые ширины: геометрия остаётся согласованной', () => {
+  const s = windowSchema();
+  resetConstructive();
+  setConstructive({ ...CONSTRUCTIVE_DEFAULTS, frame: 0, sash: 0, impost: 0, shtapik: 0 });
+  const geo = buildGeometry(s);
+  assert.ok(geo.contours.length >= 2, 'полости на месте');
+  assert.ok(geo.glasses.length >= 2, 'стёкла на месте');
+  assert.ok(geo.profiles.every((p) => p._removed), 'профилей нет');
+  assert.ok(geo.imposts.every((im) => im._removed), 'импостов нет');
+  assert.ok(geo.shtapik.every((sh) => sh._removed), 'штапика нет');
+});
+
+test('интерфейс: подсказки объясняют, что 0 убирает элемент и материал', () => {
+  for (const key of ['frame', 'sash', 'shtapik']) {
+    const at = APP.indexOf(`${key}: 'Ширина`);
+    assert.ok(at > 0, `подсказка для ${key}`);
+    const hint = APP.slice(at, at + 400);
+    assert.match(hint, /Ноль —/, `${key}: сказано про ноль`);
+    assert.match(hint, /не входит в спецификацию/, `${key}: сказано про спецификацию`);
+  }
+  const imp = APP.indexOf("impost: 'Ширина профиля импоста");
+  assert.ok(imp > 0);
+  const hint = APP.slice(imp, imp + 500);
+  assert.match(hint, /Ноль — импоста нет/, 'импост: сказано про ноль');
+  assert.match(hint, /деление ряда при этом остаётся/, 'импост: деление остаётся');
+});
+
+test('движок: признак отсутствия — тот же, что у удаления', () => {
+  // Рендерер и хит-тесты уже пропускают `_removed`, поэтому нулевая ширина
+  // не требует отдельной ветки отрисовки.
+  const s = windowSchema();
+  resetConstructive();
+  setConstructive({ ...CONSTRUCTIVE_DEFAULTS, ...BASE, frame: 0 });
+  const geo = buildGeometry(s);
+  assert.ok(geo.profiles.filter((p) => p.elm_type === 'Рама').every((p) => p._removed === true));
+  assert.equal(PROFILE_WIDTHS.frame, 0, 'ширина нулевая');
+  resetConstructive();
+  assert.equal(PROFILE_WIDTHS.frame, CONSTRUCTIVE_DEFAULTS.frame, 'сброс возвращает ширину');
+});

@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=371';
-import { normalizeRule } from './cnnRules.js?v=371';
+import { api, money, el } from './lib.js?v=372';
+import { normalizeRule } from './cnnRules.js?v=372';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,15 +18,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=371';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=371';
+} from './schemaBuilder.js?v=372';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=372';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=371';
+} from './elementSpec.js?v=372';
 
 const state = {
   catalog: null,
@@ -776,6 +776,14 @@ function constructiveLabel(key, fallback) {
 
 /** Короткие пояснения к полям — во всплывающей подсказке на наведении. */
 const CONSTRUCTIVE_HINTS = {
+  frame: 'Ширина профиля рамы по периметру изделия. Ноль — рамы нет: её полосы не рисуются, '
+    + 'а материал не входит в спецификацию. Своя ширина стороны (Рама Лев/Верх/Прав/Низ) важнее: '
+    + 'если она задана, эта сторона остаётся на эскизе и в расчёте.',
+  sash: 'Ширина профиля створки. Ноль — профиля створки нет: её полосы не рисуются, '
+    + 'а материал не входит в спецификацию. Своя ширина стороны створки важнее: '
+    + 'если она задана, эта сторона остаётся.',
+  shtapik: 'Ширина профиля штапика. Ноль — штапика нет: он не рисуется, '
+    + 'а его материал не входит в спецификацию.',
   frameLeft: 'Своя ширина профиля рамы на стороне «Лев». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
   frameTop: 'Своя ширина профиля рамы на стороне «Верх». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
   frameRight: 'Своя ширина профиля рамы на стороне «Прав». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
@@ -790,7 +798,9 @@ const CONSTRUCTIVE_HINTS = {
   impostEdgeInset: 'Торец импоста отступает от края проёма рамы. '
     + 'Положительное значение укорачивает импост, отрицательное удлиняет (импост заходит в паз рамы). '
     + 'Длина импоста в спецификации считается с учётом этого отступа.',
-  impost: 'Ширина профиля импоста. По ней импост делит полость и на неё расходятся заполнения.',
+  impost: 'Ширина профиля импоста. По ней импост делит полость и на неё расходятся заполнения. '
+    + 'Ноль — импоста нет: его полоса не рисуется, а материал и накладка не входят в спецификацию; '
+    + 'деление ряда при этом остаётся (так устроено «Безрамное остекление»).',
   impostMullionGap: 'Зазор между деревянными импостами на пересечении. '
     + 'Встречный импост упирается торцом в кромку сквозного и обрезается по его ширине; '
     + 'этот зазор отодвигает торец ещё дальше, оставляя видимый шов. '
@@ -5848,6 +5858,11 @@ function buildProduct() {
     // Нужно, чтобы предпросмотр учитывал галочку сразу, ещё до сохранения
     // настроек конструктива.
     sizeOptions: sizeOptions(),
+    // Текущие ширины профилей: ноль означает «детали нет» — её материал не
+    // должен появляться в предпросмотре спецификации до сохранения настроек.
+    // Как и sizeOptions/cornerOptions, это значение важнее базы, пока его не
+    // сохранили кнопкой «Сохранить изменения конструктива».
+    constructive: { ...PROFILE_WIDTHS },
     // Соединение углов — тоже правило конструктива: предпросмотр спецификации
     // должен учитывать переключение сразу, до сохранения настроек.
     cornerOptions: cornerOptions(),

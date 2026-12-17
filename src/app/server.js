@@ -367,25 +367,26 @@ export function adaptGeometry(geo, schema) {
   const outerH = Math.round(box.y2 - box.y1);
 
   const contours = geo.contours || [];
-  // Удалённые элементы не участвуют в расчёте: их материалы не должны
-  // попасть в спецификацию изделия.
+  // Отсутствующие элементы (удалённые командой или нулевой ширины профиля)
+  // не участвуют в расчёте: их материалы не должны попасть в спецификацию.
   const alive = (el) => !(el && el._removed);
-  const profiles = (geo.profiles || []).filter(alive);
+  const allProfiles = geo.profiles || [];
+  const profiles = allProfiles.filter(alive);
   const glasses = (geo.glasses || []).filter(alive);
   const shtapik = (geo.shtapik || []).filter(alive);
   const removed = removedSet(schema);
 
-  // Периметр рамы: суммарная длина элементов типа «Рама» (len в метрах).
+  // Периметр рамы: суммарная длина живых элементов типа «Рама» (len в метрах).
   //
-  // Удалённые стороны вычитаются из периметра, чтобы материал снятой детали
-  // ушёл из спецификации. Совсем без элементов рамы (старая схема без
-  // профилей) периметр, как и раньше, считается по габариту — ноль остаётся
-  // только когда раму удалили целиком.
+  // Если рама в схеме есть, но все её стороны отсутствуют (удалены или их
+  // ширина в конструктиве нулевая), периметр — ноль: материала рамы в
+  // спецификации быть не должно. Совсем без элементов рамы (старая схема без
+  // профилей) периметр, как и раньше, считается по габариту.
   const frameElms = profiles.filter((p) => p.elm_type === 'Рама');
-  const frameRemoved = [...removed].some((k) => k.startsWith('profile:'));
+  const frameDeclared = allProfiles.some((p) => p.elm_type === 'Рама');
   const framePerimeter = frameElms.length
     ? frameElms.reduce((a, p) => a + (Number(p.len) || 0) * 1000, 0)
-    : (frameRemoved ? 0 : 2 * (W + H));
+    : (frameDeclared ? 0 : 2 * (W + H));
 
   const mullions = (geo.imposts || []).filter(alive).map((m, i) => ({
     id: 'm' + i,
@@ -414,6 +415,9 @@ export function adaptGeometry(geo, schema) {
     if (p.elm_type !== 'Створка') continue;
     sashProfileMm.set(p.cnstr, (sashProfileMm.get(p.cnstr) || 0) + (Number(p.len) || 0) * 1000);
   }
+  // Профиль створки нулевой ширины (или удалённый) не должен посчитаться по
+  // запасной формуле 2×(w+h): иначе его материал остался бы в спецификации.
+  const sashDeclared = allProfiles.some((p) => p.elm_type === 'Створка');
 
   const panels = contours.map((c, i) => {
     const isSash = c.kind === 5;
@@ -436,7 +440,11 @@ export function adaptGeometry(geo, schema) {
       sashHeight: isSash ? h : 0,
       // Расход профиля створки по срезу, мм. null — геометрии нет, и
       // спецификация посчитает по габариту, как раньше.
-      sashProfileMm: isSash ? (sashProfileMm.get(c.cnstr) ?? null) : 0,
+      // null — профилей створки в схеме нет вовсе: считаем по габариту,
+      // 0 — профиль есть, но отсутствует (нулевая ширина или удалён).
+      sashProfileMm: isSash
+        ? (sashProfileMm.get(c.cnstr) ?? (sashDeclared ? 0 : null))
+        : 0,
       glazingWidth: gw,
       glazingHeight: gh,
       glazingAreaM2: (gw * gh) / 1e6,
@@ -850,6 +858,12 @@ function calcProduct(db, product, orderCtx = null) {
   // значение, если его только что переключили и ещё не сохранили.
   if (product?.cornerOptions && typeof product.cornerOptions === 'object') {
     setCornerOptions(product.cornerOptions);
+  }
+  // Ширины профилей из конструктора: ноль означает «этого профиля нет» —
+  // деталь не рисуется и её материал не входит в спецификацию. Предпросмотр
+  // должен видеть текущие значения, даже если их ещё не сохранили в систему.
+  if (product?.constructive && typeof product.constructive === 'object') {
+    setConstructive(product.constructive);
   }
 
   // Сначала пробуем старый демо-каталог, потом базу материалов

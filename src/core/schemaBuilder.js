@@ -4125,13 +4125,31 @@ export function buildGeometry(schema) {
       : `cnn:${Math.round(c.x ?? 0)}:${Math.round(c.y ?? 0)}`;
   }
 
-  // ─── Удалённые элементы ───
-  // Удаление сильнее скрытия: элемент остаётся в модели (окно не перестаёт
-  // быть окном), но помечается `_removed`. Рендерер его не рисует, хит-тесты
-  // не находят, а расчёт пропускает его в спецификации. Так материалы
-  // удалённой детали — в том числе добавленные в её спецификацию — не
-  // попадают в спецификацию изделия.
+  // ─── Отсутствующие элементы: удалённые и нулевой ширины ───
+  // Детали нет, если её убрали командой «Удалить …» (ключ в `schema.removed`)
+  // или если её ширина в конструктиве равна нулю: ноль означает «этого
+  // профиля нет». Отсутствующая деталь не рисуется, не находится хит-тестом
+  // и не попадает в спецификацию вместе со своими материалами. Полости при
+  // этом не перестраиваются: у импоста нулевой ширины остаётся деление ряда
+  // (так устроено «Безрамное остекление»), у рамы — проём по габариту.
   const removed = removedSet(schema);
+  const SIDE_OF_POS = { Лев: 'left', Верх: 'top', Прав: 'right', Низ: 'bottom' };
+  const frameWidths = sideWidths('frame');
+  const sashWidths = sideWidths('sash');
+  for (const p of profiles) {
+    if (p.elm_type === 'Рама') {
+      if (!(Number(frameWidths[SIDE_OF_POS[p.pos]]) > 0)) p._removed = true;
+    } else if (p.elm_type === 'Створка') {
+      if (!(Number(sashWidths[SIDE_OF_POS[p.pos]]) > 0)) p._removed = true;
+    }
+  }
+  if (!(Number(PROFILE_WIDTHS.impost) > 0)) {
+    for (const im of imposts) im._removed = true;
+  }
+  if (!(Number(PROFILE_WIDTHS.shtapik) > 0)) {
+    for (const sh of shtapik) sh._removed = true;
+  }
+
   if (removed.size) {
     for (const g of glasses) {
       for (const m of g.muntins || []) {
@@ -4143,43 +4161,61 @@ export function buildGeometry(schema) {
     for (const e of allMarked) {
       if (e && e._key && removed.has(e._key)) e._removed = true;
     }
+  }
 
-    // Импост, удалённый «с разрывом»: его алюминиевая накладка и соединения
-    // с ним тоже уходят — иначе в разрыве осталась бы полоса накладки, а в
-    // спецификации её материал. Полости при этом не сливаются (они остаются
-    // в constructions/coordinates), поэтому разрыв в заполнении остаётся
-    // как есть: два стекла по краям снятого импоста не смыкаются.
-    const removedImposts = imposts.filter((im) => im._removed);
-    const removedElms = new Set();
-    for (const key of removed) {
-      const m = /^(?:impost|profile):(\d+)$/.exec(key);
-      if (m) removedElms.add(Number(m[1]));
+  // Сопутствующие элементы отсутствующих деталей: накладка снятого импоста и
+  // соединения с отсутствующими профилями. Иначе в разрыве осталась бы полоса
+  // накладки (а в спецификации — её материал), и на чертеже висели бы метки
+  // стыков у деталей, которых нет.
+  const removedImposts = imposts.filter((im) => im._removed);
+  const removedElms = new Set();
+  for (const key of removed) {
+    const m = /^(?:impost|profile):(\d+)$/.exec(key);
+    if (m) removedElms.add(Number(m[1]));
+  }
+  for (const p of profiles) if (p._removed && p.elm != null) removedElms.add(p.elm);
+  for (const im of imposts) if (im._removed && im.elm != null) removedElms.add(im.elm);
+  // Накладки отсутствующих профилей: полоса алюминия принадлежит своему
+  // профилю, поэтому рама без рамного профиля или створка без профиля створки
+  // не оставляют висеть накладку и её материал в спецификации.
+  const hiddenOnlaySides = (type) => {
+    const sides = new Set();
+    for (const p of profiles) {
+      if (p._removed && p.elm_type === type && p.pos) sides.add(p.pos);
     }
-    if (removedImposts.length) {
-      for (const o of onlays) {
-        if (o._removed || o.kind !== 'impost') continue;
-        const vert = Math.abs(o.x1 - o.x2) < 1;
-        const oLo = vert ? Math.min(o.y1, o.y2) : Math.min(o.x1, o.x2);
-        const oHi = vert ? Math.max(o.y1, o.y2) : Math.max(o.x1, o.x2);
-        for (const im of removedImposts) {
-          const imVert = Math.abs(im.x1 - im.x2) < 1;
-          if (imVert !== vert) continue;
-          const oAxis = vert ? o.x1 : o.y1;
-          const imAxis = imVert ? im.x1 : im.y1;
-          if (Math.abs(oAxis - imAxis) > 2) continue;
-          const iLo = vert ? Math.min(im.y1, im.y2) : Math.min(im.x1, im.x2);
-          const iHi = vert ? Math.max(im.y1, im.y2) : Math.max(im.x1, im.x2);
-          if (Math.min(oHi, iHi) - Math.max(oLo, iLo) > 5) { o._removed = true; break; }
-        }
+    return sides;
+  };
+  const frameOnlayGone = hiddenOnlaySides('Рама');
+  const sashOnlayGone = hiddenOnlaySides('Створка');
+  for (const o of onlays) {
+    if (o._removed) continue;
+    if (o.kind === 'frame' && frameOnlayGone.has(o.pos)) o._removed = true;
+    else if (o.kind === 'sash' && sashOnlayGone.has(o.pos)) o._removed = true;
+  }
+  if (removedImposts.length) {
+    for (const o of onlays) {
+      if (o._removed || o.kind !== 'impost') continue;
+      const vert = Math.abs(o.x1 - o.x2) < 1;
+      const oLo = vert ? Math.min(o.y1, o.y2) : Math.min(o.x1, o.x2);
+      const oHi = vert ? Math.max(o.y1, o.y2) : Math.max(o.x1, o.x2);
+      for (const im of removedImposts) {
+        const imVert = Math.abs(im.x1 - im.x2) < 1;
+        if (imVert !== vert) continue;
+        const oAxis = vert ? o.x1 : o.y1;
+        const imAxis = imVert ? im.x1 : im.y1;
+        if (Math.abs(oAxis - imAxis) > 2) continue;
+        const iLo = vert ? Math.min(im.y1, im.y2) : Math.min(im.x1, im.x2);
+        const iHi = vert ? Math.max(im.y1, im.y2) : Math.max(im.x1, im.x2);
+        if (Math.min(oHi, iHi) - Math.max(oLo, iLo) > 5) { o._removed = true; break; }
       }
     }
-    if (removedElms.size) {
-      for (const c of connections) {
-        if (c._removed) continue;
-        if ((c.elm1 != null && removedElms.has(c.elm1))
-          || (c.elm2 != null && removedElms.has(c.elm2))) {
-          c._removed = true;
-        }
+  }
+  if (removedElms.size) {
+    for (const c of connections) {
+      if (c._removed) continue;
+      if ((c.elm1 != null && removedElms.has(c.elm1))
+        || (c.elm2 != null && removedElms.has(c.elm2))) {
+        c._removed = true;
       }
     }
   }

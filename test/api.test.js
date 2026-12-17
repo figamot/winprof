@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { openDatabase, tx, upsertProfileSystem, upsertCatalogItem } from '../src/store/db.js';
 import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
-import { createSystem } from '../src/store/systems.js';
+import { createSystem, saveConstructive } from '../src/store/systems.js';
 import { createSchema, splitContour, toggleSash, buildGeometry } from '../src/core/schemaBuilder.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -210,6 +210,58 @@ test('удаление элемента: материалы удалённой �
   });
 });
 
+test('нулевая ширина профиля: элемент исчезает из расчёта и спецификации', async () => {
+  await withServer(async (call) => {
+    const sys = createSystem(call.db, { id: 'zero-sys', name: 'Система с нулевой рамой' });
+    assert.equal(sys.ok, true, sys.error);
+    const schema = createSchema(1400, 1400);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    splitContour(schema, 1, 'v', 700, { offset: 0, from: 0, to: 1400 });
+    toggleSash(schema, 2);
+
+    const calc = async () => {
+      const r = await call('POST', '/api/calc', {
+        product: { name: 'Изделие', system: 'zero-sys', width: 1400, height: 1400, schema, quantity: 1 },
+      });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      return r.json;
+    };
+    const has = (j, re) => (j.lines || []).some((l) => re.test(String(l.name)));
+
+    const base = await calc();
+    assert.ok(has(base, /Профиль рамы/), 'в базе рама посчитана');
+    assert.ok(has(base, /Профиль створки/), 'в базе профиль створки есть');
+
+    // Ширина рамы 0 — «рамы нет»: её материал уходит, остальное остаётся.
+    saveConstructive(call.db, 'zero-sys', { values: { frame: 0 } });
+    const zeroFrame = await calc();
+    assert.equal(has(zeroFrame, /Профиль рамы/), false, 'материала рамы нет');
+    assert.ok(has(zeroFrame, /Профиль створки/), 'профиль створки на месте');
+    assert.ok(has(zeroFrame, /Стеклопакет/), 'заполнение на месте');
+    assert.ok(zeroFrame.total < base.total, 'итог уменьшился на материал рамы');
+
+    // Ширина створки 0 — «профиля створки нет».
+    saveConstructive(call.db, 'zero-sys', { values: { frame: 66, sash: 0 } });
+    const zeroSash = await calc();
+    assert.equal(has(zeroSash, /Профиль створки/), false, 'материала створки нет');
+    assert.ok(has(zeroSash, /Профиль рамы/), 'рама вернулась');
+
+    // Импост 0 — импоста нет, но деление полостей остаётся.
+    saveConstructive(call.db, 'zero-sys', { values: { frame: 66, sash: 81, impost: 0 } });
+    const zeroImpost = await calc();
+    assert.equal(has(zeroImpost, /Импост/), false, 'материала импоста нет');
+    assert.equal((zeroImpost.lines || []).filter((l) => l.kind === 'glazing').length, 1,
+      'заполнение обеих полостей осталось (строки собираются по материалу)');
+
+    // Штапик 0 — штапика нет.
+    saveConstructive(call.db, 'zero-sys', { values: { frame: 66, sash: 81, impost: 80, shtapik: 0 } });
+    const zeroBead = await calc();
+    assert.equal(has(zeroBead, /Штапик/), false, 'материала штапика нет');
+  });
+});
+
 test('удаление импоста с разрывом: импост уходит из спецификации, полости остаются', async () => {
   await withServer(async (call) => {
     const schema = createSchema(1400, 1400);
@@ -217,11 +269,6 @@ test('удаление импоста с разрывом: импост уход
       frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
     };
     splitContour(schema, 1, 'v', 700, { offset: 0, from: 0, to: 1400 });
-    const geo = buildGeometry(schema);
-    const imp = geo.imposts[0];
-    assert.ok(imp, 'импост построен');
-    const leaves0 = geo.contours.map((c) => Math.round(c.x1)).join(',');
-
     const calc = async (sch) => {
       const r = await call('POST', '/api/calc', {
         product: { name: 'Изделие', system: 'pvx-70', width: 1400, height: 1400, schema: sch, quantity: 1 },
@@ -239,6 +286,13 @@ test('удаление импоста с разрывом: импост уход
       .reduce((a, l) => a + (l.qty || 0), 0);
 
     const base = await calc(schema);
+    // Геометрию снимаем после расчёта: /api/calc применяет настройки
+    // конструктива системы к движку, и до него ширина профилей в процессе
+    // могла остаться от предыдущего теста.
+    const geo = buildGeometry(schema);
+    const imp = geo.imposts[0];
+    assert.ok(imp, 'импост построен');
+    const leaves0 = geo.contours.map((c) => Math.round(c.x1)).join(',');
     assert.ok(mullionQty(base) > 0, 'в базе есть профиль импоста');
     assert.ok(glazingArea(base) > 0, 'заполнения посчитаны');
     assert.ok(base.total > 0);
