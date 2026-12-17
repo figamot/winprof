@@ -9,7 +9,7 @@ import {
   KIND_SASH, PROFILE_WIDTHS, sideWidths, resolvePalette, shadeHex, onlayLook, woodLook,
   cornerOptions, ringPolysForJoint, onlayOutlineOptions,
   CORNER_H_LONG, CORNER_V_LONG, CORNER_MITER,
-} from './schemaBuilder.js?v=375';
+} from './schemaBuilder.js?v=376';
 
 // Геометрия подписей размеров. Объявлена до drawSchema: от неё зависит расчёт
 // отступов холста под размерные линии.
@@ -198,32 +198,10 @@ export function planDimensions({ W, H, geo, bnd, isVisible }) {
 
   const hChain = buildChain(axisPositions('v'), W, 'v');
   const vChain = buildChain(axisPositions('h'), H, 'h');
-  // Без цепочки габарит встаёт на её место — ближний уровень
-  const wLevel = hChain.length ? 1 : 0;
-  const hLevel = vChain.length ? 1 : 0;
-  const hDims = [...hChain, {
-    from: 0, to: W, label: String(Math.round(W)), kind: 'width', level: wLevel,
-  }];
-  const vDims = [...vChain, {
-    from: 0, to: H, label: String(Math.round(H)), kind: 'height', level: hLevel,
-  }];
-
-  // Габарит «в сборе» — только когда приставные профили реально выступают.
-  // Правка запрещена: высота добора задана материалом, а не размером на эскизе.
-  const bndW = bnd.x2 - bnd.x1;
-  const bndH = bnd.y2 - bnd.y1;
-  if (bndW > W + 0.5) {
-    hDims.push({
-      from: bnd.x1, to: bnd.x2, label: String(Math.round(bndW)),
-      kind: 'overall-width', level: wLevel + 1, readOnly: true,
-    });
-  }
-  if (bndH > H + 0.5) {
-    vDims.push({
-      from: bnd.y1, to: bnd.y2, label: String(Math.round(bndH)),
-      kind: 'overall-height', level: hLevel + 1, readOnly: true,
-    });
-  }
+  // Габаритные линии добавляются в самом конце: они всегда на последнем
+  // уровне, дальше всех остальных размеров. Поэтому здесь только цепочки.
+  const hDims = [...hChain];
+  const vDims = [...vChain];
 
   // Высота каждого приставного профиля.
   //
@@ -321,6 +299,41 @@ export function planDimensions({ W, H, geo, bnd, isVisible }) {
     };
     attachDims.push(dim);
     placed[axis].push(dim);
+  }
+
+  // ─── Габаритные линии — всегда последний уровень ───
+  // Габарит изделия встаёт дальше всех цепочек, размеров заполнений и доборов;
+  // габарит «в сборе» (когда доборы выступают за раму) — ещё дальше. Так
+  // главный размер всегда читается первым по внешнему краю чертежа.
+  // Размеры доборов лежат отдельным списком, но на тех же линиях: их уровни
+  // тоже заняты, иначе габарит встал бы на чужую линию.
+  const lastLevel = (dims, axis) => {
+    let max = -1;
+    for (const d of dims) max = Math.max(max, Number(d.level) || 0);
+    for (const d of attachDims) {
+      if (d.axis === axis) max = Math.max(max, Number(d.level) || 0);
+    }
+    return max + 1;
+  };
+  hDims.push({
+    from: 0, to: W, label: String(Math.round(W)), kind: 'width', level: lastLevel(hDims, 'h'),
+  });
+  vDims.push({
+    from: 0, to: H, label: String(Math.round(H)), kind: 'height', level: lastLevel(vDims, 'v'),
+  });
+  const bndW = bnd.x2 - bnd.x1;
+  const bndH = bnd.y2 - bnd.y1;
+  if (bndW > W + 0.5) {
+    hDims.push({
+      from: bnd.x1, to: bnd.x2, label: String(Math.round(bndW)),
+      kind: 'overall-width', level: lastLevel(hDims, 'h'), readOnly: true,
+    });
+  }
+  if (bndH > H + 0.5) {
+    vDims.push({
+      from: bnd.y1, to: bnd.y2, label: String(Math.round(bndH)),
+      kind: 'overall-height', level: lastLevel(vDims, 'v'), readOnly: true,
+    });
   }
 
   return { hDims, vDims, attachDims };

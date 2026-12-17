@@ -244,6 +244,25 @@ test('сторона створки 0: отступы стекла по стор
   assert.ok(Math.abs(top40.glass.y2 - top10.glass.y2) > 20, 'верх: отступ меняет край');
 });
 
+test('размерные линии: размер по заполнению не вытесняет габарит', () => {
+  // Габаритная линия всегда остаётся последней (внешней), а размер
+  // заполнения встаёт между ней и эскизом.
+  const s = windowSchema();
+  resetConstructive();
+  setConstructive({ ...CONSTRUCTIVE_DEFAULTS, ...BASE, sashLeft: 0, sashRight: 0, sashTop: 0, sashBottom: 0 });
+  const geo = buildGeometry(s);
+  const p = planDimensions({ W: 1400, H: 1400, geo, bnd: attachmentsBounds(s) });
+  const width = p.hDims.find((d) => d.kind === 'width');
+  const fillW = p.hDims.find((d) => d.kind === 'fill-width');
+  const height = p.vDims.find((d) => d.kind === 'height');
+  const fillH = p.vDims.find((d) => d.kind === 'fill-height');
+  assert.ok(fillW && fillH, 'размеры заполнения есть');
+  assert.ok(width.level > fillW.level, 'габарит по ширине дальше размера заполнения');
+  assert.ok(height.level > fillH.level, 'габарит по высоте дальше размера заполнения');
+  assert.equal(width.level, Math.max(...p.hDims.map((d) => d.level)), 'габарит по ширине — последний');
+  assert.equal(height.level, Math.max(...p.vDims.map((d) => d.level)), 'габарит по высоте — последний');
+});
+
 test('размерные линии: при нулевой стороне размер идёт по заполнению', () => {
   // Створка без профиля по стороне меряется заполнением: снизу — ширина
   // стекла, сбоку — его высота. При обычных ширинах таких размеров нет.

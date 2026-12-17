@@ -104,6 +104,40 @@ test('размеры: габарит в сборе идёт на уровень 
   assert.equal(overallH.level, height.level + 1, 'на один уровень дальше');
 });
 
+test('размеры: габаритная линия всегда на последнем уровне', () => {
+  // Главный размер читается по внешнему краю чертежа: что бы ни появилось
+  // ближе к эскизу (цепочка импостов, размеры заполнений, высоты доборов),
+  // габарит изделия стоит дальше всех, а габарит в сборе — ещё дальше.
+  const cases = [
+    [],
+    [{ kind: 'dobor', side: 'Лев', nom: 'n', height: 40 }],
+    [{ kind: 'dobor', side: 'Лев', nom: 'n', height: 40 }, { kind: 'dobor', side: 'Низ', nom: 'n', height: 150 }],
+    [{ kind: 'dobor', side: 'Прав', nom: 'n', height: 80 }, { kind: 'dobor', side: 'Верх', nom: 'n', height: 60 }],
+  ];
+  for (const atts of cases) {
+    const p = plan(atts);
+    const width = byKind(p.hDims, 'width')[0];
+    const height = byKind(p.vDims, 'height')[0];
+    // Размеры доборов лежат отдельным списком, но занимают те же линии.
+    const allH = [...p.hDims, ...p.attachDims.filter((d) => d.axis === 'h')];
+    const allV = [...p.vDims, ...p.attachDims.filter((d) => d.axis === 'v')];
+    const overallW = byKind(p.hDims, 'overall-width')[0];
+    const overallH = byKind(p.vDims, 'overall-height')[0];
+    // Габарит изделия дальше всех цепочек, размеров заполнений и доборов.
+    assert.ok(p.hDims.filter((d) => d !== width && d !== overallW).every((d) => d.level < width.level),
+      `габарит по ширине дальше остальных (${JSON.stringify(atts)})`);
+    assert.ok(p.vDims.filter((d) => d !== height && d !== overallH).every((d) => d.level < height.level),
+      `габарит по высоте дальше остальных (${JSON.stringify(atts)})`);
+    // Самый последний уровень всегда габаритный: либо изделия, либо «в сборе».
+    const lastH = allH.find((d) => d.level === Math.max(...allH.map((x) => x.level)));
+    const lastV = allV.find((d) => d.level === Math.max(...allV.map((x) => x.level)));
+    assert.ok(lastH.kind === 'width' || lastH.kind === 'overall-width', 'последняя линия снизу — габарит');
+    assert.ok(lastV.kind === 'height' || lastV.kind === 'overall-height', 'последняя линия сбоку — габарит');
+    if (overallW) assert.equal(overallW.level, Math.max(...allH.map((d) => d.level)), 'габарит в сборе — последний');
+    if (overallH) assert.equal(overallH.level, Math.max(...allV.map((d) => d.level)), 'габарит в сборе по высоте — последний');
+  }
+});
+
 test('размеры: добор только снизу — по ширине габарита в сборе нет', () => {
   const p = plan([{ kind: 'dobor', side: 'Низ', nom: 'n', height: 150 }]);
   assert.equal(byKind(p.hDims, 'overall-width').length, 0, 'ширина не изменилась');
