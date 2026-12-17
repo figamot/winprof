@@ -159,6 +159,50 @@ test('створка: своя ширина стороны остаётся, е�
   assert.ok(names.includes('Профиль створки'), 'материал профиля створки остался');
 });
 
+test('сторона створки 0: размер створки по этой стороне — по заполнению', () => {
+  // Профиля на стороне нет, поэтому габарит створки там задаёт стекло:
+  // край створки подтягивается к краю заполнения, пустой полосы не остаётся.
+  const at = (widths) => {
+    const s = windowSchema();
+    resetConstructive();
+    setConstructive({ ...CONSTRUCTIVE_DEFAULTS, ...BASE, ...widths });
+    const geo = buildGeometry(s);
+    const leaf = geo.contours.find((c) => c.kind === 5);
+    const glass = geo.glasses.find((g) => g.kind === 5);
+    return { leaf, glass, s };
+  };
+
+  const base = at({});
+  const trim = (r) => [Math.round(r.x1), Math.round(r.y1), Math.round(r.x2), Math.round(r.y2)];
+  // База: створка шире стекла на отступы стекла с обеих сторон.
+  assert.ok(base.leaf.x2 - base.leaf.x1 > base.glass.w, 'в базе створка шире стекла');
+
+  // Левая сторона без профиля: левый край створки — по краю стекла.
+  const left = at({ sashLeft: 0 });
+  assert.equal(Math.round(left.leaf.x1), Math.round(left.glass.x1), 'левый край створки — по стеклу');
+  assert.equal(Math.round(left.leaf.x2), Math.round(base.leaf.x2), 'правый край не изменился');
+  assert.equal(Math.round(left.glass.w), Math.round(base.glass.w), 'стекло не изменилось');
+
+  // Обе боковые стороны без профиля: ширина створки равна ширине заполнения.
+  const both = at({ sashLeft: 0, sashRight: 0 });
+  assert.equal(Math.round(both.leaf.x2 - both.leaf.x1), Math.round(both.glass.w),
+    'ширина створки — по ширине заполнения');
+  // Верх и низ без профиля: высота створки равна высоте заполнения.
+  const tb = at({ sashTop: 0, sashBottom: 0 });
+  assert.equal(Math.round(tb.leaf.y2 - tb.leaf.y1), Math.round(tb.glass.h),
+    'высота створки — по высоте заполнения');
+  // Все стороны без профиля: створка совпадает с заполнением.
+  const all = at({ sashLeft: 0, sashRight: 0, sashTop: 0, sashBottom: 0 });
+  assert.deepEqual(trim(all.leaf), trim(all.glass), 'створка совпадает со стеклом');
+
+  // Размер створки в расчёте берётся из того же листа.
+  const a = adaptGeometry(buildGeometry(all.s), all.s);
+  const panel = a.panels.find((p) => p.isSash);
+  assert.equal(Math.round(panel.sashWidth), Math.round(panel.glazingWidth), 'sashWidth — по стеклу');
+  assert.equal(Math.round(panel.sashHeight), Math.round(panel.glazingHeight), 'sashHeight — по стеклу');
+  assert.equal(Math.round(panel.sashProfileMm), 0, 'профиля створки нет');
+});
+
 // ─── Импост ──────────────────────────────────────────────────────────
 
 test('импост: ширина 0 убирает импост из спецификации, но деление остаётся', () => {

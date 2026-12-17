@@ -4033,9 +4033,28 @@ export function buildGeometry(schema) {
     if (!contour) continue;
     const rect = { x1: leaf.x1, y1: leaf.y1, x2: leaf.x2, y2: leaf.y2 };
 
+    // Сторона створки без профиля (ширина 0). Профиля там нет, поэтому
+    // габарит створки по этой стороне задаёт заполнение: край створки
+    // подтягивается к краю стекла. Иначе на месте снятого профиля оставалась
+    // бы пустая полоса, а размер створки — прежним. Лист обновляем: по нему
+    // считаются размеры створки в спецификации и подбор фурнитуры.
+    let sashRect = rect;
+    if (contour.kind === KIND_SASH) {
+      const sw = sideWidths('sash');
+      const probe = glazingRect(contour, rect, impostSidesOf(schema, leaf));
+      if (probe.w > 10 && probe.h > 10) {
+        sashRect = { ...rect };
+        if (!(Number(sw.left) > 0)) sashRect.x1 = Math.max(sashRect.x1, probe.x1);
+        if (!(Number(sw.right) > 0)) sashRect.x2 = Math.min(sashRect.x2, probe.x2);
+        if (!(Number(sw.bottom) > 0)) sashRect.y1 = Math.max(sashRect.y1, probe.y1);
+        if (!(Number(sw.top) > 0)) sashRect.y2 = Math.min(sashRect.y2, probe.y2);
+        Object.assign(leaf, sashRect);
+      }
+    }
+
     // Створка рисует свой периметр (профили створки), глухая — стекло
     if (contour.kind === KIND_SASH) {
-      profiles.push(...profileRing(schema, contour, rect));
+      profiles.push(...profileRing(schema, contour, sashRect));
 
       // Ручка створки: выбирается из базы визуализации, рисуется по месту.
       // fix_ruch = -1 означает «ручки нет» — уважаем это, иначе ручка
@@ -4063,7 +4082,18 @@ export function buildGeometry(schema) {
 
     // Заполнение: отступ от профиля рамы или створки. На сторонах, примыкающих
     // к импосту, добавляется настраиваемый impostGlassInset.
-    const g = glazingRect(contour, rect, impostSidesOf(schema, leaf));
+    const g = glazingRect(contour, sashRect, impostSidesOf(schema, leaf));
+    if (contour.kind === KIND_SASH) {
+      // На сторонах без профиля стекло доходит до края створки: отступать
+      // не от чего, а размер створки по этой стороне равен размеру стекла.
+      const sw = sideWidths('sash');
+      if (!(Number(sw.left) > 0)) g.x1 = sashRect.x1;
+      if (!(Number(sw.right) > 0)) g.x2 = sashRect.x2;
+      if (!(Number(sw.bottom) > 0)) g.y1 = sashRect.y1;
+      if (!(Number(sw.top) > 0)) g.y2 = sashRect.y2;
+      g.w = Math.max(0, g.x2 - g.x1);
+      g.h = Math.max(0, g.y2 - g.y1);
+    }
     if (g.w > 10 && g.h > 10) {
       const munCfg = contour.muntins;
       glasses.push({
