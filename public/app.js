@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=377';
-import { normalizeRule } from './cnnRules.js?v=377';
+import { api, money, el } from './lib.js?v=378';
+import { normalizeRule } from './cnnRules.js?v=378';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,15 +18,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=377';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=377';
+} from './schemaBuilder.js?v=378';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=378';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=377';
+} from './elementSpec.js?v=378';
 
 const state = {
   catalog: null,
@@ -5914,6 +5914,43 @@ function templateStamp(iso) {
   return `${date}, ${time}`;
 }
 
+/** Палитра эскиза шаблона: цвета самого изделия, а не текущего конструктора. */
+function templatePalette(preview) {
+  const c = preview?.colors;
+  if (!c) return null;
+  const inside = c.inside || {};
+  const outside = c.outside || {};
+  return resolvePalette({
+    woodHex: inside.hex || '',
+    onlayHex: outside.hex || '',
+    woodTexture: inside.texture || '',
+    woodColor: inside.ref || '',
+  });
+}
+
+/**
+ * Мини-эскиз шаблона для списка базы.
+ *
+ * Рисуем тем же `makeThumb`, что и позиции заказа: эскиз шаблона и эскиз
+ * сохранённого окна в заказе должны выглядеть одинаково. Схема — из миниатюры
+ * списка (`preview`), ширины профилей — из сохранённого конструктива: иначе
+ * эскиз рисовался бы по настройкам последнего открытого окна.
+ */
+function templateThumb(tpl) {
+  const preview = tpl?.preview;
+  if (!preview?.schema) {
+    return el('div', { class: 'tpl-thumb is-empty', title: 'В шаблоне нет схемы изделия' }, '—');
+  }
+  const box = el('div', { class: 'tpl-thumb' });
+  try {
+    box.append(makeThumb(preview.schema, 84, 64, templatePalette(preview), preview.constructive));
+  } catch {
+    // Битая схема не должна ронять список шаблонов.
+    box.append(el('span', { class: 'tpl-thumb-error', title: 'Не удалось нарисовать эскиз' }, '—'));
+  }
+  return box;
+}
+
 /** Сохранить текущее изделие как шаблон. */
 async function saveCurrentAsTemplate(name) {
   const product = buildProduct();
@@ -6039,6 +6076,7 @@ async function openTemplatesBase() {
         t.createdBy ? `сохранил ${t.createdBy}` : '',
       ].filter(Boolean).join(' · ');
       const row = el('div', { class: 'tpl-row' },
+        templateThumb(t),
         el('div', { class: 'tpl-info' },
           el('div', { class: 'pick-name' }, t.name),
           el('div', { class: 'tpl-meta' }, meta)),

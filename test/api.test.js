@@ -872,7 +872,14 @@ test('API: шаблон сохраняется и возвращается це�
     assert.equal(list.status, 200);
     assert.equal(list.json.templates.length, 1);
     assert.equal(list.json.templates[0].name, 'Окно 1400');
-    assert.equal(list.json.templates[0].payload, undefined, 'в списке нет тяжёлой нагрузки');
+    assert.equal(list.json.templates[0].payload, undefined, 'в списке нет полной нагрузки');
+    // Миниатюра едет в списке: по ней конструктор рисует эскиз шаблона.
+    const preview = list.json.templates[0].preview;
+    assert.ok(preview && Array.isArray(preview.schema.constructions), 'в списке есть схема для эскиза');
+    assert.ok(preview.constructive && preview.constructive.sash === 81, 'ширины профилей для эскиза');
+    assert.deepEqual(preview.colors, templatePayload().colors, 'цвета для эскиза');
+    assert.equal(preview.panels, undefined, 'расчётные панели в список не едут');
+    assert.equal(preview.layout, undefined, 'сетка в список не едет');
 
     const one = await call('GET', `/api/templates/${t.id}`);
     assert.equal(one.status, 200);

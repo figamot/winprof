@@ -71,15 +71,43 @@ function rowToTemplate(row) {
   };
 }
 
-/** Список шаблонов: свежие сверху, без полезной нагрузки (она нужна только при вставке). */
+/**
+ * Миниатюра для списка: только то, что нужно нарисовать эскиз.
+ *
+ * Полную полезную нагрузку в список не отдаём — она нужна при вставке. Но
+ * без схемы эскиз не построить, поэтому в списке едет компактный набор:
+ * схема, ширины профилей и цвета. Панели/сетка/заполнения — расчётные поля,
+ * для рисунка они не нужны.
+ */
+function previewOf(payload) {
+  const p = payload || {};
+  if (!p.schema || typeof p.schema !== 'object') return null;
+  return {
+    schema: p.schema,
+    constructive: p.constructive ?? null,
+    colors: p.colors ?? null,
+  };
+}
+
+/**
+ * Список шаблонов: свежие сверху.
+ *
+ * С полезной нагрузкой не отдаём — только миниатюру (`preview`) и данные для
+ * подписи. Полный шаблон читается отдельным запросом при вставке.
+ */
 export function listTemplates(db) {
+  let rows;
   try {
-    return db.prepare('SELECT * FROM templates ORDER BY updated_at DESC, id DESC').all()
-      .map(rowToTemplate);
+    rows = db.prepare('SELECT * FROM templates ORDER BY updated_at DESC, id DESC').all();
   } catch {
     // Таблицы ещё нет (старая база без миграции) — пустая база шаблонов.
     return [];
   }
+  return rows.map((row) => {
+    let payload = null;
+    try { payload = JSON.parse(row.payload_json || '{}'); } catch { payload = null; }
+    return { ...rowToTemplate(row), preview: previewOf(payload) };
+  });
 }
 
 /** Один шаблон целиком, вместе с полезной нагрузкой. */

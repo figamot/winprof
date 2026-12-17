@@ -62,6 +62,20 @@ test('интерфейс: шаблон хранит изделие целико�
   assert.match(apply, /JSON\.parse\(JSON\.stringify\(schema\)\)/, 'схема клонируется');
 });
 
+test('интерфейс: в списке шаблонов есть мини-эскиз', () => {
+  // Эскиз рисуем тем же makeThumb, что и позиции заказа: сохранённый шаблон и
+  // окно в заказе должны выглядеть одинаково.
+  assert.match(APP, /function templateThumb\(tpl\)/, 'хелпер эскиза шаблона');
+  assert.match(APP, /makeThumb\(preview\.schema, 84, 64, templatePalette\(preview\), preview\.constructive\)/,
+    'эскиз по схеме, цветам и ширинам профилей шаблона');
+  assert.match(APP, /function templatePalette\(preview\)/, 'палитра по цветам изделия');
+  assert.match(APP, /templateThumb\(t\)/, 'эскиз вставляется в строку списка');
+  // Данные эскиза приходят списком: отдельный запрос на каждую строку не нужен.
+  assert.match(APP, /const preview = tpl\?\.preview;/, 'схема берётся из миниатюры списка');
+  assert.match(CSS, /\.tpl-thumb \{/, 'стиль эскиза');
+  assert.match(CSS, /\.tpl-thumb\.is-empty/, 'состояние без схемы');
+});
+
 test('интерфейс: у окна шаблонов есть стили', () => {
   for (const cls of ['.tb-btn-text', '.tpl-box', '.tpl-form', '.tpl-save', '.tpl-row', '.tpl-meta', '.tpl-insert', '.tpl-del']) {
     assert.ok(CSS.includes(cls), `стиль ${cls}`);

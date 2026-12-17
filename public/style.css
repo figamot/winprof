@@ -3250,6 +3250,27 @@ table.spec th.art {
   border-top: 1px solid #edf1f7;
 }
 .tpl-row:hover { background: #f6f9ff; }
+/* Мини-эскиз шаблона: тот же рисунок, что у позиции заказа в карточке,
+   только мельче. Рамка держит одинаковую высоту строк, даже если схема
+   рисуется с полями. */
+.tpl-thumb {
+  flex: 0 0 auto;
+  width: 84px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #e3e9f2;
+  border-radius: 8px;
+  background: #fbfdff;
+  overflow: hidden;
+}
+.tpl-thumb canvas { display: block; }
+.tpl-thumb.is-empty,
+.tpl-thumb-error {
+  color: #b6c0cd;
+  font-size: 18px;
+}
 .tpl-info {
   flex: 1 1 auto;
   min-width: 0;
