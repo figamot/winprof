@@ -146,6 +146,47 @@ test('POST /api/orders: изделие в системе из справочни
   });
 });
 
+test('эскизы: заказ отдаёт настройки конструктива каждой позиции', async () => {
+  await withServer(async (call) => {
+    for (const [id, name] of [['thumb-a', 'Система А'], ['thumb-b', 'Система Б']]) {
+      const sys = createSystem(call.db, { id, name });
+      assert.equal(sys.ok, true, sys.error);
+    }
+    // У систем разные ширины профилей — по ним и должны рисоваться эскизы.
+    const putA = await call('PUT', '/api/constructive', {
+      system: 'thumb-a', values: { frame: 50, sash: 60, impost: 40 },
+    });
+    const putB = await call('PUT', '/api/constructive', {
+      system: 'thumb-b', values: { frame: 90, sash: 70, impost: 30 },
+    });
+    assert.equal(putA.status, 200, JSON.stringify(putA.json));
+    assert.equal(putB.status, 200, JSON.stringify(putB.json));
+
+    const saved = await call('POST', '/api/orders', {
+      items: [
+        { product: { ...PRODUCT, id: 'thumb-win-a', system: 'thumb-a' } },
+        { product: { ...PRODUCT, id: 'thumb-win-b', system: 'thumb-b' } },
+      ],
+    });
+    assert.equal(saved.status, 201, JSON.stringify(saved.json));
+    const number = saved.json.order.number;
+
+    const got = await call('GET', `/api/orders/${number}`);
+    assert.equal(got.status, 200, JSON.stringify(got.json));
+    const [a, b] = got.json.order.items;
+    assert.equal(a.systemId, 'thumb-a', 'система позиции A');
+    assert.equal(b.systemId, 'thumb-b', 'система позиции B');
+    // Эскиз узнаёт настройки СВОЕЙ системы, а не последней открытой в
+    // конструкторе. Значения — ровно то, что вернул бы /api/constructive.
+    assert.equal(a.constr.frame, 50, 'ширина рамы A');
+    assert.equal(a.constr.sash, 60, 'ширина створки A');
+    assert.equal(b.constr.frame, 90, 'ширина рамы B');
+    assert.equal(b.constr.sash, 70, 'ширина створки B');
+    const gotA = await call('GET', '/api/constructive?system=thumb-a');
+    assert.deepEqual(a.constr, gotA.json.values, 'снимок A совпадает с настройками системы');
+  });
+});
+
 test('названия настроек конструктива: сохраняются и возвращаются по системе', async () => {
   await withServer(async (call) => {
     const sys = createSystem(call.db, { id: 'labels-sys', name: 'Система с названиями' });

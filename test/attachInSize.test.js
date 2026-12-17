@@ -216,8 +216,12 @@ test('интерфейс: подсказки про вынос приставн�
 
 test('интерфейс: настройка сохраняется вместе с конструктивом', () => {
   assert.match(APP, /\.\.\.sizeOptions\(\)/, 'уходит в values при сохранении');
+  // Набор настроек разбирается по состояниям движка в applyConstructiveValues:
+  // так их применяют и загрузка системы, и эскиз позиции заказа.
+  const apply = APP.slice(APP.indexOf('function applyConstructiveValues('));
+  assert.match(apply.slice(0, 1200), /setSizeOptions\(size\)/, 'применяется к движку');
   const load = APP.slice(APP.indexOf('async function loadConstructive('));
-  assert.match(load.slice(0, 1200), /setSizeOptions\(size\)/, 'читается при загрузке');
+  assert.match(load.slice(0, 900), /applyConstructiveValues\(data\.values/, 'читается при загрузке');
 });
 
 test('интерфейс: сброс конструктива возвращает галочку', () => {

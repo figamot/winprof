@@ -1527,6 +1527,22 @@ function attachSystemNames(db, order) {
     return order;
   }
   const nameOf = (sid) => byId.get(sid) ?? null;
+  // Настройки конструктива — по одной выборке на систему. Эскизы в карточке
+  // заказа рисуются движком, который читает размеры профилей из общего
+  // состояния. В заказе бывают окна разных систем, поэтому клиенту нужны
+  // настройки КАЖДОЙ позиции, а не те, что последними открыты в конструкторе.
+  // Иначе эскиз «Безрамного остекления» рисовался бы по размерам ОДА (или
+  // наоборот) — так и было, пока настройки не передавались вместе с заказом.
+  const constrCache = new Map();
+  const constrOf = (sid) => {
+    if (!sid) return null;
+    if (!constrCache.has(sid)) {
+      let values = {};
+      try { values = getConstructive(db, sid)?.values ?? {}; } catch { values = {}; }
+      constrCache.set(sid, values);
+    }
+    return constrCache.get(sid);
+  };
   return {
     ...order,
     items: (order.items ?? []).map((it) => {
@@ -1535,7 +1551,7 @@ function attachSystemNames(db, order) {
       // обычный случай), и только потом разрешаем.
       const raw = it.spec?.system ?? null;
       const sid = (raw && byId.has(raw)) ? raw : (resolveSystemId(db, raw) ?? defId);
-      return { ...it, systemId: sid, systemName: nameOf(sid) };
+      return { ...it, systemId: sid, systemName: nameOf(sid), constr: constrOf(sid) };
     }),
   };
 }

@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=367';
-import { normalizeRule } from './cnnRules.js?v=367';
+import { api, money, el } from './lib.js?v=368';
+import { normalizeRule } from './cnnRules.js?v=368';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=367';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=367';
+} from './schemaBuilder.js?v=368';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=368';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=367';
+} from './elementSpec.js?v=368';
 
 const state = {
   catalog: null,
@@ -1462,6 +1462,39 @@ function resetConstructiveState() {
   state.constructiveLabels = {};
 }
 
+/**
+ * Применить набор настроек конструктива «ключ → число» к движку.
+ *
+ * Настройки одной системы лежат в одной таблице, но движок держит их в
+ * нескольких независимых состояниях: размеры профилей, множители объёма,
+ * правила габарита, соединение углов и показ контура накладок. Разбирать
+ * набор по состояниям приходится в двух местах — при загрузке системы и при
+ * отрисовке эскиза позиции заказа, у которой своя система. Поэтому разбор
+ * вынесен сюда, чтобы оба пути применяли настройки одинаково.
+ *
+ * @param {object} values — значения из constructive_settings, ключ → число
+ */
+function applyConstructiveValues(values) {
+  // Множители объёма — числа в той же таблице, но отдельное состояние.
+  const visual = {};
+  const dims = {};
+  const size = {};
+  const corners = {};
+  const outline = {};
+  for (const [k, v] of Object.entries(values || {})) {
+    if (k in VISUAL_DEFAULTS) visual[k] = v;
+    else if (k in SIZE_DEFAULTS) size[k] = v;
+    else if (k in CORNER_DEFAULTS) corners[k] = v;
+    else if (k in ONLAY_OUTLINE_DEFAULTS) outline[k] = v;
+    else dims[k] = v;
+  }
+  if (Object.keys(dims).length) setConstructive(dims);
+  if (Object.keys(visual).length) setVisual(visual);
+  if (Object.keys(size).length) setSizeOptions(size);
+  if (Object.keys(corners).length) setCornerOptions(corners);
+  if (Object.keys(outline).length) setOnlayOutlineOptions(outline);
+}
+
 async function loadConstructive(systemId = null) {
   // Сброс до запроса: иначе значения протекают между системами (set… обновляет
   // только пришедшие ключи), а при ошибке движок остался бы на чужой системе.
@@ -1470,25 +1503,7 @@ async function loadConstructive(systemId = null) {
     // Без параметра сервер отдаёт систему по умолчанию.
     const qs = systemId ? `?system=${encodeURIComponent(systemId)}` : '';
     const data = await api('/api/constructive' + qs);
-    const values = data.values || {};
-    // Множители объёма — числа в той же таблице, но отдельное состояние.
-    const visual = {};
-    const dims = {};
-    const size = {};
-    const corners = {};
-    const outline = {};
-    for (const [k, v] of Object.entries(values)) {
-      if (k in VISUAL_DEFAULTS) visual[k] = v;
-      else if (k in SIZE_DEFAULTS) size[k] = v;
-      else if (k in CORNER_DEFAULTS) corners[k] = v;
-      else if (k in ONLAY_OUTLINE_DEFAULTS) outline[k] = v;
-      else dims[k] = v;
-    }
-    if (Object.keys(dims).length) setConstructive(dims);
-    if (Object.keys(visual).length) setVisual(visual);
-    if (Object.keys(size).length) setSizeOptions(size);
-    if (Object.keys(corners).length) setCornerOptions(corners);
-    if (Object.keys(outline).length) setOnlayOutlineOptions(outline);
+    applyConstructiveValues(data.values || {});
     if (data.colors && Object.keys(data.colors).length) setColors(data.colors);
     state.constructiveLabels = (data.labels && typeof data.labels === 'object') ? data.labels : {};
   } catch {
@@ -6745,7 +6760,63 @@ function scrollToOrderDetail() {
  * @param {object} [palette] — палитра изделия (см. itemPalette). Без неё
  *   эскиз нарисуется в цветах, которые сейчас стоят в конструкторе.
  */
-function makeThumb(schema, w = 120, h = 96, palette = null) {
+/**
+ * Снимок настроек движка, от которых зависит чертёж.
+ *
+ * Эскизы позиций заказа рисуются тем же движком, что и холст конструктора, а
+ * движок хранит настройки производства в модульном состоянии. Чтобы на время
+ * эскиза подставить настройки его системы и не испортить открытое окно,
+ * запоминаем состояние целиком и возвращаем его после отрисовки.
+ */
+function constructiveSnapshot() {
+  return {
+    values: {
+      ...PROFILE_WIDTHS,
+      ...visualValues(),
+      ...sizeOptions(),
+      ...cornerOptions(),
+      ...onlayOutlineOptions(),
+    },
+    colors: { ...COLOR_STATE },
+  };
+}
+
+/**
+ * Выполнить отрисовку с настройками конструктива конкретной системы.
+ *
+ * Без этого все эскизы в заказе рисуются по настройкам системы, последней
+ * открытой в конструкторе: в заказе из окон ОДА и «Безрамного остекления»
+ * оба эскиза получали, например, ширины ОДА. Настройки каждой позиции
+ * приходят с сервера вместе с заказом (`constr`), здесь они применяются на
+ * время одного эскиза, после чего движок возвращается к прежнему состоянию.
+ *
+ * @param {object|null} values — настройки системы, ключ → число
+ * @param {() => void} draw — отрисовка
+ */
+function withConstructive(values, draw) {
+  if (!values || typeof values !== 'object') return draw();
+  const saved = constructiveSnapshot();
+  try {
+    resetConstructive();
+    resetVisual();
+    resetSizeOptions();
+    resetCornerOptions();
+    resetOnlayOutlineOptions();
+    applyConstructiveValues(values);
+    return draw();
+  } finally {
+    resetConstructive();
+    resetVisual();
+    resetSizeOptions();
+    resetCornerOptions();
+    resetOnlayOutlineOptions();
+    resetColors();
+    applyConstructiveValues(saved.values);
+    setColors(saved.colors);
+  }
+}
+
+function makeThumb(schema, w = 120, h = 96, palette = null, constr = null) {
   const canvas = document.createElement('canvas');
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(w * dpr);
@@ -6757,11 +6828,15 @@ function makeThumb(schema, w = 120, h = 96, palette = null) {
   ctx.scale(dpr, dpr);
   if (schema && Array.isArray(schema.constructions) && schema.constructions.length) {
     try {
-      drawSchema(ctx, w, h, attachSchemaDefaults(schema), {
-        showDims: false, margin: 4, view: 'inside',
-        furnOpenTypes: furnOpenTypeMap(),
-        // Цвета — самого изделия, а не текущего состояния конструктора
-        ...(palette ? { palette } : {}),
+      // Настройки конструктива — своей системы: иначе эскиз рисовался бы по
+      // размерам последнего открытого окна (см. withConstructive).
+      withConstructive(constr, () => {
+        drawSchema(ctx, w, h, attachSchemaDefaults(schema), {
+          showDims: false, margin: 4, view: 'inside',
+          furnOpenTypes: furnOpenTypeMap(),
+          // Цвета — самого изделия, а не текущего состояния конструктора
+          ...(palette ? { palette } : {}),
+        });
       });
     } catch {
       // Битая схема не должна ронять всю карточку заказа — останется пустой эскиз
@@ -7164,11 +7239,11 @@ function renderOrderDetail(o) {
         title: locked
           ? 'Открыть окно в конструкторе для просмотра — сохранение запрещено'
           : 'Открыть это окно в конструкторе',
-      }, makeThumb(it.spec?.schema, 120, 96, thumbPalette));
+      }, makeThumb(it.spec?.schema, 120, 96, thumbPalette, it.constr));
       thumbBtn.addEventListener('click', () => openItemInBuilder(o, it));
       thumbCell.append(thumbBtn);
     } else {
-      thumbCell.append(makeThumb(it.spec?.schema, 120, 96, thumbPalette));
+      thumbCell.append(makeThumb(it.spec?.schema, 120, 96, thumbPalette, it.constr));
     }
 
     table.append(el('tr', {},

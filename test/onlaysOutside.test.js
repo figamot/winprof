@@ -238,9 +238,13 @@ test('интерфейс: сброс конструктива возвращае
 
 test('интерфейс: галка сохраняется и загружается вместе с конструктивом', () => {
   assert.match(APP, /\.\.\.sizeOptions\(\)/, 'уходит в values при сохранении');
+  // Разбор набора по состояниям движка — общий для загрузки системы и
+  // эскизов позиций заказа; проверяем сам разбор и вызов из загрузки.
+  const apply = APP.slice(APP.indexOf('function applyConstructiveValues('));
+  assert.match(apply.slice(0, 1200), /k in SIZE_DEFAULTS/, 'читается из набора');
+  assert.match(apply.slice(0, 1200), /setSizeOptions\(size\)/, 'применяется');
   const load = APP.slice(APP.indexOf('async function loadConstructive('));
-  assert.match(load.slice(0, 1500), /k in SIZE_DEFAULTS/, 'читается при загрузке');
-  assert.match(load.slice(0, 1500), /setSizeOptions\(size\)/, 'применяется');
+  assert.match(load.slice(0, 900), /applyConstructiveValues\(data\.values/, 'вызывается при загрузке');
   // Название галки можно переименовать вместе с остальными настройками.
   assert.match(APP, /check_addOnlaysOutside/, 'подпись в окне названий');
   // Предпросмотр: продукт уносит правило на сервер.

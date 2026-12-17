@@ -269,7 +269,8 @@ test('палитра: клиент передаёт цвета позиции в
   // В карточке заказа палитра строится по позиции, а не по общему состоянию
   const detail = APP.slice(APP.indexOf('function renderOrderDetail('));
   assert.match(detail, /itemPalette\(it\)/, 'палитра по позиции');
-  assert.match(detail, /makeThumb\(it\.spec\?\.schema, 120, 96, thumbPalette\)/, 'эскиз с палитрой');
+  assert.match(detail, /makeThumb\(it\.spec\?\.schema, 120, 96, thumbPalette, it\.constr\)/,
+    'эскиз с палитрой и настройками конструктива позиции');
 });
 
 // ─── Створки: куда ставить фурнитуру ───────────────────────────────────
