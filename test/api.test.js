@@ -7,7 +7,7 @@ import { openDatabase, tx, upsertProfileSystem, upsertCatalogItem } from '../src
 import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
 import { createSystem } from '../src/store/systems.js';
-import { createSchema, toggleSash, buildGeometry } from '../src/core/schemaBuilder.js';
+import { createSchema, splitContour, toggleSash, buildGeometry } from '../src/core/schemaBuilder.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
@@ -207,6 +207,55 @@ test('удаление элемента: материалы удалённой �
     const restored = JSON.parse(JSON.stringify(removedFrame));
     restored.removed = [];
     assert.ok(hasScrew(await calc(restored)), 'после возврата материала снова в спецификации');
+  });
+});
+
+test('удаление импоста с разрывом: импост уходит из спецификации, полости остаются', async () => {
+  await withServer(async (call) => {
+    const schema = createSchema(1400, 1400);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    splitContour(schema, 1, 'v', 700, { offset: 0, from: 0, to: 1400 });
+    const geo = buildGeometry(schema);
+    const imp = geo.imposts[0];
+    assert.ok(imp, 'импост построен');
+    const leaves0 = geo.contours.map((c) => Math.round(c.x1)).join(',');
+
+    const calc = async (sch) => {
+      const r = await call('POST', '/api/calc', {
+        product: { name: 'Изделие', system: 'pvx-70', width: 1400, height: 1400, schema: sch, quantity: 1 },
+      });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      return r.json;
+    };
+    const mullionQty = (j) => (j.lines || [])
+      .filter((l) => l.kind === 'profile' && /импост/i.test(String(l.name)))
+      .reduce((a, l) => a + (l.qty || 0), 0);
+    // Заполнения в ответе /api/calc собираются по материалу, поэтому меряем
+    // их общую площадь, а не число строк.
+    const glazingArea = (j) => (j.lines || [])
+      .filter((l) => l.kind === 'glazing')
+      .reduce((a, l) => a + (l.qty || 0), 0);
+
+    const base = await calc(schema);
+    assert.ok(mullionQty(base) > 0, 'в базе есть профиль импоста');
+    assert.ok(glazingArea(base) > 0, 'заполнения посчитаны');
+    assert.ok(base.total > 0);
+
+    // Удаление с разрывом: импост снят, но полости не слились.
+    const without = JSON.parse(JSON.stringify(schema));
+    without.removed = [`impost:${imp.elm}`];
+    const j = await calc(without);
+    assert.equal(mullionQty(j), 0, 'материал импоста убран из спецификации');
+    assert.equal(Math.round(glazingArea(j) * 1000), Math.round(glazingArea(base) * 1000),
+      'площадь заполнений не изменилась — обе полости остались');
+    assert.ok(j.total < base.total, 'итог уменьшился на материал импоста');
+
+    // Полости не сомкнулись: разрыв в заполнении остался как есть.
+    const geoAfter = buildGeometry(without);
+    assert.equal(geoAfter.contours.map((c) => Math.round(c.x1)).join(','), leaves0,
+      'левые границы полостей не изменились');
   });
 });
 

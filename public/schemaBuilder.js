@@ -4069,13 +4069,17 @@ export function buildGeometry(schema) {
   // (applyCrossings), при построении геометрии повторно не режем.
   for (const elm of schema.coordinates) {
     if (elm.elm_type !== 'Импост') continue;
+    // Копия, а не сама координата схемы: геометрия помечает удалённые
+    // элементы флагом `_removed`, и на общем объекте этот флаг записался бы
+    // в схему — деталь осталась бы «удалённой» даже после возврата.
+    const imp = { ...elm };
     // Длина всегда по фактическим торцам детали. Торцы выставляют
     // applyImpostEdge (целые импосты) и recomputeSplitImpostSpans (половины),
     // но поле len могло остаться от прежнего состояния схемы — например,
     // когда пользователь поменял отступ импоста от края рамы.
-    const span = elm.dir === 'v' ? Math.abs(elm.y2 - elm.y1) : Math.abs(elm.x2 - elm.x1);
-    if (Number.isFinite(span) && span > 0) elm.len = span / 1000;
-    imposts.push(elm);
+    const span = imp.dir === 'v' ? Math.abs(imp.y2 - imp.y1) : Math.abs(imp.x2 - imp.x1);
+    if (Number.isFinite(span) && span > 0) imp.len = span / 1000;
+    imposts.push(imp);
   }
 
   const props = schema.builderProps || DEFAULT_BUILDER_PROPS;
@@ -4138,6 +4142,45 @@ export function buildGeometry(schema) {
       ...attachments, ...shtapik, ...handles, ...connections];
     for (const e of allMarked) {
       if (e && e._key && removed.has(e._key)) e._removed = true;
+    }
+
+    // Импост, удалённый «с разрывом»: его алюминиевая накладка и соединения
+    // с ним тоже уходят — иначе в разрыве осталась бы полоса накладки, а в
+    // спецификации её материал. Полости при этом не сливаются (они остаются
+    // в constructions/coordinates), поэтому разрыв в заполнении остаётся
+    // как есть: два стекла по краям снятого импоста не смыкаются.
+    const removedImposts = imposts.filter((im) => im._removed);
+    const removedElms = new Set();
+    for (const key of removed) {
+      const m = /^(?:impost|profile):(\d+)$/.exec(key);
+      if (m) removedElms.add(Number(m[1]));
+    }
+    if (removedImposts.length) {
+      for (const o of onlays) {
+        if (o._removed || o.kind !== 'impost') continue;
+        const vert = Math.abs(o.x1 - o.x2) < 1;
+        const oLo = vert ? Math.min(o.y1, o.y2) : Math.min(o.x1, o.x2);
+        const oHi = vert ? Math.max(o.y1, o.y2) : Math.max(o.x1, o.x2);
+        for (const im of removedImposts) {
+          const imVert = Math.abs(im.x1 - im.x2) < 1;
+          if (imVert !== vert) continue;
+          const oAxis = vert ? o.x1 : o.y1;
+          const imAxis = imVert ? im.x1 : im.y1;
+          if (Math.abs(oAxis - imAxis) > 2) continue;
+          const iLo = vert ? Math.min(im.y1, im.y2) : Math.min(im.x1, im.x2);
+          const iHi = vert ? Math.max(im.y1, im.y2) : Math.max(im.x1, im.x2);
+          if (Math.min(oHi, iHi) - Math.max(oLo, iLo) > 5) { o._removed = true; break; }
+        }
+      }
+    }
+    if (removedElms.size) {
+      for (const c of connections) {
+        if (c._removed) continue;
+        if ((c.elm1 != null && removedElms.has(c.elm1))
+          || (c.elm2 != null && removedElms.has(c.elm2))) {
+          c._removed = true;
+        }
+      }
     }
   }
 

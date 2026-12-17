@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=370';
-import { normalizeRule } from './cnnRules.js?v=370';
+import { api, money, el } from './lib.js?v=371';
+import { normalizeRule } from './cnnRules.js?v=371';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,15 +18,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=370';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=370';
+} from './schemaBuilder.js?v=371';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=371';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=370';
+} from './elementSpec.js?v=371';
 
 const state = {
   catalog: null,
@@ -284,6 +284,17 @@ const MENU_ICON_PATHS = {
     + '<line x1="7" y1="16" x2="18" y2="16" class="mk-dim"/>'
     + '<path d="M28 21a6.5 6.5 0 1 1-2-4.7" class="mk-green"/>'
     + '<polyline points="27,13 28,17.5 23.5,18" class="mk-green"/>' },
+
+  // ─── Удалить импост с разрывом: две полости, стойка пунктиром и крест ─
+  // Показывает суть команды: импост убирается, а полости не смыкаются —
+  // между стёклами остаётся разрыв. Поэтому две рамки по краям, а стойка
+  // между ними — пунктиром и перечёркнута.
+  'impost-gap-remove': { remove: true,
+    g: '<rect x="3" y="6" width="9" height="20" rx="1"/>'
+    + '<rect x="20" y="6" width="9" height="20" rx="1"/>'
+    + '<rect x="13.5" y="4" width="5" height="24" class="mk-dash"/>'
+    + '<line x1="12" y1="11" x2="20" y2="21" class="mk-red" stroke-width="1.8"/>'
+    + '<line x1="20" y1="11" x2="12" y2="21" class="mk-red" stroke-width="1.8"/>' },
 
   // ─── Пункт без действия: перечёркнутый круг ────────────────────────
   'none': { g: '<circle cx="16" cy="16" r="11"/>'
@@ -3540,7 +3551,12 @@ function showContextMenu(px, py, hit) {
   // Удаление импоста: так из X-пересечения получается T (убираем короткую часть)
   if (hit && (hit.kind === 'impost' || hit.kind === 'impost-dist')) {
     const imp = findImpostByHit(hit);
-    if (imp) items.push(['Удалить импост', () => removeImpost(imp), 'trash']);
+    if (imp) {
+      items.push(['Удалить импост', () => removeImpost(imp), 'trash']);
+      // То же удаление, но полости не сливаются: импост снят, а разрыв в
+      // заполнении (два стекла по краям его полосы) остаётся как есть.
+      items.push(['Удалить импост (разрыв)', () => removeImpostWithGap(imp), 'impost-gap-remove']);
+    }
   }
   // ─── Удаление элемента с эскиза ───
   // Удалить можно любую деталь чертежа: стекло, профиль рамы или створки,
@@ -4634,6 +4650,49 @@ function removeImpost(imp) {
   removeImpostFromSchema(schema, imp);
   recalcCells();
   toast('Импост удалён');
+}
+
+/** Ключи элементов всего импоста: части разрезанного импоста — одна деталь. */
+function impostRemovalKeys(imp) {
+  const schema = state.builder.schema;
+  if (!schema || !imp) return [];
+  // У разрезанного импоста части хранят splitOf — номер исходной детали.
+  const root = imp.splitOf ?? imp.elm;
+  const keys = [];
+  for (const c of schema.coordinates || []) {
+    if (c.elm_type !== 'Импост') continue;
+    if (c.elm === root || c.splitOf === root) keys.push(`impost:${c.elm}`);
+  }
+  return keys.length ? keys : [`impost:${imp.elm}`];
+}
+
+/**
+ * Удалить импост, не сливая полости: разрыв в заполнении остаётся как есть.
+ *
+ * В отличие от «Удалить импост», который убирает деталь структурно и
+ * возвращает родителю одну полость, здесь импост помечается удалённым:
+ * его полоса не рисуется, его материал и накладка уходят из спецификации,
+ * а контуры и стёкла остаются разделёнными — между ними остаётся та же
+ * пустая полоса, что занимал импост. Вернуть деталь можно пунктом «Вернуть
+ * удалённые элементы».
+ */
+function removeImpostWithGap(imp) {
+  const schema = state.builder.schema;
+  if (!schema || !imp) return;
+  pushHistory();
+  const keys = impostRemovalKeys(imp);
+  const added = removeElements(schema, keys);
+  if (!added.length) {
+    toast('Импост уже удалён', true);
+    return;
+  }
+  if (state.builder.selectedItem
+    && keys.includes(state.builder.selectedItem.key)) {
+    state.builder.selectedItem = null;
+    renderItemProps(null);
+  }
+  recalcCells();
+  toast('Импост удалён, разрыв в заполнении остался');
 }
 
 /** Переместить импост в новую позицию (абсолютные координаты схемы). */

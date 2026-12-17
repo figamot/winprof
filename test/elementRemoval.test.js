@@ -126,6 +126,32 @@ test('движок: раскладка и ручка удаляются по с�
   assert.equal(buildGeometry(s).handles[0]._removed, true, 'ручка удалена');
 });
 
+test('движок: импост с разрывом — деталь и накладка удалены, полости не слились', () => {
+  const s = twoPane();
+  const geo0 = buildGeometry(s);
+  const imp = geo0.imposts[0];
+  assert.ok(imp, 'импост есть');
+  const leaves0 = geo0.contours.map((c) => [Math.round(c.x1), Math.round(c.x2)]);
+  const onlayImp0 = geo0.onlays.filter((o) => o.kind === 'impost');
+  assert.ok(onlayImp0.length, 'у импоста есть накладка');
+
+  removeElements(s, [`impost:${imp.elm}`]);
+  const geo = buildGeometry(s);
+  assert.equal(geo.imposts[0]._removed, true, 'импост удалён');
+  assert.ok(geo.onlays.filter((o) => o.kind === 'impost').every((o) => o._removed),
+    'накладка импоста удалена вместе с ним');
+  // Главное отличие от структурного удаления: полости остаются разделёнными,
+  // между ними сохраняется полоса снятого импоста.
+  const leaves = geo.contours.map((c) => [Math.round(c.x1), Math.round(c.x2)]);
+  assert.deepEqual(leaves, leaves0, 'полости не смыкаются — разрыв остался');
+  assert.ok(leaves[0][1] < leaves[1][0], 'между стёклами есть зазор');
+  // Состав спецификации: импоста нет, заполнения на месте.
+  const a = adaptGeometry(geo, s);
+  assert.equal(a.mullions.length, 0, 'импост не считается в спецификации');
+  assert.equal(a.panels.length, 2, 'обе полости остались');
+  assert.ok(a.panels.every((p) => p.glazingAreaM2 > 0), 'заполнения не пропали');
+});
+
 // ─── Расчёт ──────────────────────────────────────────────────────────
 
 test('расчёт: удалённое стекло не даёт площади заполнения', () => {
@@ -229,6 +255,41 @@ test('интерфейс: пункт «Удалить …» есть для лю
   // логика (слияние полостей) важнее простого сокрытия.
   assert.match(body, /removeImpost\(imp\), 'trash'/, 'у импоста свой пункт');
   assert.match(body, /'Удалить ' \+ \(at\.elm_type \|\| 'профиль'\)\.toLowerCase\(\)/, 'у приставного профиля свой');
+});
+
+test('интерфейс: «Удалить импост (разрыв)» — отдельный пункт со своей иконкой', () => {
+  const at = APP.indexOf('function showContextMenu');
+  const body = APP.slice(at, at + 16000);
+  // Оба пункта рядом: обычное удаление (слияние полостей) и удаление с
+  // разрывом (полости остаются разделёнными).
+  assert.match(body, /'Удалить импост', \(\) => removeImpost\(imp\), 'trash'/, 'обычное удаление');
+  assert.match(body, /'Удалить импост \(разрыв\)', \(\) => removeImpostWithGap\(imp\), 'impost-gap-remove'/,
+    'удаление с разрывом');
+  const block = APP.slice(APP.indexOf('const MENU_ICON_PATHS = {'), APP.indexOf('const ICON_PATHS = {'));
+  const from = block.indexOf("'impost-gap-remove': {");
+  assert.ok(from > 0, 'иконка описана');
+  const entry = block.slice(from, block.indexOf('\n\n  //', from));
+  assert.match(entry, /remove: true/, 'режим удаления');
+  assert.match(entry, /<rect x="13\.5" y="4" width="5" height="24" class="mk-dash"\/>/,
+    'снятая стойка показана пунктиром');
+  assert.match(entry, /class="mk-red" stroke-width="1\.8"/, 'перечёркнута');
+  // Две полости по краям: разрыв между ними остаётся.
+  assert.match(entry, /<rect x="3" y="6" width="9" height="20"/, 'левая полость');
+  assert.match(entry, /<rect x="20" y="6" width="9" height="20"/, 'правая полость');
+});
+
+test('интерфейс: удаление импоста с разрывом идёт через движок', () => {
+  const fn = APP.slice(APP.indexOf('function removeImpostWithGap('));
+  const body = fn.slice(0, fn.indexOf('\n}\n') + 3);
+  assert.match(body, /pushHistory\(\)/, 'есть отмена');
+  assert.match(body, /removeElements\(schema, keys\)/, 'ключи уходят в движок');
+  assert.match(body, /impostRemovalKeys\(imp\)/, 'части разрезанного импоста — одна деталь');
+  assert.match(body, /recalcCells\(\)/, 'пересчёт');
+  assert.match(body, /разрыв в заполнении остался/, 'подсказка про разрыв');
+  const keys = APP.slice(APP.indexOf('function impostRemovalKeys('));
+  const kb = keys.slice(0, 900);
+  assert.match(kb, /imp\.splitOf \?\? imp\.elm/, 'корень цепочки частей');
+  assert.match(kb, /`impost:\$\{c\.elm\}`/, 'ключи частей');
 });
 
 test('интерфейс: возврат удалённых элементов — отдельным пунктом', () => {
