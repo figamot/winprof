@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=376';
-import { normalizeRule } from './cnnRules.js?v=376';
+import { api, money, el } from './lib.js?v=377';
+import { normalizeRule } from './cnnRules.js?v=377';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,15 +18,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=376';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=376';
+} from './schemaBuilder.js?v=377';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=377';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=376';
+} from './elementSpec.js?v=377';
 
 const state = {
   catalog: null,
@@ -5889,6 +5889,208 @@ function buildProduct() {
   };
 }
 
+// ─── База шаблонов ──────────────────────────────────────────────────
+//
+// Шаблон — сохранённое изделие целиком: схема, система, цвета и настройки
+// конструктива. Из конструктора его можно сохранить и потом вставить в новое
+// окно, не собирая заново. Полезная нагрузка — тот же объект изделия, что
+// уходит в заказ (`buildProduct`), поэтому шаблон и позиция заказа не
+// расходятся по составу полей.
+
+/** Название системы по id — для подписи шаблона в списке. */
+function templateSystemName(id) {
+  if (!id) return '';
+  const sys = (systemCache || []).find((s) => (s.id || s.ref) === id);
+  return sys?.name || id;
+}
+
+/** Короткая дата шаблона: 17.12.2026, 14:05. */
+function templateStamp(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const date = d.toLocaleDateString('ru-RU');
+  const time = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  return `${date}, ${time}`;
+}
+
+/** Сохранить текущее изделие как шаблон. */
+async function saveCurrentAsTemplate(name) {
+  const product = buildProduct();
+  const data = await api('/api/templates', {
+    method: 'POST',
+    body: { name, system: product.system, payload: product },
+  });
+  return data.template;
+}
+
+/**
+ * Вставить шаблон в текущее изделие.
+ *
+ * Заменяем схему целиком и возвращаем настройки, с которыми шаблон сохранили:
+ * систему, цвета, габарит/площадь, соединения углов и ширины профилей. Контекст
+ * заказа сохраняем: шаблон вставляют в то окно, которое сейчас собирают.
+ */
+async function applyTemplateToBuilder(tpl) {
+  const payload = tpl?.payload || {};
+  const schema = payload.schema;
+  if (!schema || !Array.isArray(schema.constructions) || !schema.constructions.length) {
+    toast('В шаблоне нет схемы изделия — вставить нечего', true);
+    return;
+  }
+  const sysId = payload.system || tpl.system || null;
+  if (sysId && sysId !== state.builder.systemApplied) {
+    try {
+      await applyBuilderSystem(sysId, { force: true });
+    } catch (e) {
+      toast(`Не удалось применить систему шаблона «${templateSystemName(sysId)}»: ${e.message}`, true);
+      return;
+    }
+  } else if (sysId) {
+    state.builder.systemRef = sysId;
+  }
+
+  // Схему клонируем: правка шаблона в конструкторе не должна менять шаблон.
+  const clone = JSON.parse(JSON.stringify(schema));
+  state.builder.schema = attachSchemaDefaults(clone);
+  state.builder.width = Math.round(clone.width ?? payload.width ?? tpl.width ?? 1400);
+  state.builder.height = Math.round(clone.height ?? payload.height ?? tpl.height ?? 1400);
+  state.builder.history = [];
+  state.builder.redoStack = [];
+  state.builder.selectedCnstr = null;
+  state.builder.selectedFillings = [];
+  state.builder.selectedItem = null;
+  if (payload.color) state.builder.colorRef = payload.color;
+
+  // Оформление изделия: шаблон хранит цвета снаружи и изнутри.
+  resetColors();
+  applyItemColors(payload.colors);
+  // Настройки, которые живут не в схеме, а в конструктиве системы. Их
+  // возвращаем из шаблона: иначе вставленное окно выглядело бы иначе, чем
+  // сохранённое.
+  if (payload.sizeOptions) setSizeOptions(payload.sizeOptions);
+  if (payload.cornerOptions) setCornerOptions(payload.cornerOptions);
+  if (payload.constructive) setConstructive(payload.constructive);
+
+  updateOrderBadge();
+  updateReadonlyUi();
+  switchTab('builder');
+  recalcCells();
+  renderConstructiveGrid();
+  renderVisualSettings();
+  renderColorSettings();
+  zoomFit();
+  toast(`Шаблон «${tpl.name}» вставлен — изделие можно сохранить в заказ`);
+}
+
+/** База шаблонов: список сохранённых изделий и сохранение текущего. */
+async function openTemplatesBase() {
+  const prev = document.getElementById('templates-modal');
+  if (prev) prev.remove();
+
+  const overlay = el('div', { id: 'templates-modal', class: 'pick-overlay' });
+  const box = el('div', { class: 'pick-box tpl-box' });
+  const head = el('div', { class: 'pick-head' },
+    el('span', { class: 'pick-title' }, 'База шаблонов'),
+    el('button', { class: 'pick-close', type: 'button', title: 'Закрыть' }, '×'));
+  const sub = el('div', { class: 'pick-sub' },
+    'Сохранённые изделия. Вставьте готовое окно в текущее или сохраните собранное как шаблон: '
+    + 'схема, система, цвета и настройки конструктива перейдут в него.');
+  const form = el('div', { class: 'tpl-form' });
+  const nameInp = el('input', {
+    class: 'pick-search tpl-name', type: 'text', placeholder: 'Название шаблона', autocomplete: 'off',
+  });
+  nameInp.value = state.builder.itemName
+    || `Окно ${Math.round(state.builder.width || 1400)}×${Math.round(state.builder.height || 1400)}`;
+  const saveBtn = el('button', { class: 'tpl-save', type: 'button' }, 'Сохранить как шаблон');
+  form.append(nameInp, saveBtn);
+  const list = el('div', { class: 'pick-list' });
+  box.append(head, sub, form, list);
+
+  const close = () => overlay.remove();
+  head.querySelector('.pick-close').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  document.addEventListener('keydown', function onEsc(e) {
+    if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onEsc); }
+  });
+
+  const renderList = async () => {
+    list.innerHTML = '';
+    list.append(el('div', { class: 'pick-empty' }, 'Загружаем шаблоны…'));
+    let templates;
+    try {
+      templates = (await api('/api/templates')).templates || [];
+    } catch (e) {
+      list.innerHTML = '';
+      list.append(el('div', { class: 'pick-empty' }, `Не удалось загрузить шаблоны: ${e.message}`));
+      return;
+    }
+    list.innerHTML = '';
+    if (!templates.length) {
+      list.append(el('div', { class: 'pick-empty' },
+        'Пока нет сохранённых шаблонов. Соберите окно и нажмите «Сохранить как шаблон».'));
+      return;
+    }
+    for (const t of templates) {
+      const meta = [
+        templateSystemName(t.system),
+        t.width && t.height ? `${t.width}×${t.height} мм` : '',
+        templateStamp(t.updatedAt),
+        t.createdBy ? `сохранил ${t.createdBy}` : '',
+      ].filter(Boolean).join(' · ');
+      const row = el('div', { class: 'tpl-row' },
+        el('div', { class: 'tpl-info' },
+          el('div', { class: 'pick-name' }, t.name),
+          el('div', { class: 'tpl-meta' }, meta)),
+        el('button', { class: 'tpl-insert', type: 'button', title: 'Вставить в текущее изделие' }, 'Вставить'),
+        el('button', { class: 'tpl-del', type: 'button', title: 'Удалить шаблон' }, '×'));
+      row.querySelector('.tpl-insert').addEventListener('click', async () => {
+        try {
+          const data = await api(`/api/templates/${encodeURIComponent(t.id)}`);
+          close();
+          await applyTemplateToBuilder(data.template);
+        } catch (e) {
+          toast(e.message, true);
+        }
+      });
+      row.querySelector('.tpl-del').addEventListener('click', async () => {
+        if (!confirm(`Удалить шаблон «${t.name}»?`)) return;
+        try {
+          await api(`/api/templates/${encodeURIComponent(t.id)}`, { method: 'DELETE' });
+          toast('Шаблон удалён');
+          await renderList();
+        } catch (e) {
+          toast(e.message, true);
+        }
+      });
+      list.append(row);
+    }
+  };
+
+  saveBtn.addEventListener('click', async () => {
+    const name = nameInp.value.trim();
+    if (!name) {
+      toast('Укажите название шаблона', true);
+      nameInp.focus();
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      const t = await saveCurrentAsTemplate(name);
+      toast(`Изделие сохранено как шаблон «${t.name}»`);
+      await renderList();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  overlay.append(box);
+  document.body.append(overlay);
+  await renderList();
+}
+
 // ─── Заказы ─────────────────────────────────────────────────────────
 
 /** Подпись текущего контекста в тулбаре: что именно правим. */
@@ -9827,6 +10029,9 @@ function bind() {
   // и прокручивается к ней из её же заголовка. Дублировать это в тулбаре
   // незачем, а место нужно инструментам.
   $('#tb-add-item')?.addEventListener('click', () => { addItemToOrder(); });
+  // База шаблонов: сохранённые изделия и сохранение текущего. Переход — из
+  // конструктора: шаблон вставляют в то окно, которое сейчас собирают.
+  $('#tb-templates')?.addEventListener('click', () => { openTemplatesBase(); });
   $('#tb-order-name')?.addEventListener('click', () => {
     // Клик по подписи открывает заказ, чтобы переключиться на другое окно
     const num = state.builder.orderNumber;

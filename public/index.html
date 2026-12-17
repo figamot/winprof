@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ОкнаПрофи — расчёт и заказ окон</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='4' width='24' height='24' fill='%23e8f0f9' stroke='%23233348' stroke-width='2'/><line x1='16' y1='4' x2='16' y2='28' stroke='%23233348' stroke-width='2'/></svg>">
-  <link rel="stylesheet" href="/style.css?v=376">
+  <link rel="stylesheet" href="/style.css?v=377">
 </head>
 <body>
   <header class="topbar">
@@ -106,6 +106,15 @@
         <div class="tb-group">
           <button class="tb-btn" id="tb-add-item" title="Добавить это изделие в текущий заказ">
             <span class="tb-ico">＋</span>
+          </button>
+        </div>
+        <div class="tb-sep"></div>
+        <!-- База шаблонов: сохранённые изделия. Вставить готовое окно в текущее
+             или сохранить собранное как шаблон для следующих заказов. -->
+        <div class="tb-group">
+          <button class="tb-btn tb-btn-text" id="tb-templates" title="База шаблонов: сохранить это изделие или вставить готовое">
+            <span class="tb-ico">▤</span>
+            <span class="tb-label">Шаблоны</span>
           </button>
         </div>
         <div class="tb-spacer"></div>
@@ -367,6 +376,6 @@
   </main>
 
   <div class="toast" id="toast" hidden></div>
-  <script type="module" src="/app.js?v=376"></script>
+  <script type="module" src="/app.js?v=377"></script>
 </body>
 </html>

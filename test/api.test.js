@@ -834,3 +834,122 @@ test('API: /api/catalog/db требует входа', async () => {
     assert.equal(res.status, 401);
   });
 });
+
+// ─── База шаблонов изделий ──────────────────────────────────────────
+
+/** Минимальная схема конструктора для шаблона. */
+function templatePayload(extra = {}) {
+  const schema = createSchema(1400, 1400);
+  splitContour(schema, 1, 'v', 700, { offset: 0, from: 0, to: 1400 });
+  toggleSash(schema, 2);
+  return {
+    system: 'pvx-70',
+    width: 1400,
+    height: 1400,
+    schema,
+    colors: { inside: { ref: 'wood-oak', hex: '#b98a54' }, outside: { ref: 'ral-7016', hex: '#383e42' } },
+    sizeOptions: { global: true },
+    cornerOptions: { cornerJointFrame: 45 },
+    constructive: { frame: 66, sash: 81, impost: 80, shtapik: 40 },
+    ...extra,
+  };
+}
+
+test('API: шаблон сохраняется и возвращается целиком', async () => {
+  await withServer(async (call) => {
+    const created = await call('POST', '/api/templates', { name: '  Окно 1400  ', system: 'pvx-70', payload: templatePayload() });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const t = created.json.template;
+    assert.equal(t.name, 'Окно 1400', 'название обрезано по краям');
+    assert.equal(t.system, 'pvx-70');
+    assert.equal(t.width, 1400);
+    assert.equal(t.height, 1400);
+    assert.ok(t.uid && /^[0-9a-f]{24}$/.test(t.uid), 'постоянная ссылка uid');
+    assert.equal(t.createdBy, 'admin', 'автор записи');
+    assert.ok(Array.isArray(t.payload.schema.constructions), 'схема вставлена в шаблон');
+
+    const list = await call('GET', '/api/templates');
+    assert.equal(list.status, 200);
+    assert.equal(list.json.templates.length, 1);
+    assert.equal(list.json.templates[0].name, 'Окно 1400');
+    assert.equal(list.json.templates[0].payload, undefined, 'в списке нет тяжёлой нагрузки');
+
+    const one = await call('GET', `/api/templates/${t.id}`);
+    assert.equal(one.status, 200);
+    assert.ok(one.json.template.payload.schema.constructions.length >= 2, 'схема с полостями');
+    assert.ok(one.json.template.payload.constructive.sash === 81, 'настройки конструктива в шаблоне');
+
+    // Ссылка по uid тоже работает — как у заказов и изделий.
+    const byUid = await call('GET', `/api/templates/${t.uid}`);
+    assert.equal(byUid.status, 200, 'по uid');
+    assert.equal(byUid.json.template.id, t.id);
+  });
+});
+
+test('API: шаблон не хранит свойства заказа', async () => {
+  await withServer(async (call) => {
+    const created = await call('POST', '/api/templates', {
+      name: 'Окно', payload: templatePayload({ name: 'Позиция заказа', discount: 5, markup: 10 }),
+    });
+    assert.equal(created.status, 201);
+    const payload = created.json.template.payload;
+    assert.equal(payload.name, undefined, 'имя позиции — свойство заказа');
+    assert.equal(payload.discount, undefined, 'скидка не переезжает в шаблон');
+    assert.equal(payload.markup, undefined, 'наценка тоже');
+  });
+});
+
+test('API: шаблон требует название и схему изделия', async () => {
+  await withServer(async (call) => {
+    const noName = await call('POST', '/api/templates', { name: '   ', payload: templatePayload() });
+    assert.equal(noName.status, 400);
+    assert.match(noName.json.error.message, /название/i);
+
+    const noSchema = await call('POST', '/api/templates', { name: 'Окно', payload: { width: 1400 } });
+    assert.equal(noSchema.status, 400);
+    assert.match(noSchema.json.error.message, /схем/i);
+  });
+});
+
+test('API: шаблон переименовывается и удаляется', async () => {
+  await withServer(async (call) => {
+    const created = await call('POST', '/api/templates', { name: 'Старое', payload: templatePayload() });
+    const id = created.json.template.id;
+    const renamed = await call('PUT', `/api/templates/${id}`, { name: 'Новое' });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.json.template.name, 'Новое');
+    assert.ok(renamed.json.template.payload.schema, 'схема осталась');
+
+    // Замена содержимого текущим изделием.
+    const updated = await call('PUT', `/api/templates/${id}`, {
+      payload: templatePayload({ width: 900, height: 2100, schema: (() => {
+        const sch = createSchema(900, 2100);
+        splitContour(sch, 1, 'h', 1000, { offset: 0, from: 0, to: 900 });
+        return sch;
+      })() }),
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.json.template.width, 900);
+    assert.equal(updated.json.template.height, 2100);
+
+    const del = await call('DELETE', `/api/templates/${id}`);
+    assert.equal(del.status, 200);
+    assert.equal(del.json.ok, true);
+    assert.equal((await call('GET', '/api/templates')).json.templates.length, 0);
+    assert.equal((await call('GET', `/api/templates/${id}`)).status, 404, 'удалённый шаблон не найден');
+  });
+});
+
+test('API: шаблоны — сохранение менеджеру, чтение любому вошедшему', async () => {
+  await withServer(async (call) => {
+    const asViewer = await call.loginAs(VIEWER.login, VIEWER.password);
+    assert.ok(asViewer.ok);
+    // Наблюдатель читает список, но сохранять шаблон не может.
+    assert.equal((await call('GET', '/api/templates')).status, 200);
+    const denied = await call('POST', '/api/templates', { name: 'Окно', payload: templatePayload() });
+    assert.equal(denied.status, 403, 'наблюдателю сохранение запрещено');
+
+    const anon = await fetch(`${call.base}/api/templates`);
+    assert.equal(anon.status, 401, 'без входа списка нет');
+  });
+});

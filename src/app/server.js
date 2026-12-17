@@ -61,6 +61,9 @@ import {
   copyConstructive, setSystemItems, setSystemFurniture,
   setFurnitureSystems, furnitureSystemIds,
 } from '../store/systems.js';
+import {
+  listTemplates, getTemplate, createTemplate, updateTemplate, deleteTemplate,
+} from '../store/templates.js';
 import { appVersion } from './version.js';
 import {
   exportOrderBundle, importOrderBundle,
@@ -2854,6 +2857,68 @@ export function createServer(db) {
           number: result.number,
           renamed: result.renamed,
         });
+      }
+
+      // ─── База шаблонов изделий ───
+      //
+      // Шаблон — сохранённое в конструкторе изделие: схема, система, цвета и
+      // настройки конструктива. Чтение — любому вошедшему (конструктор
+      // показывает список), сохранение и удаление — как и правка заказов,
+      // менеджеру: шаблон переиспользуют в работе.
+      if (method === 'GET' && path === '/api/templates') {
+        return json(res, 200, { ok: true, templates: listTemplates(db) });
+      }
+
+      if (method === 'POST' && path === '/api/templates') {
+        requireRole('manager');
+        const body = await readBody(req);
+        const r = createTemplate(db, {
+          name: body?.name,
+          system: body?.system,
+          payload: body?.payload,
+          actor: user.login,
+        });
+        if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+        writeAudit(db, {
+          actor: user.login, action: 'template.create', entity: 'templates', entityId: r.template.id,
+          details: { name: r.template.name, system: r.template.system, width: r.template.width, height: r.template.height },
+        });
+        return json(res, 201, { ok: true, template: r.template });
+      }
+
+      const tplMatch = /^\/api\/templates\/([^/]+)$/.exec(path);
+      if (tplMatch) {
+        const key = decodeURIComponent(tplMatch[1]);
+        const found = getTemplate(db, key);
+        if (!found) return fail(res, 404, 'not_found', 'шаблон не найден');
+
+        if (method === 'GET') {
+          return json(res, 200, { ok: true, template: found });
+        }
+        if (method === 'PUT') {
+          requireRole('manager');
+          const body = await readBody(req);
+          const r = updateTemplate(db, key, {
+            name: body?.name,
+            payload: body?.payload,
+          });
+          if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+          writeAudit(db, {
+            actor: user.login, action: 'template.update', entity: 'templates', entityId: found.id,
+            details: { name: r.template.name },
+          });
+          return json(res, 200, { ok: true, template: r.template });
+        }
+        if (method === 'DELETE') {
+          requireRole('manager');
+          const r = deleteTemplate(db, key);
+          if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+          writeAudit(db, {
+            actor: user.login, action: 'template.delete', entity: 'templates', entityId: found.id,
+            details: { name: found.name },
+          });
+          return json(res, 200, { ok: true, id: r.id });
+        }
       }
 
       // ─── Системы ───
