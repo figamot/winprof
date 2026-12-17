@@ -10,6 +10,10 @@
  * Раньше поле отвергало минус на уровне ввода (проверка стояла для всех
  * настроек конструктива, хотя отступы и зазоры издавна могут быть < 0).
  * Теперь минус запрещён только своим ширинам сторон, где 0 значит «как общая».
+ *
+ * Отступ задаётся по сторонам: «Верх», «Низ», «Справа», «Лево». Общий ключ
+ * sashGlassInset остался значением для старых систем — он подставляется в
+ * стороны, у которых своей величины нет.
  */
 
 import { test, beforeEach, afterEach } from 'node:test';
@@ -186,5 +190,133 @@ test('интерфейс: свои ширины сторон по-прежнем
   for (const key of ['shtapikInset', 'shtapikImpostInset', 'impostEdgeInset', 'impostMullionGap', 'onlayMullionEdge', 'impostGlassInset']) {
     assert.ok(APP.includes(`${key}: '`) && /можно <0|Отрицательное|отрицательн/i.test(
       APP.slice(APP.indexOf(`${key}: '`), APP.indexOf(`${key}: '`) + 260)), `поле ${key} по-прежнему допускает минус`);
+  }
+});
+
+// ─── Стороны створки отдельно ────────────────────────────────────────
+
+test('настройка: отступ стекла в створке задаётся по сторонам', () => {
+  // По умолчанию все стороны одинаковы — прежнее поведение.
+  for (const key of ['sashGlassInsetTop', 'sashGlassInsetBottom', 'sashGlassInsetRight', 'sashGlassInsetLeft']) {
+    assert.equal(PROFILE_WIDTHS[key], 109, `${key} по умолчанию 109`);
+  }
+  // Общий отступ — значение для старых систем: он подставляется во все стороны.
+  setConstructive({ sashGlassInset: -10 });
+  for (const key of ['sashGlassInsetTop', 'sashGlassInsetBottom', 'sashGlassInsetRight', 'sashGlassInsetLeft']) {
+    assert.equal(PROFILE_WIDTHS[key], -10, `${key} унаследовал общий отступ`);
+  }
+});
+
+test('геометрия: у каждой стороны створки свой отступ стекла', () => {
+  setConstructive({
+    sashGlassInsetTop: 20, sashGlassInsetBottom: 30,
+    sashGlassInsetRight: 40, sashGlassInsetLeft: 50,
+  });
+  const s = schemaWithSash();
+  const leaf = buildGeometry(s).contours.find((c) => c.kind === 5);
+  const g = buildGeometry(s).glasses.find((x) => x.kind === 5);
+  assert.equal(g.x1, leaf.x1 + 50, 'слева 50 мм');
+  assert.equal(g.x2, leaf.x2 - 40, 'справа 40 мм');
+  assert.equal(g.y1, leaf.y1 + 30, 'снизу 30 мм');
+  assert.equal(g.y2, leaf.y2 - 20, 'сверху 20 мм');
+});
+
+test('геометрия: сторона створки принимает минус независимо от остальных', () => {
+  setConstructive({
+    sashGlassInsetTop: 109, sashGlassInsetBottom: 109,
+    sashGlassInsetRight: 109, sashGlassInsetLeft: -15,
+  });
+  const s = schemaWithSash();
+  const leaf = buildGeometry(s).contours.find((c) => c.kind === 5);
+  const g = buildGeometry(s).glasses.find((x) => x.kind === 5);
+  assert.equal(g.x1, leaf.x1 - 15, 'левое стекло вышло за контур на 15 мм');
+  assert.equal(g.x2, leaf.x2 - 109, 'правая сторона осталась прежней');
+  assert.equal(g.y1, leaf.y1 + 109, 'низ остался прежним');
+  assert.equal(g.y2, leaf.y2 - 109, 'верх остался прежним');
+});
+
+test('геометрия: общий отступ не перебивает свою сторону', () => {
+  setConstructive({ sashGlassInset: 30, sashGlassInsetTop: -5 });
+  assert.equal(PROFILE_WIDTHS.sashGlassInsetTop, -5, 'своя сторона осталась');
+  assert.equal(PROFILE_WIDTHS.sashGlassInsetBottom, 30, 'остальные взяли общий');
+  const s = schemaWithSash();
+  const leaf = buildGeometry(s).contours.find((c) => c.kind === 5);
+  const g = buildGeometry(s).glasses.find((x) => x.kind === 5);
+  assert.equal(g.y2, leaf.y2 + 5, 'верх с минусом');
+  assert.equal(g.x1, leaf.x1 + 30, 'лево по общему');
+});
+
+test('спецификация: площадь стекла считается по сторонам отдельно', () => {
+  const s = schemaWithSash();
+  const base = glazingLine(s);
+  assert.equal(base.line.qty, 0.941, 'по умолчанию все стороны 109: 970×970');
+
+  setConstructive({
+    sashGlassInsetTop: 20, sashGlassInsetBottom: 30,
+    sashGlassInsetRight: 40, sashGlassInsetLeft: -10,
+  });
+  const own = glazingLine(s);
+  // Створка 1188×1188: ширина 1188 +10 −40 = 1158, высота 1188 −30 −20 = 1138.
+  assert.equal(own.line.qty, 1.318, '1158×1138 = 1,318 м²');
+  assert.ok(own.line.sum > base.line.sum, 'сумма выросла вместе с площадью');
+  // Элемент спецификации (правила материалов) меряет ту же площадь.
+  const els = collectSpecElements(buildGeometry(s), { hardware: [] }, s)
+    .filter((e) => e.elm_type === 'Заполнение');
+  const el = els.find((e) => e.measure && e.measure.areaM2);
+  assert.ok(Math.abs(el.measure.areaM2 - 1.317804) < 1e-6, 'площадь элемента — 1158×1138');
+});
+
+test('база: отступы сторон сохраняются и читаются обратно по отдельности', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const sid = defaultSystemId(db);
+    saveConstructive(db, sid, {
+      values: {
+        sashGlassInset: 68,
+        sashGlassInsetTop: -12, sashGlassInsetBottom: 20,
+        sashGlassInsetRight: 0, sashGlassInsetLeft: 45,
+      },
+    });
+    resetConstructive();
+    applyConstructiveFromDb(db, undefined, sid);
+    assert.equal(PROFILE_WIDTHS.sashGlassInsetTop, -12);
+    assert.equal(PROFILE_WIDTHS.sashGlassInsetBottom, 20);
+    assert.equal(PROFILE_WIDTHS.sashGlassInsetRight, 0);
+    assert.equal(PROFILE_WIDTHS.sashGlassInsetLeft, 45);
+    const s = schemaWithSash();
+    const leaf = buildGeometry(s).contours.find((c) => c.kind === 5);
+    const g = buildGeometry(s).glasses.find((x) => x.kind === 5);
+    assert.equal(g.x1, leaf.x1 + 45, 'лево 45');
+    assert.equal(g.x2, leaf.x2, 'право 0 — стекло вровень');
+    assert.equal(g.y1, leaf.y1 + 20, 'низ 20');
+    assert.equal(g.y2, leaf.y2 + 12, 'верх −12');
+  } finally {
+    db.close();
+    resetConstructive();
+  }
+});
+
+test('интерфейс: четыре поля отступа стекла в створке — Верх, Низ, Справа, Лево', () => {
+  assert.ok(APP.includes("sashGlassInsetTop: 'Отступ стекла в створке: Верх, мм (можно <0)'"), 'поле «Верх»');
+  assert.ok(APP.includes("sashGlassInsetBottom: 'Отступ стекла в створке: Низ, мм (можно <0)'"), 'поле «Низ»');
+  assert.ok(APP.includes("sashGlassInsetRight: 'Отступ стекла в створке: Справа, мм (можно <0)'"), 'поле «Справа»');
+  assert.ok(APP.includes("sashGlassInsetLeft: 'Отступ стекла в створке: Лево, мм (можно <0)'"), 'поле «Лево»');
+  const group = APP.slice(APP.indexOf("{ key: 'glazing'"), APP.indexOf("},", APP.indexOf("{ key: 'glazing'")));
+  for (const key of ['sashGlassInsetTop', 'sashGlassInsetBottom', 'sashGlassInsetRight', 'sashGlassInsetLeft']) {
+    assert.ok(group.includes(`'${key}'`), `поле ${key} в разделе «Заполнение»`);
+  }
+  // Старый общий ключ в панель не выводится: иначе было бы два способа
+  // задать один и тот же размер.
+  assert.match(APP, /HIDDEN_CONSTRUCTIVE_KEYS = new Set\(\['sashGlassInset'\]\)/);
+  assert.doesNotMatch(group, /'sashGlassInset'/, 'общий ключ не попал в раздел');
+});
+
+test('интерфейс: подсказки объясняют стороны и минус', () => {
+  for (const key of ['sashGlassInsetTop', 'sashGlassInsetBottom', 'sashGlassInsetRight', 'sashGlassInsetLeft']) {
+    const at = APP.indexOf(`${key}: 'Отступ стекла от `);
+    assert.ok(at > 0, `подсказка ${key}`);
+    const hint = APP.slice(at, at + 260);
+    assert.match(hint, /Отрицательное значение/, `подсказка ${key} про минус`);
+    assert.match(hint, /отдельно от остальных/, `подсказка ${key} про отдельную сторону`);
   }
 });

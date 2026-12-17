@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=368';
-import { normalizeRule } from './cnnRules.js?v=368';
+import { api, money, el } from './lib.js?v=369';
+import { normalizeRule } from './cnnRules.js?v=369';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -17,15 +17,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=368';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=368';
+} from './schemaBuilder.js?v=369';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=369';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=368';
+} from './elementSpec.js?v=369';
 
 const state = {
   catalog: null,
@@ -668,6 +668,10 @@ const CONSTRUCTIVE_LABELS = {
   shtapikImpostInset: 'Штапик: отступ от импоста, мм (можно <0)',
   glazingGap: 'Зазор рама–створка',
   sashGlassInset: 'Отступ стекла в створке, мм (можно <0)',
+  sashGlassInsetTop: 'Отступ стекла в створке: Верх, мм (можно <0)',
+  sashGlassInsetBottom: 'Отступ стекла в створке: Низ, мм (можно <0)',
+  sashGlassInsetRight: 'Отступ стекла в створке: Справа, мм (можно <0)',
+  sashGlassInsetLeft: 'Отступ стекла в створке: Лево, мм (можно <0)',
   fixedGlassInset: 'Отступ стекла в глухом контуре, мм',
   impostGlassInset: 'Стеклопакет: доп. отступ от импоста, мм (можно <0)',
   onlayOffset: 'Накладка: отступ от габарита рамы',
@@ -696,10 +700,23 @@ const CONSTRUCTIVE_GROUPS = [
   ] },
   { key: 'impost', title: 'Импост', keys: ['impost', 'impostEdgeInset', 'impostMullionGap'] },
   { key: 'shtapik', title: 'Штапик', keys: ['shtapik', 'shtapikInset', 'shtapikImpostInset'] },
-  { key: 'glazing', title: 'Заполнение (стеклопакет)', keys: ['sashGlassInset', 'fixedGlassInset', 'impostGlassInset'] },
+  { key: 'glazing', title: 'Заполнение (стеклопакет)', keys: [
+    'sashGlassInsetTop', 'sashGlassInsetBottom', 'sashGlassInsetRight', 'sashGlassInsetLeft',
+    'fixedGlassInset', 'impostGlassInset',
+  ] },
   { key: 'onlay', title: 'Накладки', keys: ['onlayFrame', 'onlaySash', 'onlayOffset', 'sashOnlayInset',
     'onlayMullionWidth', 'onlayMullionEdge', 'onlayMullionGap'] },
 ];
+
+/**
+ * Ключи, которые больше не показываются в панели, но остаются в движке.
+ *
+ * `sashGlassInset` — прежний общий отступ стекла в створке. Теперь верх,
+ * низ, право и лево настраиваются отдельно, а общее значение осталось для
+ * старых систем и для сторон без своей величины. В панель его не выводим,
+ * чтобы не было двух способов задать одно и то же.
+ */
+const HIDDEN_CONSTRUCTIVE_KEYS = new Set(['sashGlassInset']);
 
 /**
  * Поля своих ширин сторон: сторона → общая ширина, которая подставляется,
@@ -750,6 +767,14 @@ const CONSTRUCTIVE_HINTS = {
   sashGlassInset: 'Отступ стекла от края контура створки. Отрицательное значение — стекло заходит под профиль створки: '
     + 'стеклопакет получается больше полости, его размер и площадь в спецификации считаются по фактическому стеклу. '
     + 'Ноль — стекло вровень с контуром створки.',
+  sashGlassInsetTop: 'Отступ стекла от верхней кромки контура створки, мм. Отрицательное значение — стекло заходит '
+    + 'под профиль створки (стеклопакет больше полости); ноль — стекло вровень с контуром. Сторона задаётся отдельно от остальных.',
+  sashGlassInsetBottom: 'Отступ стекла от нижней кромки контура створки, мм. Отрицательное значение — стекло заходит '
+    + 'под профиль створки; ноль — вровень с контуром. Сторона задаётся отдельно от остальных.',
+  sashGlassInsetRight: 'Отступ стекла от правой кромки контура створки, мм. Отрицательное значение — стекло заходит '
+    + 'под профиль створки; ноль — вровень с контуром. Сторона задаётся отдельно от остальных.',
+  sashGlassInsetLeft: 'Отступ стекла от левой кромки контура створки, мм. Отрицательное значение — стекло заходит '
+    + 'под профиль створки; ноль — вровень с контуром. Сторона задаётся отдельно от остальных.',
   fixedGlassInset: 'Отступ стекла от края глухого контура. Отрицательное значение — стекло заходит под профиль рамы '
     + '(стеклопакет больше полости). Ноль — стекло вровень с контуром.',
   impostGlassInset: 'Добавка к отступу стекла только на тех сторонах полости, которые примыкают к импосту. '
@@ -769,7 +794,7 @@ function renderConstructiveGrid() {
   // чтобы новое поле в CONSTRUCTIVE_DEFAULTS не потерялось.
   const shown = new Set(CONSTRUCTIVE_GROUPS.flatMap((g) => g.keys));
   const groups = [...CONSTRUCTIVE_GROUPS];
-  const rest = Object.keys(CONSTRUCTIVE_DEFAULTS).filter((k) => !shown.has(k));
+  const rest = Object.keys(CONSTRUCTIVE_DEFAULTS).filter((k) => !shown.has(k) && !HIDDEN_CONSTRUCTIVE_KEYS.has(k));
   if (rest.length) groups.push({ key: 'other', title: 'Прочее', keys: rest });
 
   const addField = (key) => {
@@ -1299,7 +1324,7 @@ function constructiveLabelGroups() {
     ],
   }));
   const shown = new Set(CONSTRUCTIVE_GROUPS.flatMap((g) => g.keys));
-  const rest = Object.keys(CONSTRUCTIVE_DEFAULTS).filter((k) => !shown.has(k));
+  const rest = Object.keys(CONSTRUCTIVE_DEFAULTS).filter((k) => !shown.has(k) && !HIDDEN_CONSTRUCTIVE_KEYS.has(k));
   if (rest.length) {
     groups.push({ key: 'other', title: 'Прочее', items: rest.map((k) => [k, CONSTRUCTIVE_LABELS[k] ?? k]) });
   }

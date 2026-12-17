@@ -34,7 +34,18 @@ export const CONSTRUCTIVE_DEFAULTS = {
   // импосте. По умолчанию 0 — штапик вплотную к кромке, как раньше.
   shtapikImpostInset: 0,
   glazingGap: 28,   // зазор между рамой и створкой
-  sashGlassInset: 109, // отступ стекла от края контура створки
+  // Отступ стекла от края контура створки, мм (может быть <0 — стекло заходит
+  // под профиль). Один и тот же для всех сторон — прежнее поведение и общее
+  // значение для старых систем, у которых стороны ещё не заданы.
+  sashGlassInset: 109,
+  // Отступ стекла в створке по сторонам, мм (может быть <0). Верх, низ, право
+  // и лево настраиваются отдельно: стеклопакет можно сместить в полости, а не
+  // только уменьшить со всех сторон одинаково. Если стороны не заданы, они
+  // берут значение sashGlassInset (см. setConstructive).
+  sashGlassInsetTop: 109,
+  sashGlassInsetBottom: 109,
+  sashGlassInsetRight: 109,
+  sashGlassInsetLeft: 109,
   fixedGlassInset: 40, // отступ стекла от края глухого контура
   // Дополнительный отступ стеклопакета от импоста (мм, может быть <0).
   // Складывается с базовым отступом (sashGlassInset / fixedGlassInset) только
@@ -61,18 +72,44 @@ export const CONSTRUCTIVE_DEFAULTS = {
   sashOnlayInset: 0, // отступ накладки створки от контура створки (мм)
 };
 
+/**
+ * Ключи отступа стекла в створке по сторонам.
+ *
+ * `left` — левая сторона створки, `top` — верх, `right` — правая, `bottom` —
+ * низ. Общий `sashGlassInset` остаётся значением для старых систем и для тех
+ * сторон, у которых своя величина не задана.
+ */
+export const SASH_GLASS_INSET_KEYS = {
+  top: 'sashGlassInsetTop',
+  bottom: 'sashGlassInsetBottom',
+  right: 'sashGlassInsetRight',
+  left: 'sashGlassInsetLeft',
+};
+
 /** Активные размеры конструктива (мм). Меняются с холста, см. setConstructive. */
 export const PROFILE_WIDTHS = { ...CONSTRUCTIVE_DEFAULTS };
 
 /**
- * Переопределить размеры конструктива (мм). Нечисловые и отрицательные значения
- * игнорируются. Возвращает итоговый набор.
+ * Переопределить размеры конструктива (мм). Нечисловые значения игнорируются.
+ * Возвращает итоговый набор.
  */
 export function setConstructive(values = {}) {
-  for (const [k, v] of Object.entries(values)) {
+  const v = values || {};
+  for (const [k, value] of Object.entries(v)) {
     if (!(k in CONSTRUCTIVE_DEFAULTS)) continue;
-    const n = Number(v);
+    const n = Number(value);
     if (Number.isFinite(n)) PROFILE_WIDTHS[k] = n;
+  }
+  // Старые системы хранят один общий отступ стекла в створке — стороны у них
+  // ещё не заданы. Если пришёл только `sashGlassInset`, подставляем его во все
+  // стороны: иначе они остались бы с дефолтными 109 и стеклопакет изменил бы
+  // размер после обновления. Заданные стороны не трогаем.
+  if (Object.prototype.hasOwnProperty.call(v, 'sashGlassInset')) {
+    for (const key of Object.values(SASH_GLASS_INSET_KEYS)) {
+      if (!Object.prototype.hasOwnProperty.call(v, key)) {
+        PROFILE_WIDTHS[key] = PROFILE_WIDTHS.sashGlassInset;
+      }
+    }
   }
   return { ...PROFILE_WIDTHS };
 }
@@ -1599,9 +1636,18 @@ export function profileRing(schema, contour, rect, opts = {}) {
  *   На этих сторонах к базовому отступу добавляется impostGlassInset.
  */
 export function glazingRect(contour, rect, sides) {
-  const base = contour.kind === KIND_SASH
-    ? PROFILE_WIDTHS.sashGlassInset
-    : PROFILE_WIDTHS.fixedGlassInset;
+  const isSash = contour.kind === KIND_SASH;
+  // Отступ стекла в створке задаётся по сторонам отдельно. Общий
+  // `sashGlassInset` — значение для сторон, у которых своя величина не задана
+  // (и для старых систем, где сторон ещё не было).
+  const sashBase = Number(PROFILE_WIDTHS.sashGlassInset);
+  const sashInset = (sideKey) => {
+    const own = Number(PROFILE_WIDTHS[sideKey]);
+    return Number.isFinite(own) ? own : (Number.isFinite(sashBase) ? sashBase : 0);
+  };
+  const insetOf = (side) => (isSash
+    ? sashInset(SASH_GLASS_INSET_KEYS[side])
+    : PROFILE_WIDTHS.fixedGlassInset);
   // Отступ стеклопакета от импоста: настраивается отдельно от отступа от рамы.
   // Применяется только к сторонам, которые реально примыкают к импосту.
   const extra = PROFILE_WIDTHS.impostGlassInset ?? 0;
@@ -1615,10 +1661,10 @@ export function glazingRect(contour, rect, sides) {
     const max = (size - MIN_GLASS) / 2;
     return max > 0 ? Math.min(inset, max) : Math.max(0, size / 2 - MIN_GLASS / 2);
   };
-  const insetLeft = fit(base + (sd.left ? extra : 0), x2 - x1);
-  const insetRight = fit(base + (sd.right ? extra : 0), x2 - x1);
-  const insetBottom = fit(base + (sd.bottom ? extra : 0), y2 - y1);
-  const insetTop = fit(base + (sd.top ? extra : 0), y2 - y1);
+  const insetLeft = fit(insetOf('left') + (sd.left ? extra : 0), x2 - x1);
+  const insetRight = fit(insetOf('right') + (sd.right ? extra : 0), x2 - x1);
+  const insetBottom = fit(insetOf('bottom') + (sd.bottom ? extra : 0), y2 - y1);
+  const insetTop = fit(insetOf('top') + (sd.top ? extra : 0), y2 - y1);
   return {
     cnstr: contour.cnstr,
     elm_type: 'Стекло',
