@@ -3,8 +3,9 @@
  *
  * В «Конструктиве» у каждой стороны рамы и створки может быть своя ширина
  * профиля (мм): Рама Лев/Верх/Прав/Низ, Створка Лев/Верх/Прав/Низ. Пустое
- * поле (0 в настройках) — «как общая»: сторона берёт ширину общего профиля
- * рамы или створки.
+ * поле («как общая», null в настройках) — сторона берёт ширину общего профиля
+ * рамы или створки; явный 0 — этой стороны нет (полоса не рисуется, материал
+ * не входит в спецификацию).
  *
  * Своя ширина меняет полосу кольца на эскизе и в хотзонах, отступ полости с
  * этой стороны и — при обрезке по углу — длину встречных деталей.
@@ -72,7 +73,9 @@ test('настройки: своя ширина стороны объявлен�
   for (const key of ['frameLeft', 'frameTop', 'frameRight', 'frameBottom',
     'sashLeft', 'sashTop', 'sashRight', 'sashBottom']) {
     assert.ok(key in CONSTRUCTIVE_DEFAULTS, `${key} объявлен`);
-    assert.equal(CONSTRUCTIVE_DEFAULTS[key], 0, `${key}: 0 — как общая`);
+    // Пусто (null) — «как общая». Явный 0 — «стороны нет», поэтому значением
+    // по умолчанию он быть не может.
+    assert.equal(CONSTRUCTIVE_DEFAULTS[key], null, `${key}: null — как общая`);
   }
   assert.deepEqual(sideWidths('frame'), { left: 78, top: 78, right: 78, bottom: 78 });
   assert.deepEqual(sideWidths('sash'), { left: 81, top: 81, right: 81, bottom: 81 });
@@ -85,10 +88,15 @@ test('настройки: своя ширина стороны подменяе�
   // Своя ширина не меняет общую: другие стороны и другие окна остаются прежними.
   assert.equal(PROFILE_WIDTHS.frame, 78);
   assert.equal(PROFILE_WIDTHS.sash, 81);
-  // Нулевая и отрицательная — «как общая», а не нулевая полоса.
-  setConstructive({ frameRight: 0, sashTop: -5 });
+  // Пусто (null) — «как общая»; ноль — стороны нет; отрицательная ширина
+  // не имеет смысла и не превращает сторону в «общую».
+  setConstructive({ frameRight: null, sashTop: null });
   assert.deepEqual(sideWidths('frame'), { left: 78, top: 78, right: 78, bottom: 78 });
   assert.deepEqual(sideWidths('sash'), { left: 81, top: 81, right: 81, bottom: 81 });
+  setConstructive({ frameRight: 0, sashTop: 90 });
+  assert.deepEqual(sideWidths('frame'), { left: 78, top: 78, right: 0, bottom: 78 });
+  assert.deepEqual(sideWidths('sash'), { left: 81, top: 90, right: 81, bottom: 81 });
+  setConstructive({ frameRight: 100, sashTop: null });
 });
 
 // ─── Геометрия ───────────────────────────────────────────────────────
@@ -251,10 +259,11 @@ test('интерфейс: поля своих ширин есть в разде�
 test('интерфейс: пустое поле — «как общая», в placeholder видна общая ширина', () => {
   const body = APP.slice(APP.indexOf('const addField = (key) => {'), APP.indexOf('const addOnlaysCheck'));
   assert.match(body, /SIDE_WIDTH_FIELDS\[key\]/, 'своя сторона определяется по карте');
-  assert.match(body, /const shown = sideBase \? \(raw > 0 \? String\(raw\) : ''\)/, '0 показывается пустым');
+  assert.match(body, /const shown = sideBase \? \(raw == null \? '' : String\(raw\)\)/, 'пусто показывается пустым');
   assert.match(body, /placeholder: String\(Math\.round\(Number\(PROFILE_WIDTHS\[sideBase\]\) \|\| 0\)\)/,
     'в подсказке — общая ширина стороны');
-  assert.match(body, /inp\.value\.trim\(\) === '' \? 0 : Number\(inp\.value\)/, 'пустое значение — 0');
+  assert.match(body, /const empty = inp\.value\.trim\(\) === '';/, 'пустое поле распознаётся');
+  assert.match(body, /const v = empty \? null : Number\(inp\.value\);/, 'пустое значение — «как общая»');
   assert.match(body, /setConstructive\(\{ \[key\]: v \}\)/, 'пишется в настройки конструктива');
   assert.match(body, /other\.placeholder = String\(base\)/, 'общая ширина обновляет подсказки сторон');
   assert.ok(APP.includes('frameLeft: \'frame\''), 'стороны рамы наследуют frame');

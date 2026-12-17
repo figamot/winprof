@@ -18,14 +18,18 @@ import { pickRuleDetailed } from './cnnRules.js';
 export const CONSTRUCTIVE_DEFAULTS = {
   frame: 78,        // профиль рамы (дерево-алюминий)
   frameInner: 68,   // внутренняя часть
-  // Свои ширины сторон рамы и створки (мм). 0 — «как общая» (frame / sash):
-  // тогда сторона берёт ширину общего профиля. Нужны, когда верх, низ или
+  // Свои ширины сторон рамы и створки (мм). `null` — «как общая» (frame /
+  // sash): сторона берёт ширину общего профиля. Нужны, когда верх, низ или
   // боковины пилятся из профиля другой ширины (например, нижняя рама шире).
   // Своя ширина стороны меняет полосу кольца на эскизе, отступ полости с этой
   // стороны и длину встречных деталей при обрезке по углу.
-  frameLeft: 0, frameTop: 0, frameRight: 0, frameBottom: 0,
+  //
+  // Ноль — это не «как общая», а «этой стороны нет»: полоса не рисуется, а
+  // материал не входит в спецификацию. Поэтому «пусто» и «0» различаются:
+  // пустое поле хранится как null, явный ноль — как 0.
+  frameLeft: null, frameTop: null, frameRight: null, frameBottom: null,
   sash: 81,         // профиль створки
-  sashLeft: 0, sashTop: 0, sashRight: 0, sashBottom: 0,
+  sashLeft: null, sashTop: null, sashRight: null, sashBottom: null,
   impost: 118,      // импост дерево-алюминий
   shtapik: 45,      // штапик: ширина профиля (мм)
   shtapikInset: 0,  // штапик: отступ от внутреннего края рамы до внешнего края штапика (мм, может быть <0)
@@ -97,6 +101,13 @@ export function setConstructive(values = {}) {
   const v = values || {};
   for (const [k, value] of Object.entries(v)) {
     if (!(k in CONSTRUCTIVE_DEFAULTS)) continue;
+    // Пустое значение — «как общая ширина»: возвращаем значение по умолчанию
+    // (у своих ширин сторон это null). Явный 0 остаётся нулём и означает,
+    // что элемента нет.
+    if (value === null || value === undefined || value === '') {
+      PROFILE_WIDTHS[k] = CONSTRUCTIVE_DEFAULTS[k];
+      continue;
+    }
     const n = Number(value);
     if (Number.isFinite(n)) PROFILE_WIDTHS[k] = n;
   }
@@ -114,7 +125,7 @@ export function setConstructive(values = {}) {
   return { ...PROFILE_WIDTHS };
 }
 
-/** Ключи своих ширин сторон рамы и створки. 0 — общая ширина (frame/sash). */
+/** Ключи своих ширин сторон рамы и створки. `null` — общая ширина (frame/sash). */
 export const SIDE_WIDTH_KEYS = {
   frame: { left: 'frameLeft', top: 'frameTop', right: 'frameRight', bottom: 'frameBottom' },
   sash: { left: 'sashLeft', top: 'sashTop', right: 'sashRight', bottom: 'sashBottom' },
@@ -123,8 +134,8 @@ export const SIDE_WIDTH_KEYS = {
 /**
  * Ширины сторон кольца рамы или створки, мм.
  *
- * У стороны может быть своя ширина (0 — «как общая»). Углы: `left` —
- * Рама/Створка Лев, `top` — Верх, `right` — Прав, `bottom` — Низ.
+ * У стороны может быть своя ширина: `null` — «как общая», 0 — стороны нет.
+ * Углы: `left` — Рама/Створка Лев, `top` — Верх, `right` — Прав, `bottom` — Низ.
  *
  * @param {'frame'|'sash'} kind
  * @returns {{left:number, top:number, right:number, bottom:number}}
@@ -134,8 +145,12 @@ export function sideWidths(kind) {
   const base = Math.max(0, Number(isSash ? PROFILE_WIDTHS.sash : PROFILE_WIDTHS.frame) || 0);
   const keys = SIDE_WIDTH_KEYS[isSash ? 'sash' : 'frame'];
   const pick = (key) => {
-    const v = Number(PROFILE_WIDTHS[key]);
-    return Number.isFinite(v) && v > 0 ? v : base;
+    const v = PROFILE_WIDTHS[key];
+    // Пусто — «как общая». Явный 0 — стороны нет: полоса шириной 0 не
+    // рисуется, а её материал не считается.
+    if (v === null || v === undefined) return base;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, n) : base;
   };
   return {
     left: pick(keys.left),

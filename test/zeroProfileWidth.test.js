@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 
 import {
   createSchema, splitContour, toggleSash, buildGeometry,
-  setConstructive, resetConstructive, CONSTRUCTIVE_DEFAULTS, PROFILE_WIDTHS,
+  setConstructive, resetConstructive, CONSTRUCTIVE_DEFAULTS, PROFILE_WIDTHS, sideWidths,
 } from '../src/core/schemaBuilder.js';
 import { adaptGeometry } from '../src/app/server.js';
 import { buildSpecification } from '../src/core/specification.js';
@@ -94,6 +94,45 @@ test('рама: своя ширина стороны важнее нулевой
   assert.equal(alive[0].pos, 'Лев', 'это левая сторона');
   assert.equal(a.frame.perimeter, 1400, 'в периметре только она');
   assert.ok(names.includes('Профиль рамы'), 'материал рамы остался для живой стороны');
+});
+
+// ─── Свои ширины сторон ──────────────────────────────────────────────
+
+test('сторона: пусто — как общая, ноль — стороны нет', () => {
+  // По умолчанию сторона не задана — берёт общую ширину.
+  assert.deepEqual(sideWidths('frame'), { left: 66, top: 66, right: 66, bottom: 66 });
+  assert.deepEqual(sideWidths('sash'), { left: 81, top: 81, right: 81, bottom: 81 });
+  assert.equal(CONSTRUCTIVE_DEFAULTS.frameLeft, null, 'по умолчанию — «как общая»');
+  assert.equal(CONSTRUCTIVE_DEFAULTS.sashLeft, null);
+
+  // Явный ноль — этой стороны нет, остальные остаются общими.
+  setConstructive({ frameLeft: 0, sashTop: 0 });
+  assert.deepEqual(sideWidths('frame'), { left: 0, top: 66, right: 66, bottom: 66 });
+  assert.deepEqual(sideWidths('sash'), { left: 81, top: 0, right: 81, bottom: 81 });
+
+  // Пустое значение (null) возвращает «как общая» — это не ноль.
+  setConstructive({ frameLeft: null, sashTop: '' });
+  assert.deepEqual(sideWidths('frame'), { left: 66, top: 66, right: 66, bottom: 66 });
+  assert.deepEqual(sideWidths('sash'), { left: 81, top: 81, right: 81, bottom: 81 });
+});
+
+test('сторона: ноль убирает её полосу и её долю материалов', () => {
+  const s = windowSchema();
+  resetConstructive();
+  setConstructive({ ...CONSTRUCTIVE_DEFAULTS, ...BASE, frameLeft: 0, sashBottom: 0 });
+  const geo = buildGeometry(s);
+  const frame = geo.profiles.filter((p) => p.elm_type === 'Рама');
+  const sash = geo.profiles.filter((p) => p.elm_type === 'Створка');
+  assert.ok(frame.find((p) => p.pos === 'Лев')._removed, 'левая сторона рамы отсутствует');
+  assert.ok(frame.filter((p) => p.pos !== 'Лев').every((p) => !p._removed), 'остальные стороны рамы целы');
+  assert.ok(sash.find((p) => p.pos === 'Низ')._removed, 'нижняя сторона створки отсутствует');
+  assert.ok(sash.filter((p) => p.pos !== 'Низ').every((p) => !p._removed), 'остальные стороны створки целы');
+  // Материалы считаются по живым сторонам: периметр рамы меньше полного.
+  const a = adaptGeometry(geo, s);
+  assert.ok(a.frame.perimeter > 0 && a.frame.perimeter < 5600, 'периметр рамы меньше полного');
+  // Накладка отсутствующей стороны рамы тоже скрыта.
+  const frameOnlayLeft = geo.onlays.find((o) => o.kind === 'frame' && o.pos === 'Лев');
+  assert.ok(frameOnlayLeft && frameOnlayLeft._removed, 'накладка левой стороны скрыта');
 });
 
 // ─── Створка ─────────────────────────────────────────────────────────
@@ -197,6 +236,11 @@ test('интерфейс: подсказки объясняют, что 0 уби
     assert.match(hint, /Ноль —/, `${key}: сказано про ноль`);
     assert.match(hint, /не входит в спецификацию/, `${key}: сказано про спецификацию`);
   }
+  const side = APP.indexOf("frameLeft: 'Своя ширина профиля рамы");
+  assert.ok(side > 0, 'подсказка стороны');
+  const sideHint = APP.slice(side, side + 400);
+  assert.match(sideHint, /Пусто — общая ширина/, 'сторона: пусто — общая');
+  assert.match(sideHint, /0 — этой стороны нет/, 'сторона: ноль убирает сторону');
   const imp = APP.indexOf("impost: 'Ширина профиля импоста");
   assert.ok(imp > 0);
   const hint = APP.slice(imp, imp + 500);

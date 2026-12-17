@@ -587,8 +587,16 @@ export function saveConstructive(db, systemId, data) {
   const upd = db.prepare(`INSERT INTO constructive_settings (system_id, key, value, updated_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(system_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+  // Пустое значение («как общая ширина») убирает переопределение: у своих
+  // ширин сторон пусто и 0 — разные вещи, и ноль должен сохраниться как 0.
+  const delVal = db.prepare('DELETE FROM constructive_settings WHERE system_id = ? AND key = ?');
   for (const [k, v] of Object.entries(data?.values || {})) {
     if (!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(k)) continue;
+    if (v === null || v === undefined || v === '') {
+      delVal.run(systemId, k);
+      saved += 1;
+      continue;
+    }
     const n = Number(v);
     if (!Number.isFinite(n)) continue;
     upd.run(systemId, k, n, now);

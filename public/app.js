@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=372';
-import { normalizeRule } from './cnnRules.js?v=372';
+import { api, money, el } from './lib.js?v=373';
+import { normalizeRule } from './cnnRules.js?v=373';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,15 +18,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=372';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=372';
+} from './schemaBuilder.js?v=373';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=373';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=372';
+} from './elementSpec.js?v=373';
 
 const state = {
   catalog: null,
@@ -784,14 +784,14 @@ const CONSTRUCTIVE_HINTS = {
     + 'если она задана, эта сторона остаётся.',
   shtapik: 'Ширина профиля штапика. Ноль — штапика нет: он не рисуется, '
     + 'а его материал не входит в спецификацию.',
-  frameLeft: 'Своя ширина профиля рамы на стороне «Лев». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
-  frameTop: 'Своя ширина профиля рамы на стороне «Верх». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
-  frameRight: 'Своя ширина профиля рамы на стороне «Прав». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
-  frameBottom: 'Своя ширина профиля рамы на стороне «Низ». Пусто или 0 — общая ширина «Профиль рамы, ширина».',
-  sashLeft: 'Своя ширина профиля створки на стороне «Лев». Пусто или 0 — общая ширина «Профиль створки, ширина».',
-  sashTop: 'Своя ширина профиля створки на стороне «Верх». Пусто или 0 — общая ширина «Профиль створки, ширина».',
-  sashRight: 'Своя ширина профиля створки на стороне «Прав». Пусто или 0 — общая ширина «Профиль створки, ширина».',
-  sashBottom: 'Своя ширина профиля створки на стороне «Низ». Пусто или 0 — общая ширина «Профиль створки, ширина».',
+  frameLeft: 'Своя ширина профиля рамы на стороне «Лев». Пусто — общая ширина «Профиль рамы, ширина»; 0 — этой стороны нет: полоса не рисуется, а материал не входит в спецификацию.',
+  frameTop: 'Своя ширина профиля рамы на стороне «Верх». Пусто — общая ширина «Профиль рамы, ширина»; 0 — этой стороны нет: полоса не рисуется, а материал не входит в спецификацию.',
+  frameRight: 'Своя ширина профиля рамы на стороне «Прав». Пусто — общая ширина «Профиль рамы, ширина»; 0 — этой стороны нет: полоса не рисуется, а материал не входит в спецификацию.',
+  frameBottom: 'Своя ширина профиля рамы на стороне «Низ». Пусто — общая ширина «Профиль рамы, ширина»; 0 — этой стороны нет: полоса не рисуется, а материал не входит в спецификацию.',
+  sashLeft: 'Своя ширина профиля створки на стороне «Лев». Пусто — общая ширина «Профиль створки, ширина»; 0 — этой стороны нет: полоса не рисуется, а материал не входит в спецификацию.',
+  sashTop: 'Своя ширина профиля створки на стороне «Верх». Пусто — общая ширина «Профиль створки, ширина»; 0 — этой стороны нет: полоса не рисуется, а материал не входит в спецификацию.',
+  sashRight: 'Своя ширина профиля створки на стороне «Прав». Пусто — общая ширина «Профиль створки, ширина»; 0 — этой стороны нет: полоса не рисуется, а материал не входит в спецификацию.',
+  sashBottom: 'Своя ширина профиля створки на стороне «Низ». Пусто — общая ширина «Профиль створки, ширина»; 0 — этой стороны нет: полоса не рисуется, а материал не входит в спецификацию.',
   addOnlaysOutside: 'Добавлять алюминиевые накладки снаружи. Включено — накладки рисуются, '
     + 'их настройки раскрыты, а материалы (профиль накладки, клипсы, уголки, уплотнители) '
     + 'входят в спецификацию. Выключено — слоя накладок нет ни на эскизе, ни в расчёте.',
@@ -840,12 +840,13 @@ function renderConstructiveGrid() {
   if (rest.length) groups.push({ key: 'other', title: 'Прочее', keys: rest });
 
   const addField = (key) => {
-    // Своя ширина стороны: пустое поле (0 в настройках) — «как общая».
-    // Показываем пустым, а в placeholder — общую ширину рамы/створки, чтобы
-    // не путать её с нулевой шириной профиля.
+    // Своя ширина стороны: пустое поле (null в настройках) — «как общая»,
+    // явный ноль — этой стороны нет. Показываем пустым только «как общую»,
+    // а в placeholder — общую ширину рамы/створки, чтобы не путать её с
+    // отсутствующей стороной.
     const sideBase = SIDE_WIDTH_FIELDS[key];
-    const raw = Number(PROFILE_WIDTHS[key]);
-    const shown = sideBase ? (raw > 0 ? String(raw) : '') : String(PROFILE_WIDTHS[key]);
+    const raw = PROFILE_WIDTHS[key];
+    const shown = sideBase ? (raw == null ? '' : String(raw)) : String(raw);
     const inp = el('input', {
       type: 'number', step: '1', value: shown,
       ...(sideBase ? { min: '0', placeholder: String(Math.round(Number(PROFILE_WIDTHS[sideBase]) || 0)) } : {}),
@@ -854,16 +855,20 @@ function renderConstructiveGrid() {
     if (CONSTRUCTIVE_HINTS[key]) inp.title = CONSTRUCTIVE_HINTS[key];
     // Перестроение сразу при каждом изменении, без кнопок подтверждения
     inp.addEventListener('input', () => {
-      const v = inp.value.trim() === '' ? 0 : Number(inp.value);
-      if (!Number.isFinite(v)) return;
+      const prev = PROFILE_WIDTHS[key];
+      // Пустое поле — «значение по умолчанию»: у своих ширин сторон это
+      // «как общая ширина», у остальных — встроенное значение.
+      const empty = inp.value.trim() === '';
+      const v = empty ? null : Number(inp.value);
+      if (v !== null && !Number.isFinite(v)) return;
       // Отрицательные значения — обычное дело для отступов и зазоров: стекло
       // может заходить под профиль створки, штапик — на импост, торец импоста —
       // в паз рамы. Запрещены только отрицательные СВОИ ширины сторон: там
-      // 0 означает «как общая», и минус читался бы как «общая» молча.
-      if (sideBase && v < 0) {
+      // минус не имеет смысла, сторона не может быть «шире в минус».
+      if (sideBase && v !== null && v < 0) {
         // Возвращаем прежнее значение в поле, чтобы оно не показывало минус,
         // который на самом деле не применился.
-        inp.value = raw > 0 ? String(raw) : '';
+        inp.value = prev == null ? '' : String(prev);
         return;
       }
       setConstructive({ [key]: v });

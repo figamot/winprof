@@ -9,7 +9,8 @@
  *
  * Раньше поле отвергало минус на уровне ввода (проверка стояла для всех
  * настроек конструктива, хотя отступы и зазоры издавна могут быть < 0).
- * Теперь минус запрещён только своим ширинам сторон, где 0 значит «как общая».
+ * Теперь минус запрещён только своим ширинам сторон: у них пустое поле значит
+ * «как общая», а ноль — «стороны нет», и минус не имеет смысла.
  *
  * Отступ задаётся по сторонам: «Верх», «Низ», «Справа», «Лево». Общий ключ
  * sashGlassInset остался значением для старых систем — он подставляется в
@@ -161,7 +162,7 @@ test('интерфейс: поле «Отступ стекла в створке
   // В обработчике ввода минус режется ТОЛЬКО у своих ширин сторон.
   const at = APP.indexOf('const addField = (key) => {');
   const handler = APP.slice(at, APP.indexOf('const addOnlaysCheck', at));
-  assert.match(handler, /if \(sideBase && v < 0\) \{/, 'минус запрещён только своим ширинам сторон');
+  assert.match(handler, /if \(sideBase && v !== null && v < 0\) \{/, 'минус запрещён только своим ширинам сторон');
   assert.doesNotMatch(handler, /if \(!Number\.isFinite\(v\) \|\| v < 0\)/,
     'общей проверки «минус нельзя» больше нет');
   assert.match(handler, /setConstructive\(\{ \[key\]: v \}\)/, 'отрицательное значение уходит в настройки');
@@ -178,13 +179,13 @@ test('интерфейс: после сохранения конструктив
 });
 
 test('интерфейс: свои ширины сторон по-прежнему без минуса', () => {
-  // Минус у стороны не имеет смысла: 0 — «как общая», отрицательное значение
-  // молча читалось бы как «как общая». Для остальных полей минус разрешён.
+  // Минус у стороны не имеет смысла: сторона не бывает «шире в минус».
+  // Для остальных полей минус разрешён.
   const at = APP.indexOf('const addField = (key) => {');
   const handler = APP.slice(at, APP.indexOf('const addOnlaysCheck', at));
   assert.match(handler, /const sideBase = SIDE_WIDTH_FIELDS\[key\];/, 'сторона определяется по карте');
-  assert.match(handler, /if \(sideBase && v < 0\) \{/, 'проверка привязана к стороне');
-  assert.match(handler, /inp\.value = raw > 0 \? String\(raw\) : '';/, 'минус возвращает прежнее значение в поле');
+  assert.match(handler, /if \(sideBase && v !== null && v < 0\) \{/, 'проверка привязана к стороне');
+  assert.match(handler, /inp\.value = prev == null \? '' : String\(prev\);/, 'минус возвращает прежнее значение в поле');
   assert.match(handler, /min: '0'/, 'у своих ширин есть min=0');
   // Документированные раньше «можно <0» поля остались доступными.
   for (const key of ['shtapikInset', 'shtapikImpostInset', 'impostEdgeInset', 'impostMullionGap', 'onlayMullionEdge', 'impostGlassInset']) {
