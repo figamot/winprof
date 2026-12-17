@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=369';
-import { normalizeRule } from './cnnRules.js?v=369';
+import { api, money, el } from './lib.js?v=370';
+import { normalizeRule } from './cnnRules.js?v=370';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -9,6 +9,7 @@ import {
   splitCrossedLeaves, removeImpostFromSchema, moveImpostInSchema, equalizeFillings,
   moveImpostAxisInSchema,
   hideElement, showAllElements, hiddenSet, isElementHidden,
+  removeElements, restoreRemovedElements, removedSet,
   setColors, resetColors, COLOR_STATE, resolvePalette,
   addAttachment, removeAttachment, ATTACH_KINDS, ATTACH_SIDES, attachmentsBounds,
   SIZE_DEFAULTS, SIZE_STATE, setSizeOptions, sizeOptions, resetSizeOptions,
@@ -17,15 +18,15 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=369';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=369';
+} from './schemaBuilder.js?v=370';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=370';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=369';
+} from './elementSpec.js?v=370';
 
 const state = {
   catalog: null,
@@ -263,6 +264,26 @@ const MENU_ICON_PATHS = {
     + '<path d="M12 8V5h8v3"/>'
     + '<path d="M9 8l1.4 19h11.2L23 8"/>'
     + '<path d="M13.5 13v9M18.5 13v9"/>' },
+
+  // ─── Удалить элемент с эскиза: контур детали и красный крест ────────
+  // Отдельная пиктограмма, а не корзина: корзина в меню уже занята
+  // удалением импоста и приставных профилей (у них свои рисунки), а здесь
+  // убирается любая деталь чертежа — стекло, профиль, штапик, накладка,
+  // раскладка или ручка. Крест на детали читается однозначно.
+  'element-remove': { remove: true,
+    g: '<rect x="3" y="4" width="19" height="24" rx="1"/>'
+    + '<line x1="7" y1="11" x2="18" y2="11" class="mk-dim"/>'
+    + '<line x1="7" y1="16" x2="18" y2="16" class="mk-dim"/>'
+    + '<line x1="7" y1="21" x2="14" y2="21" class="mk-dim"/>'
+    + '<line x1="20" y1="17" x2="29" y2="26" class="mk-red" stroke-width="2"/>'
+    + '<line x1="29" y1="17" x2="20" y2="26" class="mk-red" stroke-width="2"/>' },
+
+  // ─── Вернуть удалённые: тот же контур детали и стрелка возврата ─────
+  'element-restore': { g: '<rect x="3" y="4" width="19" height="24" rx="1"/>'
+    + '<line x1="7" y1="11" x2="18" y2="11" class="mk-dim"/>'
+    + '<line x1="7" y1="16" x2="18" y2="16" class="mk-dim"/>'
+    + '<path d="M28 21a6.5 6.5 0 1 1-2-4.7" class="mk-green"/>'
+    + '<polyline points="27,13 28,17.5 23.5,18" class="mk-green"/>' },
 
   // ─── Пункт без действия: перечёркнутый круг ────────────────────────
   'none': { g: '<circle cx="16" cy="16" r="11"/>'
@@ -1996,7 +2017,9 @@ function buildHitItems(t, sch) {
   const X = (x) => t.ox + x * t.scale;
   const Y = (y) => t.oy - y * t.scale;
   // Скрытые элементы не выбираются: их нет на чертеже.
-  const shown = (item) => !item || !item._key || !hidden.has(item._key);
+  // Удалённые элементы не выбираются: их нет на чертеже.
+  const shown = (item) => !item || !item._key
+    || (!hidden.has(item._key) && !item._removed);
   // Полигон в координатах холста — для точного попадания по фигуре
   const polyOf = (item) => {
     if (item.poly) return item.poly.map(([px, py]) => [X(px), Y(py)]);
@@ -2036,7 +2059,7 @@ function buildHitItems(t, sch) {
     if (!shown(g)) continue;
     (g.muntins || []).forEach((m, mi) => {
       const key = `muntin:${g.cnstr}:${mi}`;
-      if (hidden.has(key)) return;
+      if (hidden.has(key) || m._removed) return;
       const x1 = X(Math.min(m.x1, m.x2)), x2 = X(Math.max(m.x1, m.x2));
       const y1 = Y(Math.min(m.y1, m.y2)), y2 = Y(Math.max(m.y1, m.y2));
       // Линия тонкая: даём допуск 4 px, иначе в неё не попасть
@@ -2257,6 +2280,65 @@ function hideHit(hit) {
     }
     recalcCells();
     toast('Элемент скрыт');
+  }
+}
+
+/** Подпись удаляемой детали по хиту контекстного меню. */
+function elementNameOfHit(hit) {
+  if (!hit) return 'элемент';
+  const d = hit.data || {};
+  switch (hit.kind) {
+    case 'glass': return 'стекло';
+    case 'profile':
+      if (d.elm_type === 'Рама') return 'профиль рамы';
+      if (d.elm_type === 'Створка') return 'профиль створки';
+      return 'профиль';
+    case 'shtapik': return 'штапик';
+    case 'onlay': return 'накладку';
+    case 'muntin': return 'линию раскладки';
+    case 'handle': return 'ручку';
+    default: return 'элемент';
+  }
+}
+
+/**
+ * Удалить элемент с эскиза.
+ *
+ * Удаление — не скрытие: деталь убирается из чертежа и из расчёта, поэтому
+ * материалы её спецификации (и строки, добавленные к ней в окне «Спецификация
+ * элемента») пропадают из спецификации изделия. Ключ элемента хранится в
+ * `schema.removed`, так что удаление переживает сохранение и перезагрузку окна,
+ * а вернуть деталь можно пунктом «Вернуть удалённые элементы».
+ *
+ * Сама запись спецификации элемента в схеме не стирается: если деталь
+ * вернуть, её материалы вернутся вместе с ней.
+ */
+function deleteHit(hit) {
+  const schema = state.builder.schema;
+  if (!schema || !hit || !hit.key) return;
+  pushHistory();
+  const added = removeElements(schema, hit.key);
+  if (!added.length) {
+    toast('Элемент уже удалён', true);
+    return;
+  }
+  if (state.builder.selectedItem && state.builder.selectedItem.key === hit.key) {
+    state.builder.selectedItem = null;
+    renderItemProps(null);
+  }
+  recalcCells();
+  toast('Элемент удалён с эскиза. Материалы детали убраны из спецификации');
+}
+
+/** Вернуть удалённые элементы на чертёж. */
+function restoreRemoved() {
+  const schema = state.builder.schema;
+  if (!schema || !Array.isArray(schema.removed) || !schema.removed.length) return;
+  pushHistory();
+  const n = restoreRemovedElements(schema);
+  if (n > 0) {
+    recalcCells();
+    toast(`Возвращено элементов: ${n}`);
   }
 }
 
@@ -3460,6 +3542,15 @@ function showContextMenu(px, py, hit) {
     const imp = findImpostByHit(hit);
     if (imp) items.push(['Удалить импост', () => removeImpost(imp), 'trash']);
   }
+  // ─── Удаление элемента с эскиза ───
+  // Удалить можно любую деталь чертежа: стекло, профиль рамы или створки,
+  // штапик, накладку, линию раскладки, ручку. Импост и приставные профили
+  // удаляются своими пунктами (у них структурная логика — полости сливаются),
+  // поэтому общим пунктом их не дублируем.
+  const DELETABLE = new Set(['glass', 'profile', 'shtapik', 'onlay', 'muntin', 'handle']);
+  if (hit && hit.key && DELETABLE.has(hit.kind)) {
+    items.push([`Удалить ${elementNameOfHit(hit)}`, () => deleteHit(hit), 'element-remove']);
+  }
   // Скрытие любого элемента чертежа и возврат всех скрытых
   if (hit && hit.key) {
     items.push(['Скрыть элемент', () => hideHit(hit), 'hide']);
@@ -3491,6 +3582,11 @@ function showContextMenu(px, py, hit) {
     ? state.builder.schema.hidden.length : 0;
   if (hiddenCount > 0) {
     items.push([`Показать скрытые элементы (${hiddenCount})`, () => showHidden(), 'show']);
+  }
+  const removedCount = (state.builder.schema && Array.isArray(state.builder.schema.removed))
+    ? state.builder.schema.removed.length : 0;
+  if (removedCount > 0) {
+    items.push([`Вернуть удалённые элементы (${removedCount})`, () => restoreRemoved(), 'element-restore']);
   }
   if (!items.length) items.push(['Нет спецификаций для этого элемента', null, 'none']);
 

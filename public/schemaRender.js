@@ -9,7 +9,7 @@ import {
   KIND_SASH, PROFILE_WIDTHS, sideWidths, resolvePalette, shadeHex, onlayLook, woodLook,
   cornerOptions, ringPolysForJoint, onlayOutlineOptions,
   CORNER_H_LONG, CORNER_V_LONG, CORNER_MITER,
-} from './schemaBuilder.js?v=369';
+} from './schemaBuilder.js?v=370';
 
 // Геометрия подписей размеров. Объявлена до drawSchema: от неё зависит расчёт
 // отступов холста под размерные линии.
@@ -463,7 +463,9 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
   // Скрытые элементы и геометрия нужны уже здесь: от числа уровней размерных
   // линий зависит резерв места под них, а уровни считает planDimensions.
   const hidden = opts.hidden instanceof Set ? opts.hidden : new Set(opts.hidden || []);
-  const vis = (item) => !item || !item._key || !hidden.has(item._key);
+  // Элемент виден, если он не скрыт и не удалён. Удаление сильнее
+  // скрытия: такие элементы не рисуются и не дают хотзон.
+  const vis = (item) => !item || !item._key || (!hidden.has(item._key) && !item._removed);
   const geo = flipX ? mirrorGeo(buildGeometry(schema), W) : buildGeometry(schema);
 
   // ─── fit() ───
@@ -679,7 +681,7 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     for (let mi = 0; mi < mun.length; mi++) {
       const m = mun[mi];
       // Ключ раскладки — по полости и номеру линии
-      if (hidden.has(`muntin:${g.cnstr}:${mi}`)) continue;
+      if (hidden.has(`muntin:${g.cnstr}:${mi}`) || m._removed) continue;
       ctx.strokeStyle = '#B0BEC5';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -1421,6 +1423,8 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
       if (fixRuch === -1) continue;
 
       const hd = handleByCnstr.get(leaf.cnstr);
+      // Удалённая ручка не рисуется и не даёт хотзоны.
+      if (hd && hd._removed) continue;
       const path = hd ? pathFor(hd.ref) : null;
 
       if (path) {
@@ -1602,17 +1606,22 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const leaf of geo.contours) {
+      // Удалённое стекло не рисуется, поэтому и размер заполнения в центре
+      // полости показывать не над чем. Предупреждение «Без фурнитуры» — про
+      // створку, а не про стекло, и остаётся.
+      const gl = (geo.glasses || []).find((g) => g.cnstr === leaf.cnstr);
+      const glassGone = !!(gl && gl._removed);
       const sz = fillSizeOf(leaf, geo.glasses);
       const cx = X(sz.cx);
       const cy = Y(sz.cy);
       const noFurn = leaf.kind === KIND_SASH && !furnOf(schema, leaf.cnstr, knownFurn);
-      if (noFurn && showFillSizes) {
+      if (noFurn && showFillSizes && !glassGone) {
         // Экранная ось Y растёт вниз, поэтому размер — с минусом (выше).
         ctx.fillText(sz.label, cx, cy - LABEL_LINE / 2);
         ctx.fillText(NO_FURN_LABEL, cx, cy + LABEL_LINE / 2);
       } else if (noFurn) {
         ctx.fillText(NO_FURN_LABEL, cx, cy);
-      } else if (showFillSizes) {
+      } else if (showFillSizes && !glassGone) {
         ctx.fillText(sz.label, cx, cy);
       }
     }

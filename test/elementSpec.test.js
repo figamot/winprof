@@ -606,7 +606,10 @@ test('длина: клиент и сервер берут её из одного
 test('длина: штапик считается по len, а не по габариту', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/app/server.js', import.meta.url), 'utf8');
-  const at = src.indexOf('geo.shtapik || []');
+  // Цикл сбора элементов спецификации: geo.shtapik теперь ещё и фильтруется
+  // по удалённым, поэтому ищем сам цикл, а не первое упоминание geo.shtapik.
+  const at = src.indexOf('for (const s of (geo.shtapik');
+  assert.ok(at > 0, 'цикл штапика найден');
   const block = src.slice(at, at + 700);
   // len уже учитывает торцы; гипотенуза по координатам короче и давала
   // расхождение с окном спецификации

@@ -827,6 +827,10 @@ export function createSchema(width = 1400, height = 1400) {
     builderProps: { ...DEFAULT_BUILDER_PROPS },
     // Скрытые элементы чертежа (ключи вида «glass:4», «impost:200»)
     hidden: [],
+    // Удалённые элементы чертежа — те же ключи, но удаление сильнее скрытия:
+    // элемент не рисуется, не попадает в хит-тесты и не даёт строк
+    // спецификации. Скрытие же только визуальное и расчёт не меняет.
+    removed: [],
   };
 }
 
@@ -4053,7 +4057,10 @@ export function buildGeometry(schema) {
         // подсказка на холсте и спецификация называют деталь.
         elm: stableElm(schema, `Стекло|${contour.cnstr}`),
         kind: contour.kind,
-        muntins: munCfg ? buildMuntins(g, munCfg) : [],
+        // Ключ раскладки — по полости и номеру линии: по нему прячут и
+        // удаляют отдельную линию, не трогая остальные.
+        muntins: (munCfg ? buildMuntins(g, munCfg) : [])
+          .map((m, mi) => ({ ...m, _key: `muntin:${contour.cnstr}:${mi}` })),
       });
     }
   }
@@ -4104,6 +4111,7 @@ export function buildGeometry(schema) {
   for (const im of imposts) im._key = `impost:${im.elm}`;
   for (const o of onlays) o._key = o._key || `onlay:${o.elm}`;
   for (const at of attachments) at._key = at._key || `attach:${at.attachId}`;
+  for (const h of handles) h._key = `handle:${h.cnstr}`;
   for (const p of profiles) {
     p._key = p.elm != null ? `profile:${p.elm}` : `profile:${p.elm_type}:${p.pos}`;
   }
@@ -4111,6 +4119,26 @@ export function buildGeometry(schema) {
     c._key = c.elm1 != null && c.elm2 != null
       ? `cnn:${c.elm1}-${c.elm2}`
       : `cnn:${Math.round(c.x ?? 0)}:${Math.round(c.y ?? 0)}`;
+  }
+
+  // ─── Удалённые элементы ───
+  // Удаление сильнее скрытия: элемент остаётся в модели (окно не перестаёт
+  // быть окном), но помечается `_removed`. Рендерер его не рисует, хит-тесты
+  // не находят, а расчёт пропускает его в спецификации. Так материалы
+  // удалённой детали — в том числе добавленные в её спецификацию — не
+  // попадают в спецификацию изделия.
+  const removed = removedSet(schema);
+  if (removed.size) {
+    for (const g of glasses) {
+      for (const m of g.muntins || []) {
+        if (m._key && removed.has(m._key)) m._removed = true;
+      }
+    }
+    const allMarked = [...profiles, ...glasses, ...imposts, ...onlays,
+      ...attachments, ...shtapik, ...handles, ...connections];
+    for (const e of allMarked) {
+      if (e && e._key && removed.has(e._key)) e._removed = true;
+    }
   }
 
   // Каждому элементу — устойчивый смысловой ключ, по которому он записан в
@@ -4195,6 +4223,76 @@ export function showAllElements(schema) {
 /** Скрыт ли элемент. */
 export function isElementHidden(schema, key) {
   return !!(schema && Array.isArray(schema.hidden) && schema.hidden.includes(key));
+}
+
+/**
+ * Множество удалённых элементов — для быстрой проверки при сборке геометрии.
+ *
+ * Ключи те же, что у скрытых: «profile:12», «glass:4», «shtapik:7»,
+ * «onlay:15», «muntin:4:0», «attach:2», «handle:4». Хранятся в схеме, поэтому
+ * удаление переживает сохранение и перезагрузку окна.
+ *
+ * @param {Object} schema
+ * @returns {Set<string>}
+ */
+export function removedSet(schema) {
+  return new Set((schema && Array.isArray(schema.removed)) ? schema.removed : []);
+}
+
+/**
+ * Удалить элементы с чертежа.
+ *
+ * Удаление — не скрытие: buildGeometry помечает такие элементы `_removed`,
+ * рендерер их не рисует, а серверный расчёт пропускает их при сборке
+ * спецификации. Поэтому материалы удалённой детали пропадают и из
+ * спецификации изделия.
+ *
+ * @param {Object} schema
+ * @param {string|string[]} keys
+ * @returns {string[]} какие ключи добавлены
+ */
+export function removeElements(schema, keys) {
+  if (!schema) return [];
+  if (!Array.isArray(schema.removed)) schema.removed = [];
+  const list = (Array.isArray(keys) ? keys : [keys])
+    .map((k) => (k == null ? '' : String(k)))
+    .filter(Boolean);
+  const added = [];
+  for (const key of list) {
+    if (!schema.removed.includes(key)) {
+      schema.removed.push(key);
+      added.push(key);
+    }
+    // Удалённый элемент не должен остаться в списке скрытых: иначе при
+    // восстановлении он бы вернулся невидимым.
+    if (Array.isArray(schema.hidden)) {
+      schema.hidden = schema.hidden.filter((h) => h !== key);
+    }
+  }
+  // Пустой массив скрытых не храним — как и раньше.
+  if (Array.isArray(schema.hidden) && !schema.hidden.length) delete schema.hidden;
+  return added;
+}
+
+/**
+ * Вернуть удалённые элементы на чертёж.
+ *
+ * @param {Object} schema
+ * @param {string[]|null} [keys] — какие вернуть; без списка — все
+ * @returns {number} сколько восстановлено
+ */
+export function restoreRemovedElements(schema, keys = null) {
+  if (!schema || !Array.isArray(schema.removed)) return 0;
+  const before = schema.removed.length;
+  if (keys == null) {
+    schema.removed = [];
+  } else {
+    const back = new Set((Array.isArray(keys) ? keys : [keys]).map((k) => String(k)));
+    schema.removed = schema.removed.filter((k) => !back.has(k));
+  }
+  const restored = before - schema.removed.length;
+  if (!schema.removed.length) delete schema.removed;
+  return restored;
 }
 
 /** Множество скрытых ключей — для быстрой проверки при отрисовке. */

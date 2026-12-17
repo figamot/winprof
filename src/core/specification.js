@@ -121,8 +121,10 @@ export function buildSpecification(geom, catalog, opts = {}) {
   });
 
   // 1. Рама
+  // Периметр может стать нулевым, если всё элементы рамы удалены с чертежа:
+  // строка без материала в спецификации не нужна.
   const frameProfile = pick(catalog, 'profiles', profileIds.frame, warnings, 'frame');
-  if (frameProfile) {
+  if (frameProfile && geom.frame.perimeter > 0) {
     push({
       kind: 'profile', article: frameProfile.article, articleSupplier: frameProfile.articleSupplier || '', name: frameProfile.name,
       unit: 'м', qty: geom.frame.perimeter / 1000, unitPrice: frameProfile.pricePerMeter,
@@ -134,13 +136,13 @@ export function buildSpecification(geom, catalog, opts = {}) {
   const sashPanels = geom.panels.filter((p) => p.isSash);
   if (sashPanels.length) {
     const sashProfile = pick(catalog, 'profiles', profileIds.sash, warnings, 'sash');
-    if (sashProfile) {
+    const totalPerimeter = sashPanels.reduce(
+      (s, p) => s + (p.sashProfileMm ?? 2 * (p.sashWidth + p.sashHeight)), 0);
+    if (sashProfile && totalPerimeter > 0) {
       // Расход профиля створок — сумма длин их четырёх деталей по срезу.
       // Отдельная формула 2×(w+h) осталась запасным вариантом: она верна
       // только для стыка на ус, а при прямом угле короткие детали короче
       // на две ширины профиля.
-      const totalPerimeter = sashPanels.reduce(
-        (s, p) => s + (p.sashProfileMm ?? 2 * (p.sashWidth + p.sashHeight)), 0);
       push({
         kind: 'profile', article: sashProfile.article, articleSupplier: sashProfile.articleSupplier || '', name: sashProfile.name,
         unit: 'м', qty: totalPerimeter / 1000, unitPrice: sashProfile.pricePerMeter,
@@ -165,18 +167,27 @@ export function buildSpecification(geom, catalog, opts = {}) {
   // 4. Штапик по всем заполнениям
   const beadProfile = catalog.profiles[profileIds.bead];
   if (beadProfile) {
-    const totalBead = geom.panels.reduce((s, p) => s + 2 * (p.glazingWidth + p.glazingHeight), 0);
-    push({
-      kind: 'profile', article: beadProfile.article, articleSupplier: beadProfile.articleSupplier || '', name: beadProfile.name,
-      unit: 'м', qty: totalBead / 1000, unitPrice: beadProfile.pricePerMeter,
-      note: 'штапик по заполнениям',
-    });
+    // Если сервер посчитал фактические полосы штапика, берём их: иначе
+    // удаление отдельного штапика не уменьшило бы его материал.
+    const totalBead = Number.isFinite(geom.bead?.lenMm)
+      ? geom.bead.lenMm
+      : geom.panels.reduce((s, p) => s + 2 * (p.glazingWidth + p.glazingHeight), 0);
+    // Штапик мог быть снят с чертежа целиком — тогда материала нет.
+    if (totalBead > 0) {
+      push({
+        kind: 'profile', article: beadProfile.article, articleSupplier: beadProfile.articleSupplier || '', name: beadProfile.name,
+        unit: 'м', qty: totalBead / 1000, unitPrice: beadProfile.pricePerMeter,
+        note: 'штапик по заполнениям',
+      });
+    }
   } else {
     warnings.push({ code: 'bead_profile_missing', message: `Профиль штапика "${profileIds.bead}" не найден в каталоге` });
   }
 
   // 5. Заполнения
   for (const panel of geom.panels) {
+    // Стекло удалено с чертежа — заполнения у этой полости нет.
+    if (!(panel.glazingAreaM2 > 0)) continue;
     const gid = glazingByPanel[panel.id] ?? 'std-2';
     const glazing = catalog.glazing[gid];
     if (!glazing) {

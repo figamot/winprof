@@ -48,6 +48,7 @@ import { loadVisualizationElements, listVisualizationElements, resetVisualizatio
 import { loadProfileSystemFromDb } from '../store/catalogLoader.js';
 import {
   buildGeometry, contourOpenings, effectiveFurn, effectiveHandle, effectiveFixRuch, setConstructive,
+  removedSet,
   KIND_SASH,
   attachmentsBounds, sizeOptions, setSizeOptions,
   setCornerOptions, cornerOptions,
@@ -366,15 +367,27 @@ export function adaptGeometry(geo, schema) {
   const outerH = Math.round(box.y2 - box.y1);
 
   const contours = geo.contours || [];
-  const profiles = geo.profiles || [];
+  // Удалённые элементы не участвуют в расчёте: их материалы не должны
+  // попасть в спецификацию изделия.
+  const alive = (el) => !(el && el._removed);
+  const profiles = (geo.profiles || []).filter(alive);
+  const glasses = (geo.glasses || []).filter(alive);
+  const shtapik = (geo.shtapik || []).filter(alive);
+  const removed = removedSet(schema);
 
-  // Периметр рамы: суммарная длина элементов типа «Рама» (len в метрах)
+  // Периметр рамы: суммарная длина элементов типа «Рама» (len в метрах).
+  //
+  // Удалённые стороны вычитаются из периметра, чтобы материал снятой детали
+  // ушёл из спецификации. Совсем без элементов рамы (старая схема без
+  // профилей) периметр, как и раньше, считается по габариту — ноль остаётся
+  // только когда раму удалили целиком.
   const frameElms = profiles.filter((p) => p.elm_type === 'Рама');
+  const frameRemoved = [...removed].some((k) => k.startsWith('profile:'));
   const framePerimeter = frameElms.length
     ? frameElms.reduce((a, p) => a + (Number(p.len) || 0) * 1000, 0)
-    : 2 * (W + H);
+    : (frameRemoved ? 0 : 2 * (W + H));
 
-  const mullions = (geo.imposts || []).map((m, i) => ({
+  const mullions = (geo.imposts || []).filter(alive).map((m, i) => ({
     id: 'm' + i,
     orientation: m.dir === 'v' ? 'vertical' : 'horizontal',
     length: m.dir === 'v' ? (m.y2 - m.y1) : (m.x2 - m.x1),
@@ -386,9 +399,12 @@ export function adaptGeometry(geo, schema) {
   // (отступы фальца, доп. отступ от импоста). Раньше здесь стояли вписанные
   // 109/40 мм — спецификация расходилась с эскизом и подсказкой на холсте.
   const glassByCnstr = new Map();
-  for (const g of geo.glasses || []) {
+  for (const g of glasses) {
     if (!glassByCnstr.has(g.cnstr)) glassByCnstr.set(g.cnstr, g);
   }
+  // Суммарная длина штапика — по фактическим полосам, чтобы удаление
+  // отдельного штапика убирало и его материал из спецификации.
+  const beadLenMm = shtapik.reduce((a, sh) => a + (Number(sh.len) || 0) * 1000, 0);
 
   // Периметр створки — сумма длин её четырёх профилей. Считаем по геометрии,
   // а не как 2×(w+h): при прямом угле короткие детали кольца короче на две
@@ -404,8 +420,11 @@ export function adaptGeometry(geo, schema) {
     const w = c.x2 - c.x1;
     const h = c.y2 - c.y1;
     const glass = glassByCnstr.get(c.cnstr);
-    const gw = glass ? glass.w : Math.max(0, w - 2 * (isSash ? 109 : 40));
-    const gh = glass ? glass.h : Math.max(0, h - 2 * (isSash ? 109 : 40));
+    // Удалённое стекло не даёт площади заполнения — иначе его материал
+    // остался бы в спецификации.
+    const glassRemoved = removed.has(`glass:${c.cnstr}`);
+    const gw = glassRemoved ? 0 : (glass ? glass.w : Math.max(0, w - 2 * (isSash ? 109 : 40)));
+    const gh = glassRemoved ? 0 : (glass ? glass.h : Math.max(0, h - 2 * (isSash ? 109 : 40)));
     return {
       // cnstr нужен, чтобы взять заполнение именно этой полости
       cnstr: c.cnstr,
@@ -430,6 +449,9 @@ export function adaptGeometry(geo, schema) {
     frame: { perimeter: framePerimeter },
     mullions,
     panels,
+    // Штапик считаем по геометрии, а не по формуле от заполнений: у
+    // снятого штапика материала быть не должно.
+    bead: { lenMm: beadLenMm },
   };
 }
 
@@ -1353,6 +1375,10 @@ function recalcDrafts(db, systemId = null) {
  */
 export function collectSpecElements(geo, spec, schema, nameOf = null) {
   const out = [];
+  // Удалённые с чертежа элементы не попадают ни в строки спецификации,
+  // ни в сопутствующие материалы: иначе материал удалённой детали остался
+  // бы в спецификации изделия.
+  const alive = (el) => !(el && el._removed);
   const lenMeasure = (len) => ({ lenMm: Math.round((Number(len) || 0) * 1000) });
   const nameById = (id) => {
     if (!id || !nameOf) return null;
@@ -1362,7 +1388,7 @@ export function collectSpecElements(geo, spec, schema, nameOf = null) {
   // Профили рамы, створок и импостов. Марка (nom) у каждого вида своя, поэтому
   // спецификация рамы не попадёт на створку. Стороны в группу не входят.
   const PROFILE_LABEL = { 'Рама': 'Профиль рамы', 'Створка': 'Профиль створки', 'Импост': 'Импост' };
-  for (const p of geo.profiles || []) {
+  for (const p of (geo.profiles || []).filter(alive)) {
     out.push({
       elm: p.elm,
       specKey: p.specKey ?? null,
@@ -1377,7 +1403,7 @@ export function collectSpecElements(geo, spec, schema, nameOf = null) {
   // Штапик. Длину берём из поля len — там она уже с учётом торцов; гипотенуза
   // по координатам короче на толщину штапика и давала расхождение с тем, что
   // показывает окно спецификации.
-  for (const s of geo.shtapik || []) {
+  for (const s of (geo.shtapik || []).filter(alive)) {
     const fromLen = Number(s.len) || 0;
     const fromBox = Math.hypot((s.x2 ?? 0) - (s.x1 ?? 0), (s.y2 ?? 0) - (s.y1 ?? 0)) / 1000;
     out.push({
@@ -1403,7 +1429,7 @@ export function collectSpecElements(geo, spec, schema, nameOf = null) {
     impost: 'Накладка импоста',
     'erker-onlay': 'Накладка эркера',
   };
-  for (const o of geo.onlays || []) {
+  for (const o of (geo.onlays || []).filter(alive)) {
     out.push({
       elm: o.elm,
       specKey: o.specKey ?? null,
@@ -1422,7 +1448,7 @@ export function collectSpecElements(geo, spec, schema, nameOf = null) {
   // Длину тоже отдаём — это периметр полости: к заполнению можно добавить
   // профиль или штапик, и его количество считается по погонным метрам.
   const contourByCnstr = new Map((schema?.constructions || []).map((c) => [c.cnstr, c]));
-  for (const g of geo.glasses || []) {
+  for (const g of (geo.glasses || []).filter(alive)) {
     const w = Math.abs((g.x2 ?? 0) - (g.x1 ?? 0));
     const h = Math.abs((g.y2 ?? 0) - (g.y1 ?? 0));
     const insert = g.nom ?? contourByCnstr.get(g.cnstr)?.insert ?? null;
@@ -1447,7 +1473,7 @@ export function collectSpecElements(geo, spec, schema, nameOf = null) {
     erker: 'Эркер',
     connector: 'Соединитель рам',
   };
-  for (const at of geo.attachments || []) {
+  for (const at of (geo.attachments || []).filter(alive)) {
     const groupLabel = ATTACH_LABEL[at.kind] ?? at.elm_type ?? 'Приставной профиль';
     const side = at.side ? String(at.side).toLowerCase() : '';
     out.push({

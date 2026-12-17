@@ -7,6 +7,7 @@ import { openDatabase, tx, upsertProfileSystem, upsertCatalogItem } from '../src
 import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
 import { createSystem } from '../src/store/systems.js';
+import { createSchema, toggleSash, buildGeometry } from '../src/core/schemaBuilder.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
@@ -143,6 +144,69 @@ test('POST /api/orders: изделие в системе из справочни
     assert.ok(item.spec.lines.length >= 4, 'строки спецификации сохранены');
     assert.ok(Number.isFinite(item.total), 'итог позиции рассчитан');
     assert.ok(Number.isFinite(saved.json.order.total), 'итог заказа рассчитан');
+  });
+});
+
+test('удаление элемента: материалы удалённой детали уходят из спецификации изделия', async () => {
+  await withServer(async (call) => {
+    const schema = createSchema(1400, 1400);
+    toggleSash(schema, 1);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    const geo = buildGeometry(schema);
+    const frame = geo.profiles.find((p) => p.elm_type === 'Рама' && p.pos === 'Лев');
+    const glassKey = geo.glasses[0]._key;
+    assert.ok(frame && frame.specKey, 'у профиля есть смысловой ключ');
+    // Своя спецификация элемента: материал, добавленный к профилю «Рама|1|Лев».
+    schema.elementSpecs = {
+      [frame.specKey]: [{
+        id: 1, materialId: null, name: 'Саморез тестовый', rule: 'count', quantity: 4,
+        factor: 1, stepMm: 300, formula: '', unit: 'pcs', priceCents: 100, note: '',
+      }],
+    };
+
+    const calc = async (sch) => {
+      const product = {
+        name: 'Изделие', system: 'pvx-70', width: 1400, height: 1400,
+        schema: sch, quantity: 1,
+      };
+      const r = await call('POST', '/api/calc', { product });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      return r.json;
+    };
+
+    // База: своя строка профиля в спецификации есть.
+    const withSpec = await calc(schema);
+    const hasScrew = (j) => (j.lines || []).some((l) => l.name === 'Саморез тестовый');
+    assert.ok(hasScrew(withSpec), 'материал спецификации элемента виден');
+    const frameQty = (j) => (j.lines || [])
+      .filter((l) => l.kind === 'profile' && String(l.name).includes('рамы'))
+      .reduce((a, l) => a + (l.qty || 0), 0);
+    const baseFrame = frameQty(withSpec);
+
+    // Профиль удалён с эскиза: его материалы и его доля периметра уходят.
+    const removedFrame = JSON.parse(JSON.stringify(schema));
+    removedFrame.removed = [frame._key];
+    const j1 = await calc(removedFrame);
+    assert.equal(hasScrew(j1), false, 'материал удалённого профиля убран из спецификации');
+    assert.ok(frameQty(j1) < baseFrame, 'периметр рамы уменьшился');
+
+    // Стекло удалено: строка заполнения пропадает.
+    const withGlass = JSON.parse(JSON.stringify(schema));
+    delete withGlass.elementSpecs;
+    const base = await calc(withGlass);
+    assert.equal((base.lines || []).filter((l) => l.kind === 'glazing').length, 1, 'в базе заполнение есть');
+    const removedGlass = JSON.parse(JSON.stringify(withGlass));
+    removedGlass.removed = [glassKey];
+    const j2 = await calc(removedGlass);
+    assert.equal((j2.lines || []).filter((l) => l.kind === 'glazing').length, 0,
+      'удалённое стекло не даёт строки заполнения');
+
+    // Вернули профиль — его материалы снова в спецификации.
+    const restored = JSON.parse(JSON.stringify(removedFrame));
+    restored.removed = [];
+    assert.ok(hasScrew(await calc(restored)), 'после возврата материала снова в спецификации');
   });
 });
 
