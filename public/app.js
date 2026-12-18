@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=383';
-import { normalizeRule } from './cnnRules.js?v=383';
+import { api, money, el } from './lib.js?v=384';
+import { normalizeRule } from './cnnRules.js?v=384';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,8 +18,8 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=383';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=383';
+} from './schemaBuilder.js?v=384';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=384';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
@@ -27,7 +27,7 @@ import {
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=383';
+} from './elementSpec.js?v=384';
 
 const state = {
   catalog: null,
@@ -10507,6 +10507,35 @@ function furnFolderSelect(selected = null, excludeRef = null) {
   return sel;
 }
 
+/**
+ * Иконка каталога фурнитуры: SVG 24×24, цвет и толщина — из CSS.
+ *
+ * @param {string[]} paths — контуры в системе координат 24×24
+ * @returns {SVGElement}
+ */
+function furnSvgIcon(paths) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of paths) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/** Корзина: удаление узла каталога. */
+function furnTrashIcon() {
+  return furnSvgIcon([
+    'M4 7h16',
+    'M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2',
+    'M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12',
+    'M10 11v5M14 11v5',
+  ]);
+}
+
 /** Строка формы в окне создания узла. */
 function furnFormRow(label, input) {
   return el('div', { class: 'prop-row' }, el('span', { class: 'prop-key' }, label), input);
@@ -10927,7 +10956,9 @@ function renderFurnDetail() {
     type: 'button',
     title: set.is_folder ? 'Удалить папку' : set.is_set ? 'Удалить набор' : 'Удалить пресет',
     onclick: () => deleteFurnNodeFromBase(set),
-  }, 'Удалить'));
+  },
+  furnTrashIcon(),
+  el('span', {}, set.is_folder ? 'Удалить папку' : set.is_set ? 'Удалить набор' : 'Удалить пресет')));
   frag.append(actions);
 
   // Системы, в которых применяется узел. Один и тот же комплект может

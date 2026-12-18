@@ -265,6 +265,10 @@ test('интерфейс фурнитуры: кнопки создания, фо
   assert.match(app, /function openFurnNodeForm\(kind = 'folder'\)/, 'форма создания');
   assert.match(app, /'\/api\/furniture\/nodes', \{ method: 'POST', body \}\)/, 'создание через API');
   assert.match(app, /function deleteFurnNodeFromBase\(node\)/, 'удаление узла');
+  // Кнопка удаления — с корзиной: в шапке карточки это единственное действие
+  // с иконкой, так его видно среди чекбоксов систем.
+  assert.match(app, /function furnTrashIcon\(\)/, 'иконка корзины');
+  assert.match(app, /furnTrashIcon\(\),/, 'кнопка удаления с иконкой');
   assert.match(app, /api\('\/api\/furniture\/nodes\/' \+ encodeURIComponent\(node\.ref\), \{ method: 'DELETE' \}\)/,
     'удаление через API');
   assert.match(app, /function moveFurnNodeTo\(node, folderRef\)/, 'перенос узла');

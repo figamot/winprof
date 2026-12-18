@@ -3338,7 +3338,16 @@ table.spec th.art {
 }
 .furn-move { display: flex; align-items: center; gap: 8px; }
 .furn-move .furn-inp { min-width: 220px; }
-.furn-node-actions button.danger { margin-left: auto; }
+/* Кнопка удаления шире иконки: базовый button.mini — 24×24 под один
+   символ, а здесь иконка и подпись «Удалить папку». */
+.furn-node-actions button.danger {
+  width: auto; height: 28px; padding: 0 10px; margin-left: auto;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.furn-node-actions button.danger svg {
+  flex: 0 0 14px; width: 14px; height: 14px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
 
 /* Содержимое папки: ссылки на вложенные папки, наборы и пресеты. */
 .furn-kids { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
