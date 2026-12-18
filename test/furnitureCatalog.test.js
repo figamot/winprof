@@ -252,6 +252,14 @@ test('интерфейс фурнитуры: кнопки создания, фо
   assert.match(html, /id="furn-add-folder"/, 'кнопка создания папки');
   assert.match(html, /id="furn-add-set"/, 'кнопка создания набора');
   assert.match(html, /id="furn-add-preset"/, 'кнопка создания пресета');
+  // Колонка слева узкая, поэтому кнопки — иконки: у каждой SVG и подпись
+  // для подсказки и скринридера.
+  for (const id of ['furn-add-folder', 'furn-add-set', 'furn-add-preset']) {
+    const at = html.indexOf(`id="${id}"`);
+    const block = html.slice(at, at + 400);
+    assert.match(block, /<svg viewBox="0 0 24 24"/, `у кнопки ${id} есть иконка`);
+    assert.match(block, /aria-label="[^"]+"/, `у кнопки ${id} есть подпись`);
+  }
 
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /function openFurnNodeForm\(kind = 'folder'\)/, 'форма создания');

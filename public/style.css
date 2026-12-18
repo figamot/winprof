@@ -3319,9 +3319,16 @@ table.spec th.art {
 
 .furn-toolbar { flex-wrap: wrap; gap: 6px; }
 .furn-toolbar .mat-search { flex: 1 1 100%; }
-/* Кнопки создания — в одну строку: колонка слева узкая, и без nowrap
-   подписи «+ папка» ломались на две строки. */
-.furn-toolbar button { flex: 0 0 auto; white-space: nowrap; }
+/* Кнопки создания — иконками: колонка слева узкая, и текстовые подписи
+   «+ папка» не помещались. Иконка занимает 16 px, назначение — в title. */
+.furn-toolbar .furn-add-btn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 28px; padding: 0;
+}
+.furn-toolbar .furn-add-btn svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
 
 /* Действия с узлом каталога в шапке карточки: перенос и удаление. */
 .furn-node-actions {
