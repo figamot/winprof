@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=381';
-import { normalizeRule } from './cnnRules.js?v=381';
+import { api, money, el } from './lib.js?v=382';
+import { normalizeRule } from './cnnRules.js?v=382';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,8 +18,8 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=381';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=381';
+} from './schemaBuilder.js?v=382';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=382';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
@@ -27,7 +27,7 @@ import {
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=381';
+} from './elementSpec.js?v=382';
 
 const state = {
   catalog: null,
@@ -9950,6 +9950,10 @@ function bind() {
   });
   $('#btn-item-new')?.addEventListener('click', () => openItemForm(null));
   $('#furn-search')?.addEventListener('input', () => renderFurnList());
+  // Своя фурнитура: папки, наборы и пресеты заводятся здесь же.
+  $('#furn-add-folder')?.addEventListener('click', () => openFurnNodeForm('folder'));
+  $('#furn-add-set')?.addEventListener('click', () => openFurnNodeForm('set'));
+  $('#furn-add-preset')?.addEventListener('click', () => openFurnNodeForm('preset'));
   $('#item-search')?.addEventListener('input', () => {
     clearTimeout(bind._itemTimer);
     bind._itemTimer = setTimeout(() => loadItemList().catch((e) => toast(e.message, true)), 250);
@@ -10450,6 +10454,15 @@ async function enterApp(user) {
 // Экран устроен как две колонки: слева узлы каталога (наборы и пресеты),
 // справа состав выбранного набора с возможностью править строки.
 
+// Типы открывания для формы пресета. Те же, что в расчёте
+// (FURN_OPEN_TYPES в src/core/furniture.js): список нужен только как
+// подсказка, проверку каталог не делает — в нём могут появиться новые
+// значения. Совпадение списков проверяет тест.
+const FURN_OPEN_TYPE_OPTIONS = [
+  'Глухое', 'Поворотное', 'Поворотно-откидное', 'Откидное',
+  'Фрамуга', 'Штульп', 'Раздвижное',
+];
+
 const furnState = {
   nodes: [],
   stats: null,
@@ -10462,6 +10475,169 @@ const furnState = {
   // форма. null — форма скрыта.
   addIntoElm: null,
 };
+
+
+// ─── Создание, перенос и удаление узлов каталога фурнитуры ──────────────
+//
+// Каталог приходит из эталона, но свою фурнитуру заводят и здесь: папку —
+// чтобы разложить наборы и пресеты по разделам, набор — чтобы описать состав,
+// пресет — чтобы поставить его на створку в конструкторе. Правка
+// администраторская: каталогом пользуются все системы.
+
+/** Папки каталога для выпадающего списка «куда положить/перенести». */
+function furnFolderChoices() {
+  return (furnState.nodes || []).filter((n) => n.is_folder);
+}
+
+/**
+ * Выпадающий список папок. `— без папки —` означает корень каталога.
+ *
+ * @param {string|null} selected — ref выбранной папки
+ * @param {string} [excludeRef] — папку, которую нельзя выбрать (она сама)
+ */
+function furnFolderSelect(selected = null, excludeRef = null) {
+  const sel = el('select', { class: 'furn-inp' });
+  sel.append(el('option', { value: '' }, '— без папки —'));
+  for (const f of furnFolderChoices()) {
+    if (excludeRef && f.ref === excludeRef) continue;
+    const o = el('option', { value: f.ref }, f.name);
+    if (f.ref === selected) o.selected = true;
+    sel.append(o);
+  }
+  return sel;
+}
+
+/** Строка формы в окне создания узла. */
+function furnFormRow(label, input) {
+  return el('div', { class: 'prop-row' }, el('span', { class: 'prop-key' }, label), input);
+}
+
+/**
+ * Окно создания узла каталога: папки, набора или пресета.
+ *
+ * Папке хватает названия. Набору — название и папка: состав добавляется уже
+ * в его карточке. Пресету ещё нужны тип открывания, предел веса и набор, на
+ * который он ссылается, — без набора пресет в расчёте даст предупреждение.
+ *
+ * @param {'folder'|'set'|'preset'} kind
+ */
+function openFurnNodeForm(kind = 'folder') {
+  const titles = { folder: 'Новая папка фурнитуры', set: 'Новый набор фурнитуры', preset: 'Новый пресет фурнитуры' };
+  const prev = document.getElementById('furn-node-form');
+  if (prev) prev.remove();
+  const overlay = el('div', { id: 'furn-node-form', class: 'pick-overlay' });
+  const box = el('div', { class: 'pick-box furn-form-box' });
+  const close = () => overlay.remove();
+  box.append(el('div', { class: 'pick-head' },
+    el('span', { class: 'pick-title' }, titles[kind] ?? 'Новый узел'),
+    el('button', { class: 'pick-close', title: 'Закрыть', onclick: close }, '×')));
+
+  const nameInp = el('input', { class: 'pick-search', type: 'text', placeholder: 'Название', autocomplete: 'off' });
+  box.append(furnFormRow('Название', nameInp));
+
+  // Папка: по умолчанию — та, что выбрана слева (если это папка).
+  const current = furnState.nodes.find((n) => n.ref === furnState.currentRef) ?? null;
+  const defaultFolder = current?.is_folder ? current.ref : (current?.parent_ref ?? null);
+  const folderSel = furnFolderSelect(defaultFolder);
+  box.append(furnFormRow('Папка', folderSel));
+
+  let openSel = null;
+  let weightInp = null;
+  let setSel = null;
+  if (kind === 'preset') {
+    openSel = el('select', { class: 'furn-inp' });
+    for (const t of FURN_OPEN_TYPE_OPTIONS) openSel.append(el('option', { value: t }, t));
+    box.append(furnFormRow('Открывание', openSel));
+    weightInp = el('input', { class: 'prop-num', type: 'number', min: '0', step: '5', placeholder: 'без предела' });
+    box.append(furnFormRow('Вес створки до, кг', weightInp));
+    setSel = el('select', { class: 'furn-inp' });
+    setSel.append(el('option', { value: '' }, '— не задан —'));
+    for (const n of furnState.nodes.filter((x) => x.is_set)) {
+      setSel.append(el('option', { value: n.ref }, `${n.name} (${n.rows_count} дет.)`));
+    }
+    box.append(furnFormRow('Набор', setSel));
+  }
+
+  const err = el('p', { class: 'prop-hint danger', hidden: '' });
+  const save = el('button', { class: 'primary', type: 'button' }, 'Создать');
+  const foot = el('div', { class: 'actions' }, save,
+    el('button', { class: 'ghost', type: 'button', onclick: close }, 'Отмена'), err);
+  box.append(foot);
+
+  save.addEventListener('click', async () => {
+    const name = nameInp.value.trim();
+    if (!name) {
+      err.hidden = false;
+      err.textContent = 'Укажите название';
+      nameInp.focus();
+      return;
+    }
+    const body = { kind, name, folder: folderSel.value || null };
+    if (kind === 'preset') {
+      body.openType = openSel.value || null;
+      body.flapWeightMax = Number(weightInp.value) || 0;
+      body.furnSetRef = setSel.value || null;
+    }
+    save.disabled = true;
+    try {
+      const data = await api('/api/furniture/nodes', { method: 'POST', body });
+      close();
+      toast(`Создано: «${data.node.name}»`);
+      await loadFurnNodes();
+      if (data.node?.ref) await loadFurnDetail(data.node.ref);
+    } catch (e) {
+      err.hidden = false;
+      err.textContent = e.message;
+    } finally {
+      save.disabled = false;
+    }
+  });
+
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  document.addEventListener('keydown', function onEsc(e) {
+    if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onEsc); }
+  });
+  overlay.append(box);
+  document.body.append(overlay);
+  setTimeout(() => nameInp.focus(), 30);
+}
+
+/** Удалить узел каталога с подтверждением. */
+async function deleteFurnNodeFromBase(node) {
+  if (!node) return;
+  const kindText = node.is_folder ? 'папку' : node.is_set ? 'набор' : 'пресет';
+  const extra = node.is_folder
+    ? '\n\nСодержимое папки переедет на уровень выше — наборы и пресеты не пропадут.'
+    : node.is_set
+      ? '\n\nУдалить набор можно, только если на него не ссылается ни один пресет.'
+      : '\n\nУдалить пресет можно, только если он не используется в сохранённых заказах.';
+  if (!window.confirm(`Удалить ${kindText} «${node.name}»?${extra}`)) return;
+  try {
+    const r = await api('/api/furniture/nodes/' + encodeURIComponent(node.ref), { method: 'DELETE' });
+    toast(r.moved ? `Удалено, элементов перенесено: ${r.moved}` : 'Удалено');
+    if (furnState.currentRef === node.ref) furnState.currentRef = null;
+    await loadFurnNodes();
+    renderFurnDetail();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/** Перенести узел каталога в другую папку. */
+async function moveFurnNodeTo(node, folderRef) {
+  if (!node) return;
+  if ((node.parent_ref ?? null) === (folderRef || null)) return;
+  try {
+    await api('/api/furniture/nodes/' + encodeURIComponent(node.ref), {
+      method: 'PATCH', body: { folder: folderRef || null },
+    });
+    const folder = folderRef ? furnState.nodes.find((n) => n.ref === folderRef) : null;
+    toast(folder ? `Перенесено в «${folder.name}»` : 'Убрано из папки');
+    await loadFurnNodes();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
 
 /** Загрузить дерево каталога фурнитуры. */
 // Загрузка каталога уже идёт. Переход по ссылке вызывает loadFurnNodes, а
@@ -10733,7 +10909,26 @@ function renderFurnDetail() {
   if (set.system_name) meta.push(set.system_name);
   if (set.open_type) meta.push(set.open_type);
   if (set.flap_weight_max) meta.push(`до ${set.flap_weight_max} кг`);
-  frag.append(el('p', { class: 'muted' }, meta.join(' · ')));
+  if (meta.length) frag.append(el('p', { class: 'muted' }, meta.join(' · ')));
+
+  // Действия с узлом: перенос в другую папку и удаление. Каталог правится
+  // целиком, поэтому у любого узла (папки, набора, пресета) есть удаление;
+  // переносить можно наборы и пресеты — папки задаются при создании.
+  const actions = el('div', { class: 'furn-node-actions' });
+  if (!set.is_folder) {
+    const folderSel = furnFolderSelect(set.parent_ref ?? null);
+    folderSel.title = 'Перенести в папку';
+    folderSel.addEventListener('change', () => moveFurnNodeTo(set, folderSel.value));
+    actions.append(el('label', { class: 'furn-move' },
+      el('span', { class: 'muted small' }, 'Папка:'), folderSel));
+  }
+  actions.append(el('button', {
+    class: 'ghost mini danger',
+    type: 'button',
+    title: set.is_folder ? 'Удалить папку' : set.is_set ? 'Удалить набор' : 'Удалить пресет',
+    onclick: () => deleteFurnNodeFromBase(set),
+  }, 'Удалить'));
+  frag.append(actions);
 
   // Системы, в которых применяется узел. Один и тот же комплект может
   // работать в нескольких системах, поэтому это галочки. Сохраняются сразу:
@@ -10772,9 +10967,25 @@ function renderFurnDetail() {
   // на неё из пресета нельзя. Показываем её содержимое, чтобы было понятно,
   // что внутри.
   if (set.is_folder) {
-    const kids = furnState.nodes.filter((n) => n.system_name === set.name && !n.is_folder);
+    const kids = furnState.nodes.filter((n) => n.parent_ref === set.ref);
+    const childFolders = kids.filter((n) => n.is_folder);
+    const childNodes = kids.filter((n) => !n.is_folder);
     frag.append(el('p', { class: 'muted' },
-      `Раздел каталога. Содержит наборов и пресетов: ${kids.length}. Выберите конкретный набор слева.`));
+      `Раздел каталога. Внутри: папок ${childFolders.length}, наборов и пресетов ${childNodes.length}.`));
+    if (childFolders.length) {
+      frag.append(el('div', { class: 'furn-kids' },
+        ...childFolders.map((n) => furnLink(`📁 ${n.name}`, n.ref, { title: 'Открыть папку' }))));
+    }
+    if (childNodes.length) {
+      frag.append(el('div', { class: 'furn-kids' },
+        ...childNodes.map((n) => furnLink(
+          n.is_set ? `${n.name} — ${n.rows_count} дет.` : n.name, n.ref,
+          { title: n.is_set ? 'Открыть состав набора' : 'Открыть пресет' },
+        ))));
+    }
+    if (!kids.length) {
+      frag.append(el('p', { class: 'muted' }, 'Папка пуста: наборы и пресеты можно перенести сюда из их карточек.'));
+    }
     box.replaceChildren(frag);
     return;
   }

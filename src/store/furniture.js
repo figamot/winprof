@@ -10,6 +10,7 @@
  * менять, не трогая расчёт.
  */
 
+import { randomUUID } from 'node:crypto';
 import { expandFurnSpec, furnLimitRanges, checkSashLimits } from '../core/furniture.js';
 import { unitLabel } from '../core/elementSpec.js';
 import { listUnits } from './materials.js';
@@ -254,6 +255,206 @@ export function furnStats(db) {
   };
 }
 
+
+// ─── Правка каталога: создание, перенос, удаление ─────────────────────
+//
+// Каталог приходит из эталона, но локальные фурнитурные системы и наборы
+// заводят и здесь: у производства бывает своя фурнитура. Поэтому недостающие
+// узлы создаются, переносятся между папками и удаляются. Пресеты — единственное,
+// на что ссылается конструктор (`constructions[].furn`), поэтому их удаление
+// проверяется по сохранённым заказам: удалить используемый пресет значило бы
+// сломать расчёт уже посчитанных изделий.
+
+/** Новый ref узла каталога: UUID, как у записей эталона. */
+function newFurnRef() {
+  return randomUUID();
+}
+
+/** Папка каталога по ref или null. */
+function furnFolderOf(db, ref) {
+  if (!ref) return null;
+  return db.prepare('SELECT ref, name, parent_ref, system_name, is_folder FROM furn_sets WHERE ref = ?').get(String(ref)) ?? null;
+}
+
+/**
+ * Создать папку фурнитуры.
+ *
+ * Папка — раздел каталога (фурнитурная система или группа): состава у неё нет,
+ * конструктор её не выбирает, она нужна для порядка в списке. Название
+ * обязательно: по нему в списке строится заголовок группы.
+ *
+ * @returns {{ok:true, node:object} | {ok:false, error:string}}
+ */
+export function createFurnFolder(db, data = {}) {
+  const name = String(data.name ?? '').replace(/\s+/g, ' ').trim();
+  if (!name) return { ok: false, error: 'укажите название папки' };
+  const parent = furnFolderOf(db, data.parent ?? null);
+  if (data.parent && !parent) return { ok: false, error: 'папка-родитель не найдена' };
+  const now = new Date().toISOString();
+  const ref = data.ref ? String(data.ref) : newFurnRef();
+  db.prepare(`INSERT INTO furn_sets
+      (ref, code, name, parent_ref, system_name, is_folder, is_set, note, updated_at)
+      VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)`)
+    .run(ref, data.code ? String(data.code).slice(0, 60) : null, name.slice(0, 200),
+      parent?.ref ?? null, parent?.name ?? null,
+      data.note ? String(data.note).slice(0, 500) : null, now);
+  return { ok: true, node: furnFolderOf(db, ref) };
+}
+
+/**
+ * Создать набор фурнитуры.
+ *
+ * Набор — то, из чего разворачивается состав. Пресет ссылается на набор, а
+ * строки состава добавляются уже в карточке набора.
+ *
+ * @returns {{ok:true, node:object} | {ok:false, error:string}}
+ */
+export function createFurnSet(db, data = {}) {
+  const name = String(data.name ?? '').replace(/\s+/g, ' ').trim();
+  if (!name) return { ok: false, error: 'укажите название набора' };
+  const folder = furnFolderOf(db, data.folder ?? null);
+  if (data.folder && !folder) return { ok: false, error: 'папка не найдена' };
+  const now = new Date().toISOString();
+  const ref = data.ref ? String(data.ref) : newFurnRef();
+  db.prepare(`INSERT INTO furn_sets
+      (ref, code, name, parent_ref, system_name, is_folder, is_set,
+       open_type, flap_weight_max, note, updated_at)
+      VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)`)
+    .run(ref,
+      data.code ? String(data.code).slice(0, 60) : null,
+      name.slice(0, 200),
+      folder?.ref ?? null,
+      folder?.name ?? null,
+      data.openType ? String(data.openType).slice(0, 60) : null,
+      Number(data.flapWeightMax) || 0,
+      data.note ? String(data.note).slice(0, 500) : null,
+      now);
+  return { ok: true, node: db.prepare('SELECT * FROM furn_sets WHERE ref = ?').get(ref) };
+}
+
+/**
+ * Создать пресет фурнитуры.
+ *
+ * Пресет — то, что конструктор ставит на створку: тип открывания, предел веса
+ * и ссылка на набор. Своего состава не имеет.
+ *
+ * @returns {{ok:true, node:object} | {ok:false, error:string}}
+ */
+export function createFurnPreset(db, data = {}) {
+  const name = String(data.name ?? '').replace(/\s+/g, ' ').trim();
+  if (!name) return { ok: false, error: 'укажите название пресета' };
+  const folder = furnFolderOf(db, data.folder ?? null);
+  if (data.folder && !folder) return { ok: false, error: 'папка не найдена' };
+  let setRef = null;
+  if (data.furnSetRef) {
+    const set = db.prepare('SELECT ref, is_set, is_folder FROM furn_sets WHERE ref = ?').get(String(data.furnSetRef));
+    if (!set || !set.is_set || set.is_folder) return { ok: false, error: 'набор для пресета не найден' };
+    setRef = set.ref;
+  }
+  const now = new Date().toISOString();
+  const ref = data.ref ? String(data.ref) : newFurnRef();
+  db.prepare(`INSERT INTO furn_sets
+      (ref, code, name, parent_ref, system_name, is_folder, is_set,
+       open_type, flap_weight_max, furn_set_ref, note, updated_at)
+      VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`)
+    .run(ref,
+      data.code ? String(data.code).slice(0, 60) : null,
+      name.slice(0, 200),
+      folder?.ref ?? null,
+      folder?.name ?? null,
+      data.openType ? String(data.openType).slice(0, 60) : null,
+      Number(data.flapWeightMax) || 0,
+      setRef,
+      data.note ? String(data.note).slice(0, 500) : null,
+      now);
+  return { ok: true, node: db.prepare('SELECT * FROM furn_sets WHERE ref = ?').get(ref) };
+}
+
+/**
+ * Перенести узел каталога в папку (или вынуть из папки).
+ *
+ * Переносить можно наборы и пресеты. Папки не переносим: вложенность папок
+ * задаётся при создании, а перенос папки внутрь её же потомка сломал бы дерево.
+ * Узел запоминает и `parent_ref`, и имя папки: список строится по
+ * `system_name`, и без обновления он остался бы в прежней группе.
+ *
+ * @returns {{ok:true, node:object} | {ok:false, error:string}}
+ */
+export function moveFurnNode(db, ref, folderRef = null) {
+  const node = db.prepare('SELECT ref, name, is_folder FROM furn_sets WHERE ref = ?').get(String(ref));
+  if (!node) return { ok: false, error: 'узел каталога не найден' };
+  if (node.is_folder) return { ok: false, error: 'папку переносить нельзя — задайте вложенность при создании' };
+  const folder = folderRef ? furnFolderOf(db, folderRef) : null;
+  if (folderRef && (!folder || !folder.is_folder)) return { ok: false, error: 'папка не найдена' };
+  db.prepare('UPDATE furn_sets SET parent_ref = ?, system_name = ?, updated_at = ? WHERE ref = ?')
+    .run(folder?.ref ?? null, folder?.name ?? null, new Date().toISOString(), node.ref);
+  return { ok: true, node: db.prepare('SELECT * FROM furn_sets WHERE ref = ?').get(node.ref) };
+}
+
+/** Сколько сохранённых изделий ссылаются на пресет. */
+function furnPresetUsage(db, ref) {
+  try {
+    return db.prepare(
+      "SELECT COUNT(*) AS n FROM order_item WHERE payload LIKE ?",
+    ).get(`%"furn":"${ref}"%`).n;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Удалить узел каталога.
+ *
+ * Папка: её содержимое не пропадает — дети переезжают на место папки (к её
+ * родителю), затем папка удаляется.
+ *
+ * Набор: удалять можно, только если на него не ссылается ни один пресет —
+ * иначе пресеты остались бы без состава и расчёт дал бы предупреждения.
+ *
+ * Пресет: удалять можно, только если он не используется в сохранённых
+ * заказах. Состав набора при этом не трогаем — удаляется только точка выбора.
+ *
+ * @returns {{ok:true, removed:object, moved?:number} | {ok:false, error:string, code?:string}}
+ */
+export function deleteFurnNode(db, ref) {
+  const node = db.prepare('SELECT * FROM furn_sets WHERE ref = ?').get(String(ref));
+  if (!node) return { ok: false, error: 'узел каталога не найден' };
+
+  if (node.is_folder) {
+    // Дети переезжают к родителю папки: удаление раздела не должно уносить
+    // наборы и пресеты, которые в нём лежали.
+    const kids = db.prepare('SELECT ref FROM furn_sets WHERE parent_ref = ?').all(node.ref);
+    const upd = db.prepare('UPDATE furn_sets SET parent_ref = ?, system_name = ?, updated_at = ? WHERE ref = ?');
+    const now = new Date().toISOString();
+    for (const kid of kids) upd.run(node.parent_ref ?? null, node.system_name ?? null, now, kid.ref);
+    db.prepare('DELETE FROM furn_sets WHERE ref = ?').run(node.ref);
+    return { ok: true, removed: { ref: node.ref, name: node.name, kind: 'folder' }, moved: kids.length };
+  }
+
+  if (node.is_set) {
+    const used = db.prepare('SELECT COUNT(*) AS n FROM furn_sets WHERE furn_set_ref = ?').get(node.ref).n;
+    if (used > 0) {
+      return {
+        ok: false, code: 'set_in_use',
+        error: `набор используется пресетами (${used}) — сначала перепривяжите их на другой набор`,
+      };
+    }
+    db.prepare('DELETE FROM furn_sets WHERE ref = ?').run(node.ref);
+    return { ok: true, removed: { ref: node.ref, name: node.name, kind: 'set' } };
+  }
+
+  // Пресет
+  const used = furnPresetUsage(db, node.ref);
+  if (used > 0) {
+    return {
+      ok: false, code: 'preset_in_use',
+      error: `пресет используется в сохранённых заказах (${used}) — удалить нельзя, иначе изделия перестанут считаться`,
+    };
+  }
+  db.prepare('DELETE FROM furn_sets WHERE ref = ?').run(node.ref);
+  return { ok: true, removed: { ref: node.ref, name: node.name, kind: 'preset' } };
+}
+
 /**
  * Развернуть ссылку контура в набор фурнитуры.
  *
@@ -353,8 +554,9 @@ export function listFurnNodes(db, systemId = null) {
   if (systemId && !hasSystemFurniture(db)) systemId = null;
   const rows = systemId
     ? db.prepare(`
-        SELECT s.ref, s.code, s.name, s.system_name, s.is_folder, s.is_set,
-               s.open_type, s.furn_set_ref,
+        SELECT s.ref, s.code, s.name, s.system_name, s.parent_ref, s.note,
+               s.is_folder, s.is_set,
+               s.open_type, s.flap_weight_max, s.furn_set_ref,
                (SELECT COUNT(*) FROM furn_spec f WHERE f.set_ref = s.ref) AS rows_count,
                (SELECT COUNT(*) FROM furn_sets p WHERE p.furn_set_ref = s.ref) AS used_by_presets
           FROM furn_sets s
@@ -362,8 +564,9 @@ export function listFurnNodes(db, systemId = null) {
          ORDER BY s.is_folder DESC, s.is_set ASC, s.system_name, s.name
       `).all(systemId)
     : db.prepare(`
-        SELECT s.ref, s.code, s.name, s.system_name, s.is_folder, s.is_set,
-               s.open_type, s.furn_set_ref,
+        SELECT s.ref, s.code, s.name, s.system_name, s.parent_ref, s.note,
+               s.is_folder, s.is_set,
+               s.open_type, s.flap_weight_max, s.furn_set_ref,
                (SELECT COUNT(*) FROM furn_spec f WHERE f.set_ref = s.ref) AS rows_count,
                (SELECT COUNT(*) FROM furn_sets p WHERE p.furn_set_ref = s.ref) AS used_by_presets
           FROM furn_sets s

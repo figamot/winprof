@@ -28,6 +28,7 @@ import {
   listFurnParts, furnStats,
   createFurnRestriction, updateFurnRestriction, deleteFurnRestriction,
   previewFurnSpec, FURN_SIDE_LABELS,
+  createFurnFolder, createFurnSet, createFurnPreset, moveFurnNode, deleteFurnNode,
 } from '../store/furniture.js';
 import { aggregateSpecLines, aggregateOrderSpec } from '../core/specAggregate.js';
 import { fromCents, sumCents, applyPercent, roundToStep } from '../core/money.js';
@@ -3453,6 +3454,73 @@ export function createServer(db) {
           ok: true,
           systems: furnitureSystemIds(db, ref),
         });
+      }
+
+      // Создание узла каталога: папка, набор или пресет. Каталог в основном
+      // приходит из эталона, но свою фурнитуру заводят и здесь — запись
+      // администраторская, как и правка систем.
+      if (method === 'POST' && path === '/api/furniture/nodes') {
+        requireRole('admin');
+        const body = await readBody(req);
+        const kind = String(body?.kind ?? '').trim();
+        let r;
+        if (kind === 'folder') r = createFurnFolder(db, body);
+        else if (kind === 'set') r = createFurnSet(db, body);
+        else if (kind === 'preset') r = createFurnPreset(db, body);
+        else return fail(res, 400, 'bad_request', 'kind: folder, set или preset');
+        if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+        writeAudit(db, {
+          actor: user.login, action: 'furniture.node.create', entity: 'furn_sets', entityId: r.node.ref,
+          details: { kind, name: r.node.name, parent: r.node.parent_ref ?? null },
+        });
+        return json(res, 201, { ok: true, node: r.node });
+      }
+
+      // Перенос узла в папку (или из папки — folder: null).
+      const furnNodeMatch = /^\/api\/furniture\/nodes\/([^/]+)$/.exec(path);
+      if (furnNodeMatch) {
+        const ref = decodeURIComponent(furnNodeMatch[1]);
+        const node = db.prepare('SELECT * FROM furn_sets WHERE ref = ?').get(ref);
+        if (!node) return fail(res, 404, 'not_found', 'узел каталога не найден');
+
+        if (method === 'PATCH') {
+          requireRole('admin');
+          const body = await readBody(req);
+          if (Object.prototype.hasOwnProperty.call(body ?? {}, 'folder')) {
+            const r = moveFurnNode(db, ref, body.folder ?? null);
+            if (!r.ok) return fail(res, 400, 'bad_request', r.error);
+            writeAudit(db, {
+              actor: user.login, action: 'furniture.node.move', entity: 'furn_sets', entityId: ref,
+              details: { from: node.parent_ref ?? null, to: r.node.parent_ref ?? null },
+            });
+            return json(res, 200, { ok: true, node: r.node });
+          }
+          // Переименование: у узла каталога это единственное текстовое поле,
+          // которое правят вручную.
+          const name = String(body?.name ?? '').replace(/\s+/g, ' ').trim();
+          if (!name) return fail(res, 400, 'bad_request', 'укажите название');
+          db.prepare('UPDATE furn_sets SET name = ?, updated_at = ? WHERE ref = ?')
+            .run(name.slice(0, 200), new Date().toISOString(), ref);
+          writeAudit(db, {
+            actor: user.login, action: 'furniture.node.rename', entity: 'furn_sets', entityId: ref,
+            details: { from: node.name, to: name },
+          });
+          return json(res, 200, { ok: true, node: db.prepare('SELECT * FROM furn_sets WHERE ref = ?').get(ref) });
+        }
+
+        if (method === 'DELETE') {
+          requireRole('admin');
+          const r = deleteFurnNode(db, ref);
+          if (!r.ok) {
+            return fail(res, r.code === 'preset_in_use' || r.code === 'set_in_use' ? 409 : 400,
+              r.code ?? 'bad_request', r.error);
+          }
+          writeAudit(db, {
+            actor: user.login, action: 'furniture.node.delete', entity: 'furn_sets', entityId: ref,
+            details: { kind: r.removed.kind, name: r.removed.name, moved: r.moved ?? 0 },
+          });
+          return json(res, 200, { ok: true, removed: r.removed, moved: r.moved ?? 0 });
+        }
       }
 
       if (method === 'GET' && path === '/api/furniture/parts') {

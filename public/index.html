@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ОкнаПрофи — расчёт и заказ окон</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='4' width='24' height='24' fill='%23e8f0f9' stroke='%23233348' stroke-width='2'/><line x1='16' y1='4' x2='16' y2='28' stroke='%23233348' stroke-width='2'/></svg>">
-  <link rel="stylesheet" href="/style.css?v=381">
+  <link rel="stylesheet" href="/style.css?v=382">
 </head>
 <body>
   <header class="topbar">
@@ -338,8 +338,13 @@
           </p>
           <div class="furn-layout">
             <div class="furn-side">
-              <div class="mat-toolbar">
+              <div class="mat-toolbar furn-toolbar">
                 <input type="search" id="furn-search" class="mat-search" placeholder="Поиск набора…">
+                <!-- Своя фурнитура: каталог в основном приходит из эталона, но
+                     свои папки, наборы и пресеты заводят здесь. -->
+                <button class="ghost mini" id="furn-add-folder" title="Создать папку фурнитуры">+ папка</button>
+                <button class="ghost mini" id="furn-add-set" title="Создать набор фурнитуры">+ набор</button>
+                <button class="ghost mini" id="furn-add-preset" title="Создать пресет фурнитуры">+ пресет</button>
               </div>
               <div id="furn-list" class="furn-list"></div>
             </div>
@@ -376,6 +381,6 @@
   </main>
 
   <div class="toast" id="toast" hidden></div>
-  <script type="module" src="/app.js?v=381"></script>
+  <script type="module" src="/app.js?v=382"></script>
 </body>
 </html>

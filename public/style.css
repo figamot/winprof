@@ -3314,3 +3314,34 @@ table.spec th.art {
   cursor: pointer;
 }
 .tpl-del:hover { color: #b42318; background: #fdecea; border-color: #f5c2c0; }
+
+/* ── Фурнитура: своя фурнитура, папки и перенос ───────────────────────── */
+
+.furn-toolbar { flex-wrap: wrap; gap: 6px; }
+.furn-toolbar .mat-search { flex: 1 1 100%; }
+/* Кнопки создания — в одну строку: колонка слева узкая, и без nowrap
+   подписи «+ папка» ломались на две строки. */
+.furn-toolbar button { flex: 0 0 auto; white-space: nowrap; }
+
+/* Действия с узлом каталога в шапке карточки: перенос и удаление. */
+.furn-node-actions {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin: 8px 0 12px; padding: 8px 10px;
+  background: var(--panel, #f6f8fb); border: 1px solid var(--line, #dfe6ee); border-radius: 8px;
+}
+.furn-move { display: flex; align-items: center; gap: 8px; }
+.furn-move .furn-inp { min-width: 220px; }
+.furn-node-actions button.danger { margin-left: auto; }
+
+/* Содержимое папки: ссылки на вложенные папки, наборы и пресеты. */
+.furn-kids { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
+.furn-kids .furn-link { text-align: left; }
+
+/* Окно создания узла каталога. */
+.furn-form-box { width: min(560px, 92vw); }
+.furn-form-box .pick-search { width: 100%; }
+.furn-form-box .prop-row { align-items: center; gap: 12px; }
+.furn-form-box .prop-key { min-width: 170px; }
+.furn-form-box .furn-inp, .furn-form-box .prop-num { flex: 1 1 auto; min-width: 0; }
+.furn-form-box .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.furn-form-box .prop-hint.danger { margin: 0; }
