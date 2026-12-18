@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=379';
-import { normalizeRule } from './cnnRules.js?v=379';
+import { api, money, el } from './lib.js?v=380';
+import { normalizeRule } from './cnnRules.js?v=380';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,8 +18,8 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=379';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=379';
+} from './schemaBuilder.js?v=380';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=380';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
@@ -27,7 +27,7 @@ import {
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=379';
+} from './elementSpec.js?v=380';
 
 const state = {
   catalog: null,
@@ -2751,8 +2751,10 @@ function openElementSpec(target) {
   // собственного — армирование, соединительный или приставной профиль. Раньше
   // группа «Профили» отсекалась целиком, и добавить такой материал было нельзя.
   //
-  // Заполнения по-прежнему исключены: у полости своё заполнение, оно уже
-  // считается отдельной строкой изделия, и второй раз его добавлять незачем.
+  // Заполнения включены: в конструкторе заполнение не получает материал само по
+  // себе — стеклопакет, стекло или панель назначаются именно через спецификацию
+  // элемента, поэтому группа «Заполнения» должна быть доступна в этом списке
+  // наравне с профилями.
   //
   // Единицу берём из справочника базы материалов (mat_units), чтобы подпись
   // совпадала с карточкой материала, а не с догадкой о коде. Группа нужна,
@@ -2763,7 +2765,6 @@ function openElementSpec(target) {
   // и правка единицы измерения должна быть видна сразу, без перезагрузки.
   let materials = [];
   const buildMaterials = () => (state.matItems || [])
-    .filter((m) => m.group_id !== 'mg-glazing')
     .map((m) => ({
       id: m.id, name: m.name, article: m.code || '',
       unit: m.unit || 'pcs', priceCents: m.price_cents ?? 0,

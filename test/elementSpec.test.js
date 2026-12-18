@@ -773,16 +773,18 @@ test('сборка: локальный материал другого наим�
   assert.equal(lines.length, 2, 'оба материала на месте');
 });
 
-test('профили: доступны в списке материалов спецификации', async () => {
+test('профили и заполнения: доступны в списке материалов спецификации', async () => {
   const { readFileSync } = await import('node:fs');
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   // Раньше группа «Профили» отсекалась целиком — добавить армирование,
-  // соединительный или приставной профиль было нельзя
+  // соединительный или приставной профиль было нельзя. Заполнения тоже были
+  // исключены, хотя в конструкторе материал заполнению назначается только
+  // через спецификацию элемента.
   const at = app.indexOf('const buildMaterials = () => (state.matItems || [])');
   const block = app.slice(at, at + 700);
   assert.ok(at > 0, 'список материалов найден');
   assert.doesNotMatch(block, /mg-profiles/, 'профили не отсекаются');
-  assert.match(block, /mg-glazing/, 'заполнения по-прежнему исключены');
+  assert.doesNotMatch(block, /mg-glazing/, 'заполнения не отсекаются');
   assert.match(block, /groupName/, 'группа для заголовков в списке');
 });
 
