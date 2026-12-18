@@ -54,6 +54,30 @@ export const SPEC_TARGETS = {
 export const SPEC_TARGET_TYPES = Object.keys(SPEC_TARGETS);
 
 /**
+ * Стороны детали, которым можно задать свою спецификацию.
+ *
+ * Группа спецификации — «тип + марка + сторона». Пустая сторона означает
+ * «все стороны»: правила, заведённые до появления сторон, так и работают.
+ * Сторона есть у рам, створок, штапика и накладок: у деталей кольца она
+ * приходит из геометрии (`pos`), у накладок импоста — как «Импост» + сторона.
+ */
+export const SPEC_SIDES = ['Лев', 'Верх', 'Прав', 'Низ'];
+
+/**
+ * Сторона элемента по его `pos` из геометрии.
+ *
+ * Возвращает одну из SPEC_SIDES или пустую строку — «стороны нет, правило
+ * действует на все». «ИмпостПрав» у штапика на стороне импоста читается как
+ * «Прав»: это та же сторона изделия.
+ */
+export function specSideOf(pos) {
+  const raw = String(pos ?? '').trim();
+  if (SPEC_SIDES.includes(raw)) return raw;
+  const m = /^Импост(.+)$/.exec(raw);
+  return m && SPEC_SIDES.includes(m[1]) ? m[1] : '';
+}
+
+/**
  * Области действия спецификации элемента.
  *
  * Пользователь выбирает, куда пробросить состав материалов. Порядок — от
@@ -461,22 +485,23 @@ export function setElementSpecRows(schema, elm, rows) {
 // другие. Ключ — группа «тип + марка», та же, что у правил базы.
 
 /** Ключ группы «тип + марка». */
-export function productSpecKey(elmType, nom) {
-  return `${elmType ?? ''}|${nom ?? ''}`;
+export function productSpecKey(elmType, nom, pos = '') {
+  const side = specSideOf(pos);
+  return `${elmType ?? ''}|${nom ?? ''}${side ? '|' + side : ''}`;
 }
 
 /** Строки спецификации изделия для группы элементов. */
-export function productSpecRows(schema, elmType, nom) {
+export function productSpecRows(schema, elmType, nom, pos = '') {
   const all = schema?.productSpecs;
   if (!all || !elmType) return [];
-  const rows = all[productSpecKey(elmType, nom)];
+  const rows = all[productSpecKey(elmType, nom, pos)];
   return Array.isArray(rows) ? rows : [];
 }
 
 /** Записать строки уровня изделия целиком (пустой список — удалить). */
-export function setProductSpecRows(schema, elmType, nom, rows) {
+export function setProductSpecRows(schema, elmType, nom, rows, pos = '') {
   if (!schema || !elmType) return false;
-  const key = productSpecKey(elmType, nom);
+  const key = productSpecKey(elmType, nom, pos);
   if (!Array.isArray(rows) || rows.length === 0) {
     if (!schema.productSpecs) return true;
     delete schema.productSpecs[key];
@@ -499,27 +524,27 @@ function nextRowIdIn(rows) {
 }
 
 /** Добавить строку на уровень изделия. */
-export function addProductSpecRow(schema, elmType, nom, row) {
-  const rows = productSpecRows(schema, elmType, nom).slice();
+export function addProductSpecRow(schema, elmType, nom, row, pos = '') {
+  const rows = productSpecRows(schema, elmType, nom, pos).slice();
   const next = normalizeSpecRow({ ...row, id: row?.id || nextRowIdIn(rows) });
   rows.push(next);
-  setProductSpecRows(schema, elmType, nom, rows);
+  setProductSpecRows(schema, elmType, nom, rows, pos);
   return next;
 }
 
 /** Изменить строку уровня изделия. */
-export function updateProductSpecRow(schema, elmType, nom, rowId, patch) {
-  const rows = productSpecRows(schema, elmType, nom).map(
+export function updateProductSpecRow(schema, elmType, nom, rowId, patch, pos = '') {
+  const rows = productSpecRows(schema, elmType, nom, pos).map(
     (r) => (r.id === rowId ? normalizeSpecRow({ ...r, ...patch, id: rowId }) : r),
   );
-  setProductSpecRows(schema, elmType, nom, rows);
+  setProductSpecRows(schema, elmType, nom, rows, pos);
   return rows.find((r) => r.id === rowId) ?? null;
 }
 
 /** Убрать строку уровня изделия. */
-export function removeProductSpecRow(schema, elmType, nom, rowId) {
-  const rows = productSpecRows(schema, elmType, nom).filter((r) => r.id !== rowId);
-  setProductSpecRows(schema, elmType, nom, rows);
+export function removeProductSpecRow(schema, elmType, nom, rowId, pos = '') {
+  const rows = productSpecRows(schema, elmType, nom, pos).filter((r) => r.id !== rowId);
+  setProductSpecRows(schema, elmType, nom, rows, pos);
   return rows.length;
 }
 
@@ -629,27 +654,47 @@ export function hasElementSpec(schema, elm) {
 export function specGroupOf(el) {
   const elmType = el?.elm_type ?? '';
   const nom = el?.nom ?? null;
+  const pos = specSideOf(el?.pos);
+  const base = el?.groupLabel || SPEC_TARGETS[elmType]?.label || elmType;
   return {
-    key: `${elmType}|${nom ?? ''}`,
+    key: `${elmType}|${nom ?? ''}${pos ? '|' + pos : ''}`,
     elmType,
     nom,
-    label: el?.groupLabel || SPEC_TARGETS[elmType]?.label || elmType,
+    pos,
+    // Подпись группы: без стороны — как раньше («профиль рамы»), со
+    // стороной — «Рама Лев», «Створка Низ». Так в списке областей действия
+    // сразу видно, к каким деталям применится материал.
+    label: pos ? `${elmType} ${pos}` : base,
   };
 }
 
 /**
- * Правила, подходящие элементу: тот же тип и та же марка.
+ * Подходит ли правило стороне элемента.
+ *
+ * Правило без стороны действует на все стороны марки; правило со стороной —
+ * только на неё. Сравниваем нормализованные стороны: «ИмпостПрав» у штапика
+ * совпадает с «Прав».
+ */
+export function ruleAppliesToSide(rule, pos) {
+  const want = specSideOf(rule?.pos);
+  if (!want) return true;
+  return want === specSideOf(pos);
+}
+
+/**
+ * Правила, подходящие элементу: тот же тип, та же марка и та же сторона.
  *
  * Марка обязательна. У накладок марок три (рама, створка, импост), у
  * профилей — свои; спецификация одной марки не должна попадать на другую.
  * Внутри марки стороны не различаются — накладка рамы прав и накладка рамы
  * верх получают одно правило, как и требуется.
  */
-export function rulesForElement(rules, elmType, nom) {
+export function rulesForElement(rules, elmType, nom, pos = '') {
   if (!Array.isArray(rules) || !rules.length) return [];
   const want = nom ?? null;
   return rules.filter((r) => {
     if (r.elmType !== elmType) return false;
+    if (!ruleAppliesToSide(r, pos)) return false;
     const ruleNom = r.nom ?? null;
     // Правило без марки действует на все марки этого типа: так работает
     // галочка «Использовать для всех элементов этого типа». Раньше оно
@@ -707,13 +752,27 @@ export function buildElementSpecLines(schema, elements, typeRules, lookup, units
     if (!elmType) continue;
     const measure = el.measure ?? { lenMm: Math.round((Number(el.len) || 0) * 1000) };
     const where = el.label || elmType;
+    // Сторона элемента: правило со стороной уточняет правило «на все
+    // стороны». Если для этой стороны тот же материал заведён отдельно,
+    // общее правило того же материала в этом слое не считаем — иначе
+    // материал посчитался бы дважды.
+    const side = specSideOf(el.pos);
+    const preferSide = (rows) => {
+      const sideMaterials = new Set(rows
+        .filter((r) => specSideOf(r.pos))
+        .map((r) => r.materialId)
+        .filter(Boolean));
+      if (!sideMaterials.size) return rows;
+      return rows.filter((r) => specSideOf(r.pos) || !sideMaterials.has(r.materialId));
+    };
+    const typeRulesForEl = preferSide(rulesForElement(typeRules, elmType, el.nom, side));
 
     // Правило на конкретную марку важнее общего правила типа: если материал
     // заведён и «для всех рам», и отдельно «для рамы этой марки», считаем по
     // марке. Иначе материал попал бы в заказ дважды.
-    const specific = rulesForElement(typeRules, elmType, el.nom).filter((r) => (r.nom ?? null) !== null);
+    const specific = typeRulesForEl.filter((r) => (r.nom ?? null) !== null);
     const specificMaterials = new Set(specific.map((r) => r.materialId).filter(Boolean));
-    const typeRows = rulesForElement(typeRules, elmType, el.nom)
+    const typeRows = typeRulesForEl
       .filter((r) => (r.nom ?? null) !== null || !specificMaterials.has(r.materialId));
 
     // Слои от широкого к узкому: глобальные правила → уровень заказа →
@@ -726,10 +785,17 @@ export function buildElementSpecLines(schema, elements, typeRules, lookup, units
     // один и тот же крепёж дважды с разным расчётом — «по шагу вдоль
     // профиля» и «фиксированное количество на угол». Это разные строки, и
     // обе нужны.
+    // Уровень изделия хранит строки и «для всех сторон» (ключ без стороны),
+    // и отдельно для стороны (ключ со стороной). Сначала общие, потом
+    // уточнение стороны; повтор материала уже отсеян в preferSide.
+    const productRows = preferSide(side
+      ? [...productSpecRows(schema, elmType, el.nom, ''), ...productSpecRows(schema, elmType, el.nom, side)]
+      : productSpecRows(schema, elmType, el.nom, ''));
+
     const layers = [
       typeRows,
-      rulesForElement(orderRules, elmType, el.nom),
-      productSpecRows(schema, elmType, el.nom),
+      preferSide(rulesForElement(orderRules, elmType, el.nom, side)),
+      productRows,
       elementSpecRows(schema, el.elm),
     ];
     const seen = new Set();

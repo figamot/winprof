@@ -12,6 +12,7 @@ import {
   rulesForElement, buildElementSpecLines, specKeyOf, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, productSpecRows, setProductSpecRows,
   addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
+  SPEC_SIDES, specSideOf, ruleAppliesToSide, productSpecKey,
 } from '../src/core/elementSpec.js';
 
 import {
@@ -432,7 +433,8 @@ test('интерфейс: пять режимов проброса в окне �
   assert.match(app, /specScopeLabel\(s\.code, groupLabel\)/, 'подписи с названием группы');
   // Каждый уровень уходит в своё хранилище
   assert.match(app, /addElementSpecRow\(schema, target\.elm, rowData\)/, 'элемент — в схему');
-  assert.match(app, /addProductSpecRow\(schema, target\.elm_type, target\.nom, rowData\)/, 'изделие — в схему');
+  assert.match(app, /addProductSpecRow\(schema, target\.elm_type, target\.nom, rowData, specSide\)/,
+    'изделие — в схему (со стороной детали)');
   assert.match(app, /\/api\/spec-rules',[\s\S]{0,700}scope,/, 'заказ и глобальные — в базу');
   assert.match(app, /orderNumber,/, 'номер заказа передаётся на сервер');
 });
@@ -456,7 +458,8 @@ test('интерфейс: один материал не добавляется 
   // «для всех» складывалась с такой же строкой «только это окно».
   assert.match(app, /const sharedRule = \(state\.specRules \|\| \[\]\)\.find/, 'ищем правило базы');
   assert.match(app, /const ownRow = elementSpecRows\(schema, target\.elm\)\.find/, 'ищем строку элемента');
-  assert.match(app, /const productRow = productSpecRows\(schema, target\.elm_type, target\.nom\)/, 'ищем строку изделия');
+  assert.match(app, /const productRow = \[/, 'ищем строку изделия');
+  assert.match(app, /productSpecRows\(schema, target\.elm_type, target\.nom, specSide\)/, 'в том числе для выбранной стороны');
   assert.match(app, /уже есть в спецификации этого элемента/, 'сообщение о дубле элемента');
   assert.match(app, /уже добавлен для «\$\{groupLabel\}» в этом изделии/, 'сообщение о дубле изделия');
   // Дубль ищется в пределах группы «тип + марка», а не по всему типу
@@ -1657,7 +1660,7 @@ test('сервер: правила фильтруются системой и с
   );
   // Создание — с системой из тела; без неё — система по умолчанию.
   assert.match(src, /const systemId = resolveSystemId\(db, body\.system\) \?\? defaultSystemId\(db\)/, 'система в POST');
-  assert.match(src, /store\.createSpecRule\(db, \{ \.\.\.body, scope, orderId, systemId \}\)/, 'правило сохраняет систему');
+  assert.match(src, /store\.createSpecRule\(db, \{ \.\.\.body, scope, orderId, systemId, pos: wantPos \}\)/, 'правило сохраняет систему и сторону');
   // Дубль ищется в пределах своей системы: тот же материал в другой системе —
   // отдельное правило.
   assert.match(src, /\{ elmType: body\.elmType, scope, orderId, systemId \}/, 'дубль в пределах системы');
@@ -1675,3 +1678,120 @@ test('интерфейс: правило уходит в базу с систе�
   assert.match(app, /Система: «\$\{sysName\}»\./, 'подсказка про систему');
   assert.match(app, /система «\$\{sysName\}»/, 'подпись системы в окне');
 });
+
+// ─── Стороны деталей ─────────────────────────────────────────────────
+//
+// Спецификацию можно привязать к стороне детали: «Рама Лев», «Створка Низ» и
+// т.д. Правило без стороны действует на все стороны марки, как раньше.
+
+test('стороны: нормализация и группа со стороной', () => {
+  assert.deepEqual(SPEC_SIDES, ['Лев', 'Верх', 'Прав', 'Низ']);
+  assert.equal(specSideOf('Лев'), 'Лев');
+  assert.equal(specSideOf('ИмпостПрав'), 'Прав', 'штапик на стороне импоста');
+  assert.equal(specSideOf('Импост'), '', 'у импоста стороны нет');
+  assert.equal(specSideOf(null), '');
+
+  const all = specGroupOf({ elm_type: 'Рама', nom: 'f', groupLabel: 'профиль рамы' });
+  assert.equal(all.key, 'Рама|f');
+  assert.equal(all.pos, '');
+  assert.equal(all.label, 'профиль рамы', 'без стороны — прежняя подпись');
+
+  const left = specGroupOf({ elm_type: 'Рама', nom: 'f', pos: 'Лев' });
+  assert.equal(left.key, 'Рама|f|Лев');
+  assert.equal(left.label, 'Рама Лев', 'группа называет сторону');
+});
+
+test('стороны: правило без стороны действует на все, со стороной — только на неё', () => {
+  const rules = [
+    { id: 'all', elmType: 'Рама', nom: 'f', pos: null, materialId: 'm-all' },
+    { id: 'left', elmType: 'Рама', nom: 'f', pos: 'Лев', materialId: 'm-left' },
+  ];
+  assert.deepEqual(rulesForElement(rules, 'Рама', 'f', '').map((r) => r.id), ['all'],
+    'без стороны — только общее правило');
+  assert.deepEqual(rulesForElement(rules, 'Рама', 'f', 'Лев').map((r) => r.id), ['all', 'left'],
+    'левая сторона видит и общее, и своё');
+  assert.deepEqual(rulesForElement(rules, 'Рама', 'f', 'Верх').map((r) => r.id), ['all']);
+  assert.equal(ruleAppliesToSide({ pos: 'Лев' }, 'Лев'), true);
+  assert.equal(ruleAppliesToSide({ pos: 'Лев' }, 'Прав'), false);
+  assert.equal(ruleAppliesToSide({ pos: null }, 'Прав'), true);
+});
+
+test('стороны: материал стороны не задваивается общим правилом', () => {
+  // Один и тот же материал заведён и «на все стороны», и отдельно «на левую».
+  // Для левой стороны должно считаться правило стороны, а не два сразу.
+  const rules = [
+    { id: 'all', elmType: 'Рама', nom: 'f', pos: null, materialId: 'seal', name: 'Уплотнитель', unit: 'm', rule: 'count', factor: 1 },
+    { id: 'left', elmType: 'Рама', nom: 'f', pos: 'Лев', materialId: 'seal', name: 'Уплотнитель', unit: 'm', rule: 'count', factor: 2 },
+  ];
+  const els = [
+    { elm: 1, elm_type: 'Рама', nom: 'f', pos: 'Лев', label: 'Рама лев', measure: { lenMm: 1000 } },
+    { elm: 2, elm_type: 'Рама', nom: 'f', pos: 'Верх', label: 'Рама верх', measure: { lenMm: 1000 } },
+  ];
+  const lines = buildElementSpecLines({}, els, rules, () => null);
+  // Коэффициенты правил разные, поэтому строки складываются по правилу:
+  // 2 — левая сторона, 1 — верхняя. Главное, что материал не посчитан
+  // дважды на одной детали.
+  assert.equal(lines.reduce((a, l) => a + l.qty, 0), 3,
+    '2 (левая сторона) + 1 (верхняя), без задвоения');
+});
+
+test('стороны: спецификация изделия для стороны не задевает другие стороны', () => {
+  const s = { productSpecs: {} };
+  setProductSpecRows(s, 'Створка', 's', [
+    { id: 'es1', materialId: 'hinge', name: 'Петля', unit: 'pcs', rule: 'count', factor: 1 },
+  ], 'Низ');
+  const els = [
+    { elm: 1, elm_type: 'Створка', nom: 's', pos: 'Низ', label: 'Створка низ', measure: { lenMm: 1000 } },
+    { elm: 2, elm_type: 'Створка', nom: 's', pos: 'Верх', label: 'Створка верх', measure: { lenMm: 1000 } },
+  ];
+  const lines = buildElementSpecLines(s, els, [], () => null);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].qty, 1, 'только нижняя сторона');
+  // Общий ключ и ключ стороны сосуществуют.
+  assert.equal(productSpecKey('Створка', 's'), 'Створка|s');
+  assert.equal(productSpecKey('Створка', 's', 'Низ'), 'Створка|s|Низ');
+  assert.equal(productSpecRows(s, 'Створка', 's', 'Низ').length, 1);
+  assert.equal(productSpecRows(s, 'Створка', 's', '').length, 0);
+});
+
+test('стороны: правило базы со стороной сохраняется и читается', () => {
+  withDb((db) => {
+    const all = createSpecRule(db, {
+      elmType: 'Рама', nom: 'f', materialId: 'm1', name: 'Уплотнитель',
+      unit: 'm', rule: 'length', scope: 'all', pos: null,
+    });
+    const left = createSpecRule(db, {
+      elmType: 'Рама', nom: 'f', materialId: 'm2', name: 'Пленка',
+      unit: 'm', rule: 'length', scope: 'all', pos: 'Лев',
+    });
+    assert.equal(all.pos, null, 'без стороны');
+    assert.equal(left.pos, 'Лев', 'сторона сохранена');
+    // Тот же материал на другой стороне — отдельное правило.
+    const right = createSpecRule(db, {
+      elmType: 'Рама', nom: 'f', materialId: 'm2', name: 'Пленка',
+      unit: 'm', rule: 'length', scope: 'all', pos: 'Прав',
+    });
+    assert.equal(right.pos, 'Прав');
+    // Пустая строка и «ИмпостПрав» нормализуются.
+    const norm = updateSpecRule(db, right.id, { pos: 'ИмпостПрав' });
+    assert.equal(norm.pos, 'Прав', 'нормализация стороны');
+    const cleared = updateSpecRule(db, right.id, { pos: '' });
+    assert.equal(cleared.pos, null, 'пусто — все стороны');
+    assert.equal(listSpecRules(db, { elmType: 'Рама' }).length, 3, 'все три правила');
+  });
+});
+
+test('стороны: интерфейс передаёт сторону в правило', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /SPEC_SIDES, specSideOf, ruleAppliesToSide/, 'стороны из движка');
+  assert.match(app, /К деталям:/, 'селектор «к каким деталям»');
+  assert.match(app, /Все «\$\{baseGroupLabel\}» — все стороны/, 'вариант «все стороны»');
+  assert.match(app, /specSides\[target\.elm_type\] = sideSel\.value/, 'выбор стороны запоминается');
+  assert.match(app, /pos: specSide \|\| null/, 'сторона уходит на сервер');
+  assert.match(app, /addProductSpecRow\(schema, target\.elm_type, target\.nom, rowData, specSide\)/,
+    'строка изделия — с ключом стороны');
+  // Сторона показывается в подписи охвата правила.
+  assert.match(app, /rulePos \? `\$\{target\.elm_type\} \$\{rulePos\}` : baseGroupLabel/, 'подпись со стороной');
+});
+

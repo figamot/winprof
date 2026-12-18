@@ -51,6 +51,7 @@ const MIGRATIONS = [
   '034_spec_rules_system.sql',
   '035_colors_to_systems.sql',
   '036_templates.sql',
+  '037_spec_rules_pos.sql',
 ];
 
 export const DELIVERY_STATES = ['Шаблон', 'Черновик', 'Согласован', 'В производстве', 'Готов', 'Отгружен'];
@@ -725,6 +726,9 @@ function specRuleFromRow(r) {
     note: r.note,
     scope: r.scope ?? 'all',
     orderId: r.order_id ?? null,
+    // Сторона детали: 'Лев', 'Верх', 'Прав', 'Низ'. NULL — правило действует
+    // на все стороны этой марки (так работали правила до появления сторон).
+    pos: r.pos ?? null,
     // Система, к которой относится правило. NULL — старое глобальное правило
     // (действует во всех системах); после миграции 034 таких не остаётся.
     systemId: r.system_id ?? null,
@@ -837,6 +841,25 @@ export function getSpecRule(db, id) {
 }
 
 let specRuleSeq = 0;
+/** Стороны детали, к которым можно привязать спецификацию. */
+export const SPEC_RULE_SIDES = ['Лев', 'Верх', 'Прав', 'Низ'];
+
+/**
+ * Сторона правила: только известные стороны, всё остальное — «все стороны».
+ *
+ * Пустое значение храним как NULL: так старые правила и правила «на все
+ * стороны» выглядят одинаково, и уникальный индекс не плодит дубли.
+ */
+export function normalizeSpecRulePos(pos) {
+  const raw = String(pos ?? '').trim();
+  if (!raw) return null;
+  const exact = SPEC_RULE_SIDES.find((s) => s === raw);
+  if (exact) return exact;
+  // Штапик на стороне импоста приходит как «ИмпостПрав»: сторона — «Прав».
+  const m = /^Импост(.+)$/.exec(raw);
+  return m && SPEC_RULE_SIDES.includes(m[1]) ? m[1] : null;
+}
+
 function nextSpecRuleId() {
   specRuleSeq += 1;
   return 'sr-' + Date.now().toString(36) + '-' + specRuleSeq.toString(36);
@@ -858,16 +881,18 @@ export function createSpecRule(db, rule) {
   const systemId = rule.systemId != null && rule.systemId !== ''
     ? String(rule.systemId)
     : inferSpecRuleSystem(db, rule.nom ?? null, rule.materialId ?? null);
+  // Сторона: пусто — правило на все стороны марки, как раньше.
+  const pos = normalizeSpecRulePos(rule.pos);
   db.prepare(`INSERT INTO spec_rules
     (id, elm_type, nom, material_id, name, article, unit, price_cents,
-     rule, factor, step_mm, formula, note, scope, order_id, system_id,
+     rule, factor, step_mm, formula, note, scope, order_id, system_id, pos,
      created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(id, rule.elmType, rule.nom ?? null, rule.materialId,
       rule.name ?? '', rule.article ?? '', rule.unit ?? 'pcs',
       Math.round(Number(rule.priceCents) || 0),
       rule.rule ?? 'length', Number(rule.factor) || 1, Number(rule.stepMm) || 300,
-      rule.formula ?? '', rule.note ?? '', scope, orderId, systemId, now, now);
+      rule.formula ?? '', rule.note ?? '', scope, orderId, systemId, pos, now, now);
   return getSpecRule(db, id);
 }
 
@@ -896,15 +921,16 @@ export function updateSpecRule(db, id, patch) {
   const scope = SPEC_DB_SCOPES.includes(next.scope) ? next.scope : 'all';
   const orderId = scope === 'order' ? (next.orderId ?? null) : null;
   const systemId = next.systemId != null && next.systemId !== '' ? String(next.systemId) : null;
+  const pos = normalizeSpecRulePos(next.pos);
   db.prepare(`UPDATE spec_rules SET
       elm_type = ?, nom = ?, material_id = ?, name = ?, article = ?, unit = ?,
       price_cents = ?, rule = ?, factor = ?, step_mm = ?, formula = ?, note = ?,
-      scope = ?, order_id = ?, system_id = ?, updated_at = ?
+      scope = ?, order_id = ?, system_id = ?, pos = ?, updated_at = ?
     WHERE id = ?`)
     .run(next.elmType, next.nom ?? null, next.materialId, next.name ?? '', next.article ?? '',
       next.unit ?? 'pcs', Math.round(Number(next.priceCents) || 0),
       next.rule ?? 'length', Number(next.factor) || 1, Number(next.stepMm) || 300,
-      next.formula ?? '', next.note ?? '', scope, orderId, systemId, new Date().toISOString(), id);
+      next.formula ?? '', next.note ?? '', scope, orderId, systemId, pos, new Date().toISOString(), id);
   return getSpecRule(db, id);
 }
 

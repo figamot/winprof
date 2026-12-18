@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=378';
-import { normalizeRule } from './cnnRules.js?v=378';
+import { api, money, el } from './lib.js?v=379';
+import { normalizeRule } from './cnnRules.js?v=379';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,15 +18,16 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=378';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=378';
+} from './schemaBuilder.js?v=379';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=379';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
   measureOf, rulesForElement, SPEC_TARGETS, ruleForUnit, migrateElementSpecs,
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
+  SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=378';
+} from './elementSpec.js?v=379';
 
 const state = {
   catalog: null,
@@ -2555,6 +2556,9 @@ function specElementOfHit(hit, schema) {
       elm: d.elm,
       elm_type: d.elm_type,
       nom: d.nom ?? null,
+      // Сторона детали: по ней спецификацию можно привязать к «Рама Лев»,
+      // «Створка Низ» и т.д., а не только ко всем сторонам марки.
+      pos: d.pos ?? null,
       measure: { lenMm: Math.round(len * 1000) },
       label: `${d.elm_type}${d.pos ? ' ' + String(d.pos).toLowerCase() : ''}`,
       groupLabel,
@@ -2596,6 +2600,7 @@ function specElementOfHit(hit, schema) {
       elm: d.elm,
       elm_type: 'Накладка',
       nom: d.nom ?? null,
+      pos: d.pos ?? null,
       measure: { lenMm: Math.round((Number(d.len) || 0) * 1000) },
       label: groupLabel + (d.pos ? ' ' + String(d.pos).toLowerCase() : ''),
       groupLabel,
@@ -2805,7 +2810,36 @@ function openElementSpec(target) {
   // одной детали до всех заказов сразу. Выбор запоминаем в state: после
   // добавления окно перерисовывается, и сброшенный выбор заставлял бы
   // выбирать заново перед каждым материалом.
-  const groupLabel = target.groupLabel || target.elm_type;
+  // Детали, к которым применяется спецификация: сторона детали или все
+  // стороны марки. По умолчанию — сторона кликнутого элемента: щёлкнули
+  // «Рама Лев» и хотим правило для неё. «Все стороны» — прежнее поведение,
+  // оно осталось и работает на всю марку сразу.
+  const baseGroupLabel = target.groupLabel || target.elm_type;
+  const ownSide = specSideOf(target.pos);
+  if (!state.builder.specSides) state.builder.specSides = {};
+  let specSide = ownSide ? (state.builder.specSides[target.elm_type] ?? ownSide) : '';
+  if (specSide && !SPEC_SIDES.includes(specSide)) specSide = '';
+  const groupLabel = specSide ? `${target.elm_type} ${specSide}` : baseGroupLabel;
+  // Селектор «к каким деталям»: показываем только у элементов со стороной —
+  // у заполнения, импоста, фурнитуры и доборов стороны нет.
+  const sideBox = el('label', { class: 'spec-scope-check' });
+  if (ownSide) {
+    sideBox.append(el('span', { class: 'spec-scope-caption' }, 'К деталям:'));
+    const sideSel = el('select', { class: 'spec-scope-select' });
+    const optAll = el('option', { value: '' }, `Все «${baseGroupLabel}» — все стороны`);
+    sideSel.append(optAll);
+    for (const side of SPEC_SIDES) {
+      sideSel.append(el('option', { value: side }, `${target.elm_type} ${side}`));
+    }
+    sideSel.value = specSide;
+    sideSel.addEventListener('change', () => {
+      state.builder.specSides[target.elm_type] = sideSel.value;
+      // Перерисовываем окно: меняются подписи областей действия, размер
+      // выборки и бейджи строк.
+      openElementSpec(target);
+    });
+    sideBox.append(sideSel);
+  }
   const orderNumber = state.builder.orderNumber || null;
   let scope = state.builder.specScope || 'element';
   // Уровень заказа без заказа бессмыслен: окно ещё не сохранено ни в один
@@ -2843,7 +2877,8 @@ function openElementSpec(target) {
         ...(geo.attachments || []),
       ];
       return all.filter((e) => e.elm_type === target.elm_type
-        && (e.nom ?? null) === (target.nom ?? null)).length;
+        && (e.nom ?? null) === (target.nom ?? null)
+        && (!specSide || specSideOf(e.pos) === specSide)).length;
     } catch { return 1; }
   })();
 
@@ -2861,9 +2896,13 @@ function openElementSpec(target) {
     if (scope === 'order' || scope === 'new' || scope === 'all') {
       if (sysName) text += ` Система: «${sysName}».`;
     }
+    if (specSide) {
+      text += ` Сторона: «${specSide}» — материал получат только детали этой стороны.`;
+    }
     scopeHint.textContent = text;
   }
 
+  if (ownSide) footer.append(sideBox);
   footer.append(scopeBox);
 
   /**
@@ -2887,9 +2926,19 @@ function openElementSpec(target) {
     // ли правило на этот заказ. Правило «новые заказы», созданное позже
     // заказа, в нём не действует — показывать его здесь нельзя, иначе
     // пользователь решит, что материал учтён.
-    const shared = rulesForElement(state.specRules || [], target.elm_type, target.nom)
+    const shared = rulesForElement(state.specRules || [], target.elm_type, target.nom, specSide)
       .filter((r) => r.active !== false);
-    const productRows = productSpecRows(schema, target.elm_type, target.nom);
+    // Строки уровня изделия: общие для марки и отдельно для выбранной
+    // стороны. Показываем обе группы, чтобы было видно, откуда взялся
+    // материал; правим каждую под её ключом.
+    const productRows = [
+      ...productSpecRows(schema, target.elm_type, target.nom, '')
+        .map((row) => ({ row, pos: '' })),
+      ...(specSide
+        ? productSpecRows(schema, target.elm_type, target.nom, specSide)
+          .map((row) => ({ row, pos: specSide }))
+        : []),
+    ];
 
     if (!own.length && !shared.length && !productRows.length) {
       list.append(el('div', { class: 'spec-empty' },
@@ -2919,21 +2968,24 @@ function openElementSpec(target) {
     }
 
     // Уровень изделия — живёт в схеме этого окна
-    for (const row of productRows) {
+    for (const { row, pos } of productRows) {
       list.append(specRowCard({
         source: 'product',
         scopeCode: 'product',
         rule: row,
         material: materialOf(row.materialId),
+        noteText: pos
+          ? `Действует на «${target.elm_type} ${pos}» в этом изделии`
+          : `Действует на все «${baseGroupLabel}» в этом изделии — все стороны`,
         onPatch: (patch) => {
           pushHistory();
-          updateProductSpecRow(schema, target.elm_type, target.nom, row.id, patch);
+          updateProductSpecRow(schema, target.elm_type, target.nom, row.id, patch, pos);
           render();
           recalcCells();
         },
         onRemove: () => {
           pushHistory();
-          removeProductSpecRow(schema, target.elm_type, target.nom, row.id);
+          removeProductSpecRow(schema, target.elm_type, target.nom, row.id, pos);
           render();
           recalcCells();
         },
@@ -2972,7 +3024,7 @@ function openElementSpec(target) {
     // Запоминаем показанные материалы и догружаем их свежие данные: единицу,
     // цену и название могли изменить в разделе «Материалы» уже после того,
     // как страница загрузила справочник.
-    shownMaterialIds = [...new Set([...own, ...productRows, ...shared]
+    shownMaterialIds = [...new Set([...own, ...productRows.map((p) => p.row), ...shared]
       .map((r) => r.materialId).filter(Boolean))];
     refreshShownMaterials();
   };
@@ -2980,10 +3032,14 @@ function openElementSpec(target) {
   /** Человеческая подпись охвата правила — для подтверждения удаления. */
   function scopeWhereText(rule) {
     const sys = sysName ? ` системы «${sysName}»` : '';
+    // Подпись берём по стороне самого правила: правило «на все стороны» и
+    // правило конкретной стороны могут быть видны в одном окне.
+    const rulePos = specSideOf(rule?.pos);
+    const label = rulePos ? `${target.elm_type} ${rulePos}` : baseGroupLabel;
     switch (rule.scope) {
-      case 'order': return `«${groupLabel}» в заказе ${orderNumber || ''}`.trim();
-      case 'new': return `«${groupLabel}» в новых заказах${sys}`;
-      default: return `«${groupLabel}» во всех заказах${sys}`;
+      case 'order': return `«${label}» в заказе ${orderNumber || ''}`.trim();
+      case 'new': return `«${label}» в новых заказах${sys}`;
+      default: return `«${label}» во всех заказах${sys}`;
     }
   }
 
@@ -2996,7 +3052,7 @@ function openElementSpec(target) {
    * Различаются только источник данных и подпись — общая строка правится
    * через API и помечена бейджем.
    */
-  function specRowCard({ source, scopeCode = 'element', rule, material, onPatch, onRemove }) {
+  function specRowCard({ source, scopeCode = 'element', rule, material, noteText = null, onPatch, onRemove }) {
     const name = material?.name || rule.name || 'Материал не выбран';
     const qty = specQty(rule, target.measure);
     const price = material ? material.priceCents : rule.priceCents;
@@ -3006,7 +3062,10 @@ function openElementSpec(target) {
     const card = el('div', { class: 'spec-row' + (isShared ? ' is-shared' : isProduct ? ' is-product' : '') });
 
     // Бейдж охвата: у каждой строки видно, докуда она дотягивается.
-    const badgeText = isShared ? specScopeShort(scopeCode) : isProduct ? 'это изделие' : null;
+    const rulePos = specSideOf(rule?.pos);
+    const badgeText = isShared
+      ? specScopeShort(scopeCode) + (rulePos ? ` · ${rulePos}` : '')
+      : isProduct ? (noteText ? 'это изделие' : 'это изделие') : null;
     card.append(el('div', { class: 'spec-row-head' },
       el('span', { class: 'spec-row-name' }, name),
       badgeText ? el('span', { class: 'spec-badge' }, badgeText) : null,
@@ -3017,7 +3076,7 @@ function openElementSpec(target) {
       card.append(el('div', { class: 'spec-shared-note' }, scopeWhereText(rule)));
     } else if (isProduct) {
       card.append(el('div', { class: 'spec-shared-note' },
-        `Действует на все «${groupLabel}» в этом изделии`));
+        noteText || `Действует на все «${baseGroupLabel}» в этом изделии`));
     }
 
     // Единицу измерения материала могли поменять уже после того, как строку
@@ -3137,10 +3196,13 @@ function openElementSpec(target) {
         // разные, это разные группы.
         const sharedRule = (state.specRules || []).find((r) => r.elmType === target.elm_type
           && r.materialId === m.id && (r.nom ?? null) === (target.nom ?? null)
-          && (r.scope || 'all') === scope);
+          && (r.scope || 'all') === scope
+          && specSideOf(r.pos) === specSide);
         const ownRow = elementSpecRows(schema, target.elm).find((r) => r.materialId === m.id);
-        const productRow = productSpecRows(schema, target.elm_type, target.nom)
-          .find((r) => r.materialId === m.id);
+        const productRow = [
+          ...productSpecRows(schema, target.elm_type, target.nom, ''),
+          ...(specSide ? productSpecRows(schema, target.elm_type, target.nom, specSide) : []),
+        ].find((r) => r.materialId === m.id);
 
         if (scope === 'element' && ownRow) {
           toast(`«${m.name}» уже есть в спецификации этого элемента`);
@@ -3161,7 +3223,7 @@ function openElementSpec(target) {
           if (scope === 'element') {
             addElementSpecRow(schema, target.elm, rowData);
           } else {
-            addProductSpecRow(schema, target.elm_type, target.nom, rowData);
+            addProductSpecRow(schema, target.elm_type, target.nom, rowData, specSide);
           }
           openElementSpec(target);
           recalcCells();
@@ -3186,6 +3248,9 @@ function openElementSpec(target) {
             factor: 1,
             scope,
             orderNumber,
+            // Сторона: правило «на все стороны» уходит без неё, правило
+            // конкретной стороны — с «Лев»/«Верх»/«Прав»/«Низ».
+            pos: specSide || null,
             // Правило принадлежит системе, в которой открыт конструктор.
             system: state.builder.systemRef || state.defaultSystemId || '',
           },
@@ -3533,7 +3598,7 @@ function showContextMenu(px, py, hit) {
   const specEl = specElementOfHit(hit, schema);
   if (specEl) {
     const own = elementSpecRows(schema, specEl.elm).length;
-    const shared = rulesForElement(state.specRules || [], specEl.elm_type, specEl.nom).length;
+    const shared = rulesForElement(state.specRules || [], specEl.elm_type, specEl.nom, specEl.pos).length;
     const total = own + shared;
     items.push([total
       ? `Спецификация элемента (${total})`
@@ -3594,7 +3659,7 @@ function showContextMenu(px, py, hit) {
     const onlays = onlaysOfProfile(hit.data);
     if (onlays.length) {
       const count = onlays.reduce((a, o) => a + elementSpecRows(schema, o.elm).length
-        + rulesForElement(state.specRules || [], 'Накладка', onlays[0].nom ?? null).length, 0);
+        + rulesForElement(state.specRules || [], 'Накладка', onlays[0].nom ?? null, onlays[0].pos).length, 0);
       items.push([count ? `Спецификация накладок (${count})` : 'Спецификация накладок',
         () => openElementSpec(specTargetOfOnlay(onlays[0])), 'spec']);
     }

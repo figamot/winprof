@@ -2630,20 +2630,23 @@ export function createServer(db) {
           if (!order) return fail(res, 400, 'bad_request', 'для области «этот заказ» нужен orderNumber');
           orderId = order.id;
         }
-        // Один материал в одной системе и области — одна строка. Повторное
-        // добавление того же материала туда же не должно удваивать
+        // Один материал в одной системе, области и стороне — одна строка.
+        // Повторное добавление того же материала туда же не должно удваивать
         // количество: обновляем существующее правило вместо второго. В
-        // другой системе тот же материал — отдельное правило.
+        // другой системе или на другой стороне — отдельное правило.
         const wantNom = body.nom ?? null;
+        const wantPos = store.normalizeSpecRulePos(body.pos);
         const existing = store.listSpecRules(db, { elmType: body.elmType, scope, orderId, systemId })
-          .find((r) => r.materialId === body.materialId && (r.nom ?? null) === wantNom);
+          .find((r) => r.materialId === body.materialId
+            && (r.nom ?? null) === wantNom
+            && store.normalizeSpecRulePos(r.pos) === wantPos);
         const rule = existing
           ? store.updateSpecRule(db, existing.id, {
             name: body.name, article: body.article, unit: body.unit,
             priceCents: body.priceCents, rule: body.rule,
             factor: body.factor, stepMm: body.stepMm, formula: body.formula,
           })
-          : store.createSpecRule(db, { ...body, scope, orderId, systemId });
+          : store.createSpecRule(db, { ...body, scope, orderId, systemId, pos: wantPos });
 
         // Пересчёт зависит от охвата:
         //   all   — правило видят все заказы, пересчитываем все черновики;
@@ -2668,7 +2671,7 @@ export function createServer(db) {
           actor: user.login,
           action: existing ? 'spec.rule.update' : 'spec.rule.create',
           entity: 'spec_rule', entityId: rule.id,
-          details: { elmType: rule.elmType, name: rule.name, rule: rule.rule, scope, orderId, systemId, replaced: Boolean(existing), recalc },
+          details: { elmType: rule.elmType, nom: rule.nom, pos: rule.pos, name: rule.name, rule: rule.rule, scope, orderId, systemId, replaced: Boolean(existing), recalc },
         });
         return json(res, existing ? 200 : 201, { ok: true, rule, scope, replaced: Boolean(existing), recalc });
       }
@@ -2679,11 +2682,22 @@ export function createServer(db) {
         if (method === 'PATCH') {
           requireRole('manager');
           const body = await readBody(req);
-          const rule = store.updateSpecRule(db, id, body);
+          let rule;
+          try {
+            rule = store.updateSpecRule(db, id, body);
+          } catch (e) {
+            // Правило с такой же маркой, материалом и стороной уже есть:
+            // уникальный индекс не даст завести дубль. Отвечаем понятно,
+            // а не общим 500.
+            if (/UNIQUE/i.test(String(e?.message))) {
+              return fail(res, 409, 'spec_rule_exists', 'такое правило для этой стороны уже есть');
+            }
+            throw e;
+          }
           if (!rule) return fail(res, 404, 'not_found', `правило "${id}" не найдено`);
           writeAudit(db, {
             actor: user.login, action: 'spec.rule.update', entity: 'spec_rule', entityId: id,
-            details: { rule: rule.rule, factor: rule.factor, stepMm: rule.stepMm },
+            details: { rule: rule.rule, factor: rule.factor, stepMm: rule.stepMm, pos: rule.pos },
           });
           return json(res, 200, { ok: true, rule });
         }

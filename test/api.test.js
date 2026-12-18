@@ -960,3 +960,54 @@ test('API: шаблоны — сохранение менеджеру, чтен�
     assert.equal(anon.status, 401, 'без входа списка нет');
   });
 });
+
+// ─── Спецификация элемента: сторона детали ──────────────────────────
+
+test('API: правило спецификации со стороной сохраняется и не заменяет другие стороны', async () => {
+  await withServer(async (call) => {
+    const base = {
+      elmType: 'Рама', nom: 'frame', materialId: 'bead', name: 'Пленка',
+      unit: 'm', rule: 'length', factor: 1, scope: 'all', system: 'pvx-70',
+    };
+    const left = await call('POST', '/api/spec-rules', { ...base, pos: 'Лев' });
+    assert.equal(left.status, 201, JSON.stringify(left.json));
+    assert.equal(left.json.rule.pos, 'Лев', 'сторона сохранена');
+
+    // Тот же материал на другую сторону — отдельное правило, а не замена.
+    const top = await call('POST', '/api/spec-rules', { ...base, pos: 'Верх' });
+    assert.equal(top.status, 201);
+    assert.notEqual(top.json.rule.id, left.json.rule.id, 'разные правила');
+    assert.equal(top.json.rule.pos, 'Верх');
+
+    // Правило «на все стороны» тоже отдельное.
+    const all = await call('POST', '/api/spec-rules', { ...base });
+    assert.equal(all.status, 201);
+    assert.equal(all.json.rule.pos, null);
+
+    // Повтор того же материала на ту же сторону обновляет правило.
+    const again = await call('POST', '/api/spec-rules', { ...base, pos: 'Лев', name: 'Пленка Лев' });
+    assert.equal(again.status, 200);
+    assert.equal(again.json.replaced, true);
+    assert.equal(again.json.rule.id, left.json.rule.id);
+
+    const list = await call('GET', '/api/spec-rules?system=pvx-70&elmType=' + encodeURIComponent('Рама'));
+    assert.equal(list.status, 200);
+    const sides = list.json.rules.map((r) => r.pos ?? null).sort();
+    assert.deepEqual(sides, [null, 'Верх', 'Лев'].sort(), 'все три правила в списке');
+
+    // Сторону можно поменять через PATCH.
+    const moved = await call('PATCH', '/api/spec-rules/' + left.json.rule.id, { pos: 'Низ' });
+    assert.equal(moved.status, 200);
+    assert.equal(moved.json.rule.pos, 'Низ');
+    // А снять сторону нельзя, если правило «на все стороны» с этим же
+    // материалом уже есть: это был бы дубль. Сервер отвечает 409 понятно.
+    const cleared = await call('PATCH', '/api/spec-rules/' + left.json.rule.id, { pos: '' });
+    assert.equal(cleared.status, 409, 'дубль с правилом «все стороны»');
+    assert.match(cleared.json.error.message, /сторон/i);
+
+    // Удаление стороны убирает только её правило.
+    await call('DELETE', '/api/spec-rules/' + top.json.rule.id);
+    const left2 = await call('GET', '/api/spec-rules?system=pvx-70&elmType=' + encodeURIComponent('Рама'));
+    assert.equal(left2.json.rules.length, 2, 'остались «все стороны» и бывшее левое');
+  });
+});
