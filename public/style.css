@@ -3361,3 +3361,12 @@ table.spec th.art {
 .furn-form-box .furn-inp, .furn-form-box .prop-num { flex: 1 1 auto; min-width: 0; }
 .furn-form-box .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .furn-form-box .prop-hint.danger { margin: 0; }
+
+/* Путь до узла каталога: список слева показывает только папки, поэтому
+   вернуться в папку из карточки набора можно по этой строке. */
+.furn-trail {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  margin: 2px 0 6px; font-size: 12px; color: var(--muted, #8494a5);
+}
+.furn-trail .furn-trail-link { text-align: left; }
+.furn-trail-sep { color: var(--muted, #8494a5); }

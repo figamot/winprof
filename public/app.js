@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=384';
-import { normalizeRule } from './cnnRules.js?v=384';
+import { api, money, el } from './lib.js?v=385';
+import { normalizeRule } from './cnnRules.js?v=385';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,8 +18,8 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=384';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=384';
+} from './schemaBuilder.js?v=385';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=385';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
@@ -27,7 +27,7 @@ import {
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=384';
+} from './elementSpec.js?v=385';
 
 const state = {
   catalog: null,
@@ -10703,7 +10703,23 @@ async function loadFurnNodes(systemId = null) {
   }
 }
 
-/** Список узлов каталога слева. */
+/** Пустая ссылка на родителя: каталог эталона пишет её нулями. */
+const FURN_ZERO_REF = /^0{8}-0{4}-0{4}-0{4}-0{12}$/;
+
+/** Узел лежит в корне каталога, а не внутри папки. */
+function isFurnTopLevel(node) {
+  return !node.parent_ref || FURN_ZERO_REF.test(String(node.parent_ref));
+}
+
+/**
+ * Список узлов каталога слева.
+ *
+ * Показываем только верхний уровень: папки и узлы, не добавленные ни в одну
+ * папку. Содержимое папки видно в её карточке — иначе список дублировал бы
+ * дерево и разрастался до сотни строк. Поиск при этом ищет по всему
+ * каталогу, включая узлы внутри папок: найти набор по названию должно быть
+ * можно, не открывая папки вручную.
+ */
 function renderFurnList() {
   const box = $('#furn-list');
   if (!box) return;
@@ -10711,10 +10727,11 @@ function renderFurnList() {
   const rows = query
     ? furnState.nodes.filter((n) => String(n.name).toLowerCase().includes(query)
       || String(n.code ?? '').toLowerCase().includes(query))
-    : furnState.nodes;
+    : furnState.nodes.filter(isFurnTopLevel);
 
   if (!rows.length) {
-    box.replaceChildren(el('p', { class: 'muted' }, 'Ничего не найдено.'));
+    box.replaceChildren(el('p', { class: 'muted' },
+      query ? 'Ничего не найдено.' : 'Каталог пуст.'));
     return;
   }
 
@@ -10732,13 +10749,25 @@ function renderFurnList() {
     const s = furnState.stats;
     frag.append(el('p', { class: 'muted furn-stats' },
       `Наборов: ${s.sets} · пресетов: ${s.presets} · строк состава: ${s.specRows}`));
+    if (!query) {
+      frag.append(el('p', { class: 'muted furn-stats' },
+        'В списке — папки и узлы вне папок; содержимое папки открывается кликом.'));
+    }
   }
   for (const [system, list] of bySystem) {
-    frag.append(el('div', { class: 'furn-system' }, system));
+    // Группировка по системе нужна результатам поиска: в них видны узлы из
+    // разных папок. В обычном списке показаны только папки и корневые узлы —
+    // заголовок «Без системы» над ними ничего не добавляет.
+    if (query) frag.append(el('div', { class: 'furn-system' }, system));
     for (const n of list) {
       const isCurrent = furnState.currentRef === n.ref;
+      // У папки в списке видно, сколько в ней узлов: иначе свёрнутый
+      // раздел выглядит пустым.
+      const kidsCount = n.is_folder
+        ? furnState.nodes.filter((x) => x.parent_ref === n.ref).length
+        : 0;
       const label = n.is_folder
-        ? `📁 ${n.name}`
+        ? `📁 ${n.name}${kidsCount ? ` — ${kidsCount}` : ''}`
         : n.is_set
           ? `${n.name} — ${n.rows_count} дет.`
           : `${n.name}${n.furn_set_ref ? '' : ' ⚠ без набора'}`;
@@ -10931,6 +10960,24 @@ function renderFurnDetail() {
   }
   const set = d.set;
   const frag = document.createDocumentFragment();
+
+  // Путь до узла: в списке слева видны только папки и корневые узлы, поэтому
+  // из карточки набора нужно уметь вернуться в его папку, не разыскивая её.
+  const byRef = new Map(furnState.nodes.map((n) => [n.ref, n]));
+  const trail = [];
+  let parent = set.parent_ref ? byRef.get(set.parent_ref) : null;
+  while (parent && trail.length < 8) {
+    trail.unshift(parent);
+    parent = parent.parent_ref ? byRef.get(parent.parent_ref) : null;
+  }
+  if (trail.length) {
+    const crumbs = [];
+    for (const p of trail) {
+      crumbs.push(furnLink(p.name, p.ref, { cls: 'furn-trail-link', title: 'Открыть папку' }));
+      crumbs.push(el('span', { class: 'furn-trail-sep' }, '/'));
+    }
+    frag.append(el('div', { class: 'furn-trail' }, ...crumbs, el('span', {}, set.name)));
+  }
 
   frag.append(el('h3', { class: 'furn-title' }, set.name));
   const meta = [];

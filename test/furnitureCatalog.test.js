@@ -275,6 +275,14 @@ test('интерфейс фурнитуры: кнопки создания, фо
   assert.match(app, /method: 'PATCH', body: \{ folder: folderRef \|\| null \}/, 'перенос через API');
   // Содержимое папки строится по parent_ref, а не по совпадению названий.
   assert.match(app, /furnState\.nodes\.filter\(\(n\) => n\.parent_ref === set\.ref\)/, 'дети папки по parent_ref');
+  // В списке слева — только верхний уровень: папки и узлы вне папок.
+  // Иначе содержимое папок дублировалось бы в общем списке.
+  assert.match(app, /function isFurnTopLevel\(node\)/, 'признак верхнего уровня');
+  assert.match(app, /furnState\.nodes\.filter\(isFurnTopLevel\)/, 'в списке только верхний уровень');
+  // Поиск ищет по всему каталогу, включая узлы внутри папок.
+  assert.match(app, /const rows = query[\s\S]{0,200}furnState\.nodes\.filter/, 'поиск по всем узлам');
+  // Из карточки узла видно путь до папки: список показывает только папки.
+  assert.match(app, /furn-trail/, 'путь до узла в карточке');
 
   // Типы открывания в форме совпадают с движком расчёта.
   const optionsLine = app.slice(app.indexOf('const FURN_OPEN_TYPE_OPTIONS'), app.indexOf('const furnState = {'));
