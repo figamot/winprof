@@ -1908,6 +1908,158 @@ export function importOrdersBundle(db, raw, store, opts = {}) {
   return result;
 }
 
+
+// ─── Шаблоны изделий ──────────────────────────────────────────────────
+
+/** Маркер и версия файла шаблонов (и раздела в едином файле обмена). */
+export const TEMPLATES_FORMAT = 'oknaprofi/templates';
+export const TEMPLATES_VERSION = 1;
+
+/**
+ * Собрать образ всех шаблонов изделий.
+ *
+ * Шаблон — сохранённое в конструкторе изделие: схема, система, цвета и
+ * настройки конструктива. uid сохраняем: по нему импорт узнаёт тот же шаблон
+ * и обновляет его, а не плодит копии. Внутренний id не выгружаем.
+ *
+ * @param {object} db
+ * @returns {object} конверт
+ */
+export function exportTemplatesBundle(db) {
+  const rows = db.prepare('SELECT * FROM templates ORDER BY updated_at DESC, id').all();
+  const templates = rows.map((r) => {
+    let payload = {};
+    try { payload = JSON.parse(r.payload_json || '{}'); } catch { payload = {}; }
+    return {
+      uid: r.uid ?? null,
+      name: r.name,
+      system: r.system_id ?? null,
+      width: r.width ? Math.round(r.width) : 0,
+      height: r.height ? Math.round(r.height) : 0,
+      payload,
+      createdBy: r.created_by ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  });
+  return {
+    format: TEMPLATES_FORMAT,
+    version: TEMPLATES_VERSION,
+    exportedAt: new Date().toISOString(),
+    app: 'ОкнаПрофи',
+    counts: { templates: templates.length },
+    data: { templates },
+  };
+}
+
+/**
+ * Проверить конверт с шаблонами.
+ *
+ * Шаблон без названия или без схемы бесполезен: вставить в изделие нечего.
+ * Проверка общая для всех и до первой записи в базу.
+ *
+ * @param {object} raw
+ * @returns {{data: object, counts: object}}
+ */
+export function validateTemplatesBundle(raw) {
+  if (!raw || typeof raw !== 'object') throw badRequest('файл пуст или не является JSON-объектом');
+  if (raw.format !== TEMPLATES_FORMAT) {
+    throw badRequest(
+      `это не файл шаблонов «ОкнаПрофи»: ожидался формат "${TEMPLATES_FORMAT}", `
+      + `получено "${raw.format ?? 'без маркера'}"`,
+    );
+  }
+  if (Number(raw.version) > TEMPLATES_VERSION) {
+    throw badRequest(
+      `файл создан более новой версией программы (версия формата ${raw.version}, `
+      + `поддерживается до ${TEMPLATES_VERSION})`,
+    );
+  }
+  const data = raw.data;
+  if (!data || typeof data !== 'object') throw badRequest('в файле нет раздела data');
+  if (!Array.isArray(data.templates)) throw badRequest('в файле нет списка шаблонов (templates)');
+  data.templates.forEach((t, i) => {
+    if (!t || typeof t !== 'object') throw badRequest(`шаблон №${i + 1}: ожидался объект`);
+    if (!String(t.name ?? '').trim()) throw badRequest(`шаблон №${i + 1}: не указано название`);
+    if (!t.payload || typeof t.payload !== 'object' || Array.isArray(t.payload)) {
+      throw badRequest(`шаблон №${i + 1}: нет полезной нагрузки изделия`);
+    }
+    const schema = t.payload.schema;
+    if (!schema || !Array.isArray(schema.constructions) || !schema.constructions.length) {
+      throw badRequest(`шаблон №${i + 1}: в нём нет схемы изделия`);
+    }
+  });
+  return { data, counts: { templates: data.templates.length } };
+}
+
+/**
+ * Импортировать шаблоны.
+ *
+ * Режимы:
+ *   merge   — добавить новые и обновить те, у которых совпал uid: повторный
+ *             импорт не плодит копии;
+ *   replace — то же плюс удалить шаблоны, которых нет в файле (раздел
+ *             заменяется данными из файла).
+ *
+ * uid у старой записи может быть пустым (таблица позволяла NULL): такой
+ * шаблон импортируется как новый, с новым uid.
+ *
+ * @param {object} db
+ * @param {object} raw
+ * @param {{mode?: 'merge'|'replace'}} [opts]
+ * @returns {object} отчёт
+ */
+export function importTemplatesBundle(db, raw, opts = {}) {
+  const mode = opts.mode === 'replace' ? 'replace' : 'merge';
+  const { data } = validateTemplatesBundle(raw);
+  const now = new Date().toISOString();
+  const result = {
+    mode,
+    counts: { templates: data.templates.length },
+    created: 0,
+    updated: 0,
+    removed: 0,
+  };
+
+  if (mode === 'replace') {
+    const keep = new Set(data.templates.map((t) => (t.uid ? String(t.uid) : null)).filter(Boolean));
+    for (const row of db.prepare('SELECT id, uid FROM templates').all()) {
+      if (row.uid && keep.has(String(row.uid))) continue;
+      db.prepare('DELETE FROM templates WHERE id = ?').run(row.id);
+      result.removed += 1;
+    }
+  }
+
+  const findUid = db.prepare('SELECT id FROM templates WHERE uid = ?');
+  const insert = db.prepare(`INSERT INTO templates
+      (uid, name, system_id, width, height, payload_json, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const update = db.prepare(`UPDATE templates SET
+      name = ?, system_id = ?, width = ?, height = ?, payload_json = ?, updated_at = ?
+    WHERE id = ?`);
+
+  for (const t of data.templates) {
+    const name = String(t.name).trim().slice(0, 120);
+    const payload = t.payload;
+    const system = t.system ?? payload.system ?? null;
+    const width = Number(t.width ?? payload.width) || 0;
+    const height = Number(t.height ?? payload.height) || 0;
+    const json = JSON.stringify(payload);
+    const uid = t.uid ? String(t.uid) : randomUUID().replace(/-/g, '').slice(0, 24);
+    const existing = t.uid ? findUid.get(String(t.uid)) : null;
+    if (existing) {
+      update.run(name, system, width, height, json, t.updatedAt ?? now, existing.id);
+      result.updated += 1;
+    } else {
+      insert.run(uid, name, system, width, height, json,
+        t.createdBy ? String(t.createdBy).slice(0, 64) : null,
+        t.createdAt ?? now, t.updatedAt ?? now);
+      result.created += 1;
+    }
+  }
+  return result;
+}
+
 // ─── Единый файл обмена ───────────────────────────────────────────────
 
 /** Группа, в которой живут цвета: см. COLOR_GROUP_ID в store/colors.js. */
@@ -1921,6 +2073,7 @@ export const BACKUP_SECTIONS = [
   { id: 'characteristics', label: 'Характеристики', hint: 'справочник характеристик' },
   { id: 'systems', label: 'Системы', hint: 'системы, настройки, цвета и привязки' },
   { id: 'orders', label: 'Заказы', hint: 'все заказы с позициями и схемами' },
+  { id: 'templates', label: 'Шаблоны', hint: 'сохранённые изделия для вставки' },
   { id: 'constructive', label: 'Конструктив', hint: 'размеры конструктива и цвета слоёв' },
 ];
 
@@ -1931,11 +2084,13 @@ export const BACKUP_SECTION_IDS = BACKUP_SECTIONS.map((s) => s.id);
  * Порядок импорта: зависимости раньше зависимых.
  *
  * Характеристики → материалы → цвета → системы → конструктив → фурнитура →
- * заказы. Связи систем с материалами и фурнитурой разрешаются, только если
- * справочники уже в базе, поэтому они идут после них.
+ * заказы → шаблоны. Связи систем с материалами и фурнитурой разрешаются,
+ * только если справочники уже в базе, поэтому они идут после них. Шаблоны
+ * ссылаются на системы и материалы, поэтому идут последними.
  */
 export const BACKUP_IMPORT_ORDER = [
   'characteristics', 'materials', 'colors', 'systems', 'constructive', 'furniture', 'orders',
+  'templates',
 ];
 
 /**
@@ -1994,6 +2149,9 @@ export function backupSummary(db) {
     constructive: {
       settings: num('SELECT COUNT(*) AS n FROM constructive_settings'),
       colors: num('SELECT COUNT(*) AS n FROM constructive_colors'),
+    },
+    templates: {
+      templates: num('SELECT COUNT(*) AS n FROM templates'),
     },
   };
 }
@@ -2075,6 +2233,13 @@ export function exportBackupBundle(db, opts = {}) {
       const b = exportOrdersBundle(db);
       if (b.data.orders.length) {
         put(id, b, { orders: b.counts.orders, items: b.counts.items });
+      }
+      continue;
+    }
+    if (id === 'templates') {
+      const b = exportTemplatesBundle(db);
+      if (b.data.templates.length) {
+        put(id, b, { templates: b.counts.templates });
       }
       continue;
     }
@@ -2174,6 +2339,7 @@ export function importBackupBundle(db, raw, store, opts = {}) {
     constructive: (sub) => validateConstructiveBundle(sub),
     furniture: (sub) => validateFurnitureBundle(sub),
     orders: (sub) => validateOrdersBundle(sub),
+    templates: (sub) => validateTemplatesBundle(sub),
   };
   // Проверка всех выбранных разделов до первой записи в базу.
   for (const id of selected) validators[id](data[id]);
@@ -2210,6 +2376,7 @@ export function importBackupBundle(db, raw, store, opts = {}) {
       else if (id === 'constructive') r = importConstructiveBundle(db, sub);
       else if (id === 'furniture') r = importFurnitureBundle(db, sub, { mode });
       else if (id === 'orders') r = importOrdersBundle(db, sub, store, { mode });
+      else if (id === 'templates') r = importTemplatesBundle(db, sub, { mode });
       if (r) result.imported[id] = r;
     }
     return result;

@@ -35,8 +35,11 @@ import {
   exportOrdersBundle, validateOrdersBundle, importOrdersBundle,
   exportCharacteristicsBundle, validateCharacteristicsBundle, importCharacteristicsBundle,
   exportSystemsBundle, importSystemsBundle,
+  exportTemplatesBundle, validateTemplatesBundle, importTemplatesBundle,
   MATERIALS_FORMAT, MATERIALS_VERSION, ORDERS_FORMAT, CHARACTERISTICS_FORMAT, SYSTEMS_FORMAT,
+  TEMPLATES_FORMAT,
 } from '../src/store/transfer.js';
+import { createTemplate, listTemplates } from '../src/store/templates.js';
 import { addPhoto } from '../src/store/photos.js';
 import { createSystem, saveConstructive, getConstructive } from '../src/store/systems.js';
 import { createItem } from '../src/store/materials.js';
@@ -118,15 +121,30 @@ function seedFull() {
     unitPrice: 100000, total: 100000, spec: { lines: [], totals: [] },
   });
   recalcOrderTotal(db, oid);
+
+  // Шаблон изделия: схема минимальная, но настоящая — экспорт и импорт
+  // должны переносить её целиком.
+  const tpl = createTemplate(db, {
+    name: 'Шаблон окна',
+    system: 'sys-a',
+    payload: {
+      system: 'sys-a', width: 1200, height: 1400,
+      schema: { width: 1200, height: 1400, constructions: [{ cnstr: 1, parent: 0, kind: 0, x: 1200, y: 1400 }], coordinates: [] },
+      colors: { inside: { ref: 'color-1' }, outside: { ref: 'color-1' } },
+      constructive: { frame: 66 },
+    },
+    actor: 'admin',
+  });
+  assert.equal(tpl.ok, true, tpl.error);
   return db;
 }
 
 // ─── Разделы и выбор ───────────────────────────────────────────────────
 
-test('обмен: разделы меню — ровно семь, и все известны импорту', () => {
+test('обмен: разделы меню — восемь, и все известны импорту', () => {
   assert.deepEqual(
     BACKUP_SECTION_IDS,
-    ['materials', 'furniture', 'colors', 'characteristics', 'systems', 'orders', 'constructive'],
+    ['materials', 'furniture', 'colors', 'characteristics', 'systems', 'orders', 'templates', 'constructive'],
   );
   // Каждый раздел меню должен быть в порядке импорта: иначе галочка есть, а
   // импорт её молча пропустит.
@@ -160,7 +178,7 @@ test('обмен: выбор разделов понимает список, с�
 
 // ─── Экспорт ───────────────────────────────────────────────────────────
 
-test('обмен: экспорт всех разделов содержит маркер и семь разделов', () => {
+test('обмен: экспорт всех разделов содержит маркер и восемь разделов', () => {
   const db = seedFull();
   const b = exportBackupBundle(db);
   assert.equal(b.format, BACKUP_FORMAT);
@@ -212,6 +230,66 @@ test('обмен: в файл едут фотографии материалов
   assert.ok(typeof photos[0].data === 'string' && photos[0].data.length > 10);
   // Декодируется обратно в тот же PNG.
   assert.deepEqual(Buffer.from(photos[0].data, 'base64'), PNG_1X1);
+  db.close();
+});
+
+test('обмен: шаблоны едут в файл и возвращаются', () => {
+  const db = seedFull();
+  const b = exportBackupBundle(db);
+  assert.ok(b.data.templates, 'раздел шаблонов в файле');
+  assert.equal(b.counts.templates.templates, 1, 'один шаблон');
+  const one = b.data.templates.data.templates[0];
+  assert.equal(one.name, 'Шаблон окна');
+  assert.equal(one.system, 'sys-a');
+  assert.ok(Array.isArray(one.payload.schema.constructions), 'схема шаблона в файле');
+  assert.ok(one.uid, 'uid шаблона сохраняется');
+
+  // Импорт в чистую базу: шаблон появляется со схемой и настройками.
+  const target = blankDb();
+  const r = importTemplatesBundle(target, b.data.templates);
+  assert.equal(r.created, 1);
+  assert.equal(r.updated, 0);
+  const list = listTemplates(target);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].name, 'Шаблон окна');
+  const full = target.prepare('SELECT payload_json FROM templates').get();
+  const payload = JSON.parse(full.payload_json);
+  assert.equal(payload.constructive.frame, 66, 'настройки конструктива перенеслись');
+  assert.equal(payload.colors.inside.ref, 'color-1', 'цвета перенеслись');
+
+  // Повторный импорт — обновление по uid, а не копия.
+  const again = importTemplatesBundle(target, b.data.templates);
+  assert.equal(again.created, 0);
+  assert.equal(again.updated, 1);
+  assert.equal(listTemplates(target).length, 1, 'копия не появилась');
+
+  // Режим replace удаляет шаблоны, которых нет в файле.
+  createTemplate(target, {
+    name: 'Лишний',
+    payload: { schema: { constructions: [{ cnstr: 1, parent: 0, kind: 0, x: 100, y: 100 }], width: 100, height: 100 } },
+  });
+  assert.equal(listTemplates(target).length, 2);
+  const replaced = importTemplatesBundle(target, b.data.templates, { mode: 'replace' });
+  assert.equal(replaced.removed, 1, 'лишний шаблон убран');
+  assert.equal(listTemplates(target).length, 1);
+
+  const summary = backupSummary(db);
+  assert.equal(summary.templates.templates, 1, 'сводка считает шаблоны');
+  target.close();
+  db.close();
+});
+
+test('обмен: битый файл шаблонов отвергается до записи', () => {
+  const db = blankDb();
+  assert.throws(() => validateTemplatesBundle({ format: 'чужой', version: 1, data: { templates: [] } }),
+    /не файл шаблонов/);
+  assert.throws(() => validateTemplatesBundle({
+    format: TEMPLATES_FORMAT, version: 1, data: { templates: [{ name: 'Без схемы', payload: {} }] },
+  }), /нет схемы изделия/);
+  assert.throws(() => importTemplatesBundle(db, {
+    format: TEMPLATES_FORMAT, version: 1, data: { templates: [{ name: 'Пусто', payload: {} }] },
+  }), /нет схемы изделия/);
+  assert.equal(listTemplates(db).length, 0, 'в базу ничего не попало');
   db.close();
 });
 
@@ -940,10 +1018,15 @@ test('обмен: в интерфейсе одно меню с галочкам�
 
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /async function openBackupDialog\(/, 'меню открывается');
-  // Все семь разделов есть в меню, с галочками.
+  // Все восемь разделов есть в меню, с галочками.
   for (const id of BACKUP_SECTION_IDS) {
     assert.match(app, new RegExp(`id: '${id}'`), `раздел ${id} есть в меню`);
   }
+  // Шаблоны — отдельная галочка со своим счётчиком: их переносят вместе с
+  // остальными данными, а не собирают заново.
+  assert.match(app, /id: 'templates', label: 'Шаблоны'/, 'раздел шаблонов в меню');
+  assert.match(app, /if \(id === 'templates'\) return `шаблонов \$\{n\(c\.templates\)\}`/,
+    'счётчик шаблонов в меню');
   assert.match(app, /type: 'checkbox', class: 'backup-section'/, 'галочки разделов');
   assert.match(app, /id: 'backup-all'/, 'галочка «Всё»');
   assert.match(app, /Сохраню|Сохранить в файл|backup-export/, 'кнопка выгрузки');

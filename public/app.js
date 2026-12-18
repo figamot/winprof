@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=380';
-import { normalizeRule } from './cnnRules.js?v=380';
+import { api, money, el } from './lib.js?v=381';
+import { normalizeRule } from './cnnRules.js?v=381';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,8 +18,8 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=380';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=380';
+} from './schemaBuilder.js?v=381';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=381';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
@@ -27,7 +27,7 @@ import {
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=380';
+} from './elementSpec.js?v=381';
 
 const state = {
   catalog: null,
@@ -6844,6 +6844,7 @@ const BACKUP_SECTIONS = [
   { id: 'characteristics', label: 'Характеристики', hint: 'справочник характеристик' },
   { id: 'systems', label: 'Системы', hint: 'системы, настройки, цвета и привязки' },
   { id: 'orders', label: 'Заказы', hint: 'все заказы с позициями и схемами' },
+  { id: 'templates', label: 'Шаблоны', hint: 'сохранённые изделия для вставки' },
   { id: 'constructive', label: 'Конструктив', hint: 'размеры конструктива и цвета слоёв' },
 ];
 
@@ -6859,6 +6860,7 @@ function backupCountText(id, c) {
   if (id === 'characteristics') return `характеристик ${n(c.attrs)}`;
   if (id === 'systems') return `систем ${n(c.systems)}` + (c.rules ? `, правил ${n(c.rules)}` : '');
   if (id === 'orders') return `заказов ${n(c.orders)}, позиций ${n(c.items)}`;
+  if (id === 'templates') return `шаблонов ${n(c.templates)}`;
   if (id === 'constructive') return `настроек ${n(c.settings)}, цветов слоёв ${n(c.colors)}`;
   return '';
 }
