@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=385';
-import { normalizeRule } from './cnnRules.js?v=385';
+import { api, money, el } from './lib.js?v=386';
+import { normalizeRule } from './cnnRules.js?v=386';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,8 +18,8 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=385';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=385';
+} from './schemaBuilder.js?v=386';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=386';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
@@ -27,7 +27,7 @@ import {
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=385';
+} from './elementSpec.js?v=386';
 
 const state = {
   catalog: null,
@@ -6971,7 +6971,14 @@ async function exportBackupSelection(box, status) {
       } catch { /* не JSON — оставляем HTTP-код */ }
       throw new Error(msg);
     }
-    const blob = await res.blob();
+    // Читаем байты и оборачиваем в Blob сами. `res.blob()` в Chromium может
+    // отвалиться «Failed to fetch» на большом ответе, который сервер отдаёт
+    // сжатым (gzip): файл экспорта с фотографиями — 20–25 МБ, и выгрузка
+    // падала именно на этом шаге. arrayBuffer() тот же ответ читает штатно.
+    const buf = await res.arrayBuffer();
+    const blob = new Blob([buf], {
+      type: res.headers.get('content-type') || 'application/json; charset=utf-8',
+    });
     const cd = res.headers.get('content-disposition') ?? '';
     const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
     const name = m ? decodeURIComponent(m[1]) : 'oknaprofi-backup.json';

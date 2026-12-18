@@ -1032,6 +1032,22 @@ test('обмен: в интерфейсе одно меню с галочкам�
   assert.match(app, /Сохраню|Сохранить в файл|backup-export/, 'кнопка выгрузки');
 });
 
+
+test('обмен: большой файл экспорта читается через arrayBuffer, а не res.blob()', () => {
+  // Файл со всеми разделами — 20–25 МБ, сервер отдаёт его сжатым. В Chromium
+  // `Response.blob()` на таком ответе отваливается «Failed to fetch», хотя
+  // arrayBuffer() и text() читают его штатно. Поэтому байты читаем сами, а
+  // Blob собираем вручную — иначе кнопка «Сохранить в файл» падала.
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const at = app.indexOf('async function exportBackupSelection');
+  assert.ok(at > 0, 'функция экспорта найдена');
+  const fn = app.slice(at, at + 4000);
+  assert.match(fn, /const buf = await res\.arrayBuffer\(\)/, 'байты читаются arrayBuffer');
+  assert.match(fn, /new Blob\(\[buf\]/, 'Blob собирается вручную');
+  assert.doesNotMatch(fn, /await res\.blob\(\)/, 'res.blob() не используется');
+  assert.match(fn, /URL\.createObjectURL\(blob\)/, 'ссылка на скачивание из Blob');
+});
+
 test('обмен: в меню сказано про картинки материалов', () => {
   // Пользователь должен знать, что фото едут вместе с материалами, а не
   // искать потом, почему карточки пустые.
