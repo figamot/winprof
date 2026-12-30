@@ -157,6 +157,31 @@ export class PageCanvas {
     this.ops.push(`${rgbOp(rgb ?? '#000000')} rg BT /F1 ${size} Tf ${xx.toFixed(2)} ${y.toFixed(2)} Td ${this.hex(str)} Tj ET`);
   }
 
+  /**
+   * Повёрнутый текст.
+   *
+   * (x, y) — точка привязки базовой линии; align выравнивает строку вдоль
+   * её собственного направления. Угол — в градусах против часовой стрелки:
+   * 90° поворачивает горизонтальный текст вертикально, «снизу вверх» (так
+   * подписывают вертикальные размеры на чертежах). Матрица поворота задаётся
+   * оператором `Tm`, поэтому текст остаётся векторным и встраивается тем же
+   * шрифтом.
+   *
+   * @param {number} angle — градусы против часовой стрелки
+   */
+  textRotated(x, y, size, str, angle = 90, align = 'left', rgb = null) {
+    let shift = 0;
+    if (align === 'right') shift = -this.width(str, size);
+    else if (align === 'center') shift = -this.width(str, size) / 2;
+    const rad = ((Number(angle) || 0) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const num = (v) => (Math.abs(v) < 1e-9 ? '0' : v.toFixed(6));
+    this.ops.push(`${rgbOp(rgb ?? '#000000')} rg BT /F1 ${size} Tf `
+      + `${num(cos)} ${num(sin)} ${num(-sin)} ${num(cos)} ${x.toFixed(2)} ${y.toFixed(2)} Tm `
+      + `${shift.toFixed(2)} 0 Td ${this.hex(str)} Tj ET`);
+  }
+
   hex(str) {
     const { embedded } = this.ctx;
     let out = '';
@@ -193,6 +218,19 @@ export class PageCanvas {
   /** Рамка прямоугольника (без заливки). */
   strokeRect(x, y, w, h, width = 0.6, rgb = '#dde4ec') {
     this.ops.push(`${width} w ${rgbOp(rgb)} RG ${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re S`);
+  }
+
+  /**
+   * Контур многоугольника (без заливки).
+   *
+   * @param {Array<[number, number]>} points — вершины в pt
+   */
+  strokePoly(points, width = 0.6, rgb = '#000000') {
+    if (!Array.isArray(points) || points.length < 2) return;
+    const path = points
+      .map(([px, py], i) => `${px.toFixed(2)} ${py.toFixed(2)} ${i ? 'l' : 'm'}`)
+      .join(' ');
+    this.ops.push(`${width} w ${rgbOp(rgb)} RG ${path} h S`);
   }
 
   /**

@@ -2,11 +2,13 @@
  * Отчёт «Чертежи рамы и створок».
  *
  * Для каждой позиции заказа, где есть сохранённая схема изделия, печатается:
- *   • контурный чертёж рамы с габаритами, проёмом и импостами;
- *   • под ним — спецификация элементов рамы (название из базы, количество,
- *     длина) и материалы из спецификаций этих элементов, если они заданы;
- *   • то же для каждой створки: контурный чертёж с габаритом (и размером
- *     стекла), спецификация элементов створки и её материалы.
+ *   • в одном ряду — контурные чертежи рамы и всех створок: габариты,
+ *     проём, импосты, контур стекла и видимые стыки деталей в углах
+ *     (по правилу соединения углов системы);
+ *   • под ними — одна общая спецификация изделия: элементы рамы и каждой
+ *     створки (название из базы, количество, длина) и материалы из
+ *     спецификаций этих элементов, разделённые заголовками «Рама · …»,
+ *     «Створка · …».
  *
  * Геометрия считается тем же движком, что и в конструкторе: сначала
  * применяются настройки конструктива системы позиции, затем buildGeometry.
@@ -19,7 +21,9 @@
  * детали, а не общий агрегат по изделию.
  */
 
-import { buildGeometry } from '../core/schemaBuilder.js';
+import {
+  buildGeometry, cornerOptions, CORNER_JOINTS, ringPolysForJoint,
+} from '../core/schemaBuilder.js';
 import { buildElementSpecLines } from '../core/elementSpec.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
 import { getConstructive, resolveSystemId, getSystem } from '../store/systems.js';
@@ -34,13 +38,19 @@ const WIDTH = PAGE_W - 2 * MARGIN;
 const PAD = 12;
 const INNER_X = LEFT + PAD;
 const INNER_W = WIDTH - 2 * PAD;
-const ROW_H = 14;
+const ROW_H = 13;
+const SECTION_H = 15;
+const TABLE_HEAD_H = 14;
 const DRAW_H = 205;
+/** Высота чертежа в ячейке, когда чертежи стоят рядом (2, 3 или 4 в ряд). */
+const DRAW_H_BY_COLS = { 2: 150, 3: 165, 4: 150 };
+/** Сколько чертежей максимум ставим в один ряд. */
+const MAX_DRAW_COLS = 4;
+/** Высота строки-легенды о соединении углов. */
+const LEGEND_H = 14;
 /** Ниже этой линии контент не рисуем: там колонтитул. */
 const BOTTOM = MARGIN + 28;
 const FOOTER_Y = MARGIN - 6;
-/** Минимальная высота блока «заголовок + чертёж + шапка таблицы + 3 строки». */
-const MIN_BLOCK_H = 24 + DRAW_H + 17 + 3 * ROW_H + 8;
 
 const PROFILE_GROUP_LABEL = { 'Рама': 'Профиль рамы', 'Створка': 'Профиль створки', 'Импост': 'Импост' };
 const ONLAY_GROUP_LABEL = {
@@ -341,27 +351,42 @@ function profileWidth(records, pos, fallback) {
   return p ? Number(p.raw.width) : fallback;
 }
 
+/** Ширины профилей каждой стороны кольца (для внутреннего контура и стыков). */
+function ringWidths(records, fallbackWidth) {
+  const known = records.filter((r) => r.kind === 'profile' && Number(r.raw?.width) > 0)
+    .map((r) => Number(r.raw.width));
+  const base = known.length ? known[0] : fallbackWidth;
+  return {
+    left: profileWidth(records, 'Лев', base),
+    top: profileWidth(records, 'Верх', base),
+    right: profileWidth(records, 'Прав', base),
+    bottom: profileWidth(records, 'Низ', base),
+  };
+}
+
 /** Внутренний контур: отступ от наружного по ширине профилей сторон. */
-function innerRect(outer, records, fallbackWidth) {
-  const widths = records.filter((r) => r.kind === 'profile' && Number(r.raw?.width) > 0).map((r) => Number(r.raw.width));
-  const base = widths.length ? widths[0] : fallbackWidth;
-  const wLeft = profileWidth(records, 'Лев', base);
-  const wTop = profileWidth(records, 'Верх', base);
-  const wRight = profileWidth(records, 'Прав', base);
-  const wBottom = profileWidth(records, 'Низ', base);
+function innerRect(outer, widths) {
   const inner = {
-    x1: outer.x1 + wLeft, y1: outer.y1 + wBottom,
-    x2: outer.x2 - wRight, y2: outer.y2 - wTop,
+    x1: outer.x1 + widths.left, y1: outer.y1 + widths.bottom,
+    x2: outer.x2 - widths.right, y2: outer.y2 - widths.top,
   };
   return inner.x2 > inner.x1 && inner.y2 > inner.y1 ? inner : null;
 }
 
+/** Код и подпись соединения углов для чертежа. */
+function jointInfo(value) {
+  const code = Number.isInteger(Number(value)) && Number(value) in CORNER_JOINTS
+    ? Number(value) : 0;
+  return { joint: code, jointLabel: CORNER_JOINTS[code]?.label ?? '' };
+}
+
 /** Дерево чертежа рамы. */
-function makeFrameUpdate(frameRecords, constructive) {
+function makeFrameUpdate(frameRecords, constructive, jointValue) {
   const profs = frameRecords.filter((r) => r.kind === 'profile');
   const outer = bboxOfProfiles(profs);
   if (!outer) return null;
-  const inner = innerRect(outer, profs, Number(constructive.frame) || 66);
+  const widths = ringWidths(frameRecords, Number(constructive.frame) || 66);
+  const inner = innerRect(outer, widths);
   const impWidth = Number(constructive.impost) > 0 ? Number(constructive.impost) : 80;
   const imps = [];
   for (const r of frameRecords.filter((x) => x.kind === 'impost')) {
@@ -372,20 +397,23 @@ function makeFrameUpdate(frameRecords, constructive) {
     const b = dir === 'v' ? Math.max(o.y1 ?? 0, o.y2 ?? 0) : Math.max(o.x1 ?? 0, o.x2 ?? 0);
     if (b > a) imps.push({ dir, pos, width: impWidth, a, b });
   }
-  return { kind: 'frame', outer, inner, imposts: imps };
+  return { kind: 'frame', outer, inner, widths, ...jointInfo(jointValue), imposts: imps };
 }
 
 /** Дерево чертежа створки. */
-function makeSashDrawing(sashRecords, glasses, constructive) {
+function makeSashDrawing(sashRecords, glasses, constructive, jointValue) {
   const profs = sashRecords.filter((r) => r.kind === 'profile');
   const outer = bboxOfProfiles(profs);
   if (!outer) return null;
+  const widths = ringWidths(sashRecords, Number(constructive.sash) || 81);
   const glassRects = glasses.map((g) => ({
     x1: Math.min(g.x1 ?? 0, g.x2 ?? 0), y1: Math.min(g.y1 ?? 0, g.y2 ?? 0),
     x2: Math.max(g.x1 ?? 0, g.x2 ?? 0), y2: Math.max(g.y1 ?? 0, g.y2 ?? 0),
   })).filter((g) => g.x2 > g.x1 && g.y2 > g.y1);
-  const inner = glassRects.length ? null : innerRect(outer, profs, Number(constructive.sash) || 81);
-  return { kind: 'sash', outer, inner, glasses: glassRects };
+  const inner = glassRects.length ? null : innerRect(outer, widths);
+  return {
+    kind: 'sash', outer, inner, widths, ...jointInfo(jointValue), glasses: glassRects,
+  };
 }
 
 /**
@@ -413,6 +441,10 @@ export function frameReportData(order, opts = {}) {
     try { applyConstructiveFromDb(db, undefined, systemId); } catch { /* без настроек — дефолты движка */ }
     let constructive = {};
     try { constructive = getConstructive(db, systemId)?.values ?? {}; } catch { constructive = {}; }
+    // Правило соединения углов движок уже применил из настроек системы —
+    // читаем его, чтобы начертить стыки деталей в углах рамы и створки.
+    let corners = {};
+    try { corners = cornerOptions(); } catch { corners = {}; }
 
     let geo;
     try { geo = buildGeometry(schema); } catch { return; }
@@ -441,7 +473,7 @@ export function frameReportData(order, opts = {}) {
     // ─── Рама ───
     let frameBlock = null;
     {
-      const drawing = makeFrameUpdate(frame, constructive);
+      const drawing = makeFrameUpdate(frame, constructive, corners.cornerJointFrame);
       const elementRows = buildElementRows(db, frame, nomName);
       const materialRows = buildMaterialRows(db, schema, frame, order, systemId, rules, lookup, units);
       if (drawing || elementRows.length) {
@@ -466,7 +498,7 @@ export function frameReportData(order, opts = {}) {
     // ─── Створки ───
     const sashBlocks = sashes.map((sash, si) => {
       const glasses = (geo.glasses ?? []).filter(alive).filter((g) => g.cnstr === sash.cnstr);
-      const drawing = makeSashDrawing(sash.records, glasses, constructive);
+      const drawing = makeSashDrawing(sash.records, glasses, constructive, corners.cornerJointSash);
       const elementRows = buildElementRows(db, sash.records, nomName);
       const materialRows = buildMaterialRows(db, schema, sash.records, order, systemId, rules, lookup, units);
       const parts = [];
@@ -495,7 +527,15 @@ export function frameReportData(order, opts = {}) {
     }).filter((b) => b.drawing || b.elementRows.length);
 
     if (!frameBlock && !sashBlocks.length) return;
-    items.push({ ...meta, frame: frameBlock, sashes: sashBlocks });
+    // Чертежи в отчёте стоят рядом, а спецификация — одна на изделие.
+    const blocks = [frameBlock, ...sashBlocks].filter(Boolean);
+    items.push({
+      ...meta,
+      frame: frameBlock,
+      sashes: sashBlocks,
+      blocks,
+      specRows: combinedSpecRows(blocks),
+    });
   });
 
   return {
@@ -511,6 +551,26 @@ function tableRows(elementRows, materialRows) {
   if (materialRows.length) {
     rows.push({ type: 'section', title: 'Материалы из спецификации элементов' });
     for (const r of materialRows) rows.push({ type: 'row', ...r });
+  }
+  return rows;
+}
+
+/**
+ * Общая спецификация изделия: элементы и материалы рамы и каждой створки
+ * в одной таблице. Разделы названы по детали, чтобы строки не смешивались,
+ * а таблица читалась сверху вниз как один документ.
+ */
+function combinedSpecRows(blocks) {
+  const rows = [];
+  for (const b of blocks) {
+    if (b.elementRows.length) {
+      rows.push({ type: 'section', title: `${b.title} · Элементы` });
+      for (const r of b.elementRows) rows.push({ type: 'row', ...r });
+    }
+    if (b.materialRows.length) {
+      rows.push({ type: 'section', title: `${b.title} · Материалы из спецификации элементов` });
+      for (const r of b.materialRows) rows.push({ type: 'row', ...r });
+    }
   }
   return rows;
 }
@@ -559,16 +619,6 @@ function drawItemHeader(page, y, item) {
   return y - 10;
 }
 
-/** Заголовок блока «Рама» / «Створка» с габаритами. */
-function drawBlockTitle(page, y, block) {
-  page.text(INNER_X, y, 11, block.title, 'left', INK.accent);
-  const tw = page.width(block.title, 11);
-  if (block.subtitle) page.text(INNER_X + tw + 8, y, 8, block.subtitle, 'left', INK.muted);
-  y -= 7;
-  page.line(INNER_X, y, INNER_X + INNER_W, y, 0.6, 0, INK.accentLine);
-  return y - 5;
-}
-
 /** Горизонтальная размерная линия с засечками и подписью над линией. */
 function dimH(page, x1, x2, y, label, size = 8) {
   page.line(x1, y, x2, y, 0.5, 0, INK.ink);
@@ -580,12 +630,15 @@ function dimH(page, x1, x2, y, label, size = 8) {
   page.text((x1 + x2) / 2, y + 2.5, sz, text, 'center', INK.ink);
 }
 
-/** Вертикальная размерная линия: подпись слева от линии. */
+/**
+ * Вертикальная размерная линия: подпись слева от линии, повёрнута на 90°
+ * против часовой стрелки (читается снизу вверх, как принято на чертежах).
+ */
 function dimV(page, y1, y2, x, label, size = 8) {
   page.line(x, y1, x, y2, 0.5, 0, INK.ink);
   page.line(x - 2.5, y1, x + 2.5, y1, 0.5, 0, INK.ink);
   page.line(x - 2.5, y2, x + 2.5, y2, 0.5, 0, INK.ink);
-  page.text(x - 4, (y1 + y2) / 2 - 2.8, size, String(label), 'right', INK.ink);
+  page.textRotated(x - 4, (y1 + y2) / 2, size, String(label), 90, 'center', INK.ink);
 }
 
 /**
@@ -604,10 +657,13 @@ function drawContour(page, d, x, yTop, w, h) {
 
   const vertImps = d.kind === 'frame' ? (d.imposts ?? []).filter((i) => i.dir === 'v') : [];
   const horzImps = d.kind === 'frame' ? (d.imposts ?? []).filter((i) => i.dir === 'h') : [];
-  const padL = horzImps.length ? 50 : 34;
-  const padR = 10;
-  const padT = vertImps.length ? 30 : 10;
-  const padB = 24;
+  // Слева теперь нужны только засечки и повёрнутая подпись (она занимает
+  // ~10 pt по ширине, а не всю длину числа), поэтому поля компактнее —
+  // чертежам хватает места даже в колонке при 3–4 чертежах в ряд.
+  const padL = horzImps.length ? 42 : 26;
+  const padR = 8;
+  const padT = vertImps.length ? 24 : 8;
+  const padB = 20;
   const availW = w - padL - padR;
   const availH = h - padT - padB;
   const scale = Math.min(availW / wMm, availH / hMm);
@@ -618,13 +674,16 @@ function drawContour(page, d, x, yTop, w, h) {
   const X = (mm) => ox + (mm - outer.x1) * scale;
   const Y = (mm) => oy + (mm - outer.y1) * scale;
 
-  // Наружный контур.
-  page.strokeRect(ox, oy, drawW, drawH, 1.2, INK.ink);
-
-  // Внутренний контур рамы / створки.
-  if (d.inner) {
-    page.strokeRect(X(d.inner.x1), Y(d.inner.y1),
-      (d.inner.x2 - d.inner.x1) * scale, (d.inner.y2 - d.inner.y1) * scale, 0.9, INK.ink);
+  // Кольцо профилей по правилу соединения углов: контуры каждой стороны
+  // (наружная и внутренняя границы) и видимые линии стыка в углах —
+  // 45° на ус или торец короткой детали в длинную.
+  const widths = d.widths ?? (d.inner ? {
+    left: d.inner.x1 - outer.x1, bottom: d.inner.y1 - outer.y1,
+    right: outer.x2 - d.inner.x2, top: outer.y2 - d.inner.y2,
+  } : { left: 0, top: 0, right: 0, bottom: 0 });
+  const ring = ringPolysForJoint(outer.x1, outer.y1, outer.x2, outer.y2, widths, d.joint ?? 0);
+  for (const poly of Object.values(ring)) {
+    page.strokePoly(poly.map(([mx, my]) => [X(mx), Y(my)]), 0.9, INK.ink);
   }
 
   // Импосты — двойными линиями по ширине импоста.
@@ -643,7 +702,7 @@ function drawContour(page, d, x, yTop, w, h) {
 
   // Стекло створки — внутренний контур.
   for (const g of d.glasses ?? []) {
-    page.strokeRect(X(g.x1), Y(g.y1), (g.x2 - g.x1) * scale, (g.y2 - g.y1) * scale, 0.9, INK.ink);
+    page.strokeRect(X(g.x1), Y(g.y1), (g.x2 - g.x1) * scale, (g.y2 - g.y1) * scale, 0.8, INK.ink);
     const gw = Math.round(g.x2 - g.x1);
     const gh = Math.round(g.y2 - g.y1);
     const pxW = (g.x2 - g.x1) * scale;
@@ -690,7 +749,7 @@ function drawContour(page, d, x, yTop, w, h) {
     const positions = [...new Set(horzImps.map((i) => Number(i.pos)).filter((v) => v > outer.y1 && v < outer.y2))]
       .sort((a, b) => a - b);
     const bounds = [outer.y1, ...positions, outer.y2];
-    const cx = ox - 27;
+    const cx = ox - 25;
     page.line(cx, Y(bounds[0]), cx, Y(bounds[bounds.length - 1]), 0.5, 0, INK.ink);
     for (const b of bounds) {
       const py = Y(b);
@@ -702,27 +761,28 @@ function drawContour(page, d, x, yTop, w, h) {
       const b = Y(bounds[i + 1]);
       if (b - a < 8) continue;
       const text = String(Math.round(bounds[i + 1] - bounds[i]));
-      page.text(cx - 4, (a + b) / 2 - 2.5, 6.5, text, 'right', INK.ink);
+      // Подписи вдоль вертикальной цепочки — тоже повёрнуты на 90°.
+      page.textRotated(cx - 4, (a + b) / 2, 6.5, text, 90, 'center', INK.ink);
     }
   }
 }
 
 /** Шапка таблицы спецификации под чертежом. */
 function drawTableHeader(page, y) {
-  // Высота полосы 15 pt: текст сидит по центру, а строка-раздел ниже
-  // начинается ровно под полосой и не перекрывает нижнюю часть букв.
-  page.fillRect(INNER_X, y - 15, INNER_W, 15, 0, INK.surface);
+  // Текст сидит по центру полосы, а строка-раздел ниже начинается ровно
+  // под полосой и не перекрывает нижнюю часть букв.
+  page.fillRect(INNER_X, y - TABLE_HEAD_H, INNER_W, TABLE_HEAD_H, 0, INK.surface);
   let cx = INNER_X;
   for (const c of COLS) {
     const label = c.label.toUpperCase();
     let size = 6.8;
     while (size > 5.4 && page.width(label, size) > c.w - 8) size -= 0.3;
     const tx = c.align === 'right' ? cx + c.w - 4 : c.align === 'center' ? cx + c.w / 2 : cx + 2;
-    page.text(tx, y - 11.5, size, label, c.align, INK.muted);
+    page.text(tx, y - 10.3, size, label, c.align, INK.muted);
     cx += c.w;
   }
-  page.line(INNER_X, y - 15, INNER_X + INNER_W, y - 15, 0.7, 0, INK.accentLine);
-  return y - 15;
+  page.line(INNER_X, y - TABLE_HEAD_H, INNER_X + INNER_W, y - TABLE_HEAD_H, 0.7, 0, INK.accentLine);
+  return y - TABLE_HEAD_H;
 }
 
 /** Строка данных таблицы. */
@@ -739,54 +799,148 @@ function drawDataRow(page, y, row, zebra) {
     while (size > 6.2 && page.width(raw, size) > maxW) size -= 0.2;
     const txt = page.width(raw, size) <= maxW ? raw : fitText(page, raw, size, maxW);
     const tx = c.align === 'right' ? cx + c.w - 4 : c.align === 'center' ? cx + c.w / 2 : cx + 2;
-    page.text(tx, y - 10.3, size, txt, c.align, c.key === 'note' ? INK.muted : INK.ink);
+    page.text(tx, y - 9.5, size, txt, c.align, c.key === 'note' ? INK.muted : INK.ink);
     cx += c.w;
   }
   return y - ROW_H;
 }
 
-/** Строка-раздел таблицы («Элементы», «Материалы…»). */
+/** Строка-раздел таблицы («Рама · Элементы», «Створка · Материалы…»). */
 function drawSectionRow(page, y, title) {
-  page.fillRect(INNER_X, y - 16, INNER_W, 16, 0, INK.surface);
-  page.fillRect(INNER_X, y - 16, 2, 16, 0, INK.accent);
-  page.text(INNER_X + 6, y - 11.5, 7.5, title, 'left', INK.ink);
-  return y - 16;
+  page.fillRect(INNER_X, y - SECTION_H, INNER_W, SECTION_H, 0, INK.surface);
+  page.fillRect(INNER_X, y - SECTION_H, 2, SECTION_H, 0, INK.accent);
+  page.text(INNER_X + 6, y - 10.5, 7.5, title, 'left', INK.ink);
+  return y - SECTION_H;
+}
+
+/** Высота чертежа в ячейке для числа колонок. */
+function drawHeightFor(cols) {
+  if (cols <= 1) return DRAW_H;
+  return DRAW_H_BY_COLS[cols] ?? DRAW_H_BY_COLS[MAX_DRAW_COLS];
 }
 
 /**
- * Нарисовать блок «чертёж + спецификация» с переносом таблицы на страницы.
+ * Разбить подпись на строки по разделителям « · », чтобы она влезла в
+ * колонку рядом со своим чертежом. Неделимый слишком длинный фрагмент
+ * подрезается многоточием.
  */
-function drawBlock(ctx, block) {
-  if (ctx.y - MIN_BLOCK_H < BOTTOM) {
-    ctx.page = ctx.doc.page();
-    ctx.y = drawPageHeader(ctx.page, ctx.order, true);
+function wrapTokens(page, text, size, maxW) {
+  const tokens = String(text ?? '').split(' · ').map((t) => t.trim()).filter(Boolean);
+  if (!tokens.length) return [];
+  const lines = [];
+  let cur = '';
+  for (const tok of tokens) {
+    const piece = page.width(tok, size) <= maxW ? tok : fitText(page, tok, size, maxW);
+    const next = cur ? `${cur} · ${piece}` : piece;
+    if (!cur || page.width(next, size) <= maxW) cur = next;
+    else { lines.push(cur); cur = piece; }
   }
-  ctx.y = drawBlockTitle(ctx.page, ctx.y, block);
-  if (block.drawing) {
-    drawContour(ctx.page, block.drawing, INNER_X, ctx.y, INNER_W, DRAW_H);
-  } else {
-    ctx.page.text(INNER_X, ctx.y - 16, 8.5, 'Чертёж недоступен: в схеме нет контура для этой группы.',
-      'left', INK.muted);
-  }
-  ctx.y -= DRAW_H + 4;
+  if (cur) lines.push(cur);
+  return lines;
+}
 
-  const rows = block.rows ?? [];
-  ctx.y = drawTableHeader(ctx.page, ctx.y);
-  let rowIdx = 0;
-  let firstOnPage = true;
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i];
-    const h = row.type === 'section' ? 16 + 2 * ROW_H : ROW_H;
-    if (ctx.y - h < BOTTOM) {
-      // Продолжение таблицы на новой странице: повторяем название блока и
-      // шапку колонок, чтобы строки не шли «голыми».
+/** Легенда под чертежами: какой стык углов показан у рамы и створок. */
+function drawLegend(page, y, blocks) {
+  const frame = blocks.find((b) => b.drawing?.kind === 'frame' && b.drawing.jointLabel);
+  const sashLabels = [...new Set(blocks
+    .filter((b) => b.drawing?.kind === 'sash' && b.drawing.jointLabel)
+    .map((b) => b.drawing.jointLabel))];
+  const parts = [];
+  if (frame) parts.push(`рама — ${String(frame.drawing.jointLabel).toLowerCase()}`);
+  if (sashLabels.length) {
+    const word = sashLabels.length > 1 ? 'створки' : 'створка';
+    parts.push(`${word} — ${sashLabels.map((s) => String(s).toLowerCase()).join(', ')}`);
+  }
+  if (!parts.length) return y;
+  const base = `Соединение углов: ${parts.join('; ')}.`;
+  const full = `${base} Линия в углу — стык деталей.`;
+  const text = page.width(full, 7.5) <= INNER_W ? full : base;
+  page.text(INNER_X, y - 5, 7.5, fitText(page, text, 7.5, INNER_W), 'left', INK.muted);
+  return y - LEGEND_H;
+}
+
+/**
+ * Ряд(s) чертежей позиции: рама и створки рядом друг с другом.
+ *
+ * При 2 чертежах — две крупные колонки, при 3 — три, при большем числе
+ * чертежи переносятся на следующие ряды по 4 в ряд. Подписи-габариты
+ * переносятся по « · », чтобы не обрезаться в узкой колонке.
+ */
+function drawItemDrawings(ctx, item, blocks) {
+  const total = blocks.length;
+  const cols = Math.min(total, MAX_DRAW_COLS);
+  const drawH = drawHeightFor(cols);
+  const gap = 10;
+  const cellW = (INNER_W - gap * (cols - 1)) / cols;
+
+  for (let start = 0; start < total; start += cols) {
+    const rowBlocks = blocks.slice(start, start + cols);
+    const prepared = rowBlocks.map((b) => ({
+      block: b,
+      lines: b.subtitle ? wrapTokens(ctx.page, b.subtitle, 7, Math.max(40, cellW - 6)) : [],
+    }));
+    const maxLines = Math.max(1, ...prepared.map((p) => p.lines.length));
+    const headerH = 11 + maxLines * 8.5 + 2;
+    const rowH = headerH + drawH + 8;
+    if (ctx.y - rowH < BOTTOM) {
       ctx.page = ctx.doc.page();
       ctx.y = drawPageHeader(ctx.page, ctx.order, true);
-      ctx.page.text(INNER_X, ctx.y, 9.5, `${block.title} (продолжение)`, 'left', INK.muted);
+      const contTitle = `Позиция № ${item.index} · ${item.name} — чертежи (продолжение)`;
+      ctx.page.text(INNER_X, ctx.y, 9.5, fitText(ctx.page, contTitle, 9.5, INNER_W), 'left', INK.muted);
       ctx.y -= 6;
       ctx.page.line(INNER_X, ctx.y, INNER_X + INNER_W, ctx.y, 0.5, 0, INK.accentLine);
       ctx.y -= 8;
+    }
+    const m = rowBlocks.length;
+    const rowW = m * cellW + (m - 1) * gap;
+    const x0 = INNER_X + (INNER_W - rowW) / 2;
+    prepared.forEach((p, i) => {
+      const cx = x0 + i * (cellW + gap);
+      ctx.page.text(cx + 1, ctx.y, 10.5, p.block.title, 'left', INK.accent);
+      let sy = ctx.y - 11;
+      for (const line of p.lines) {
+        ctx.page.text(cx + 1, sy, 7, line, 'left', INK.muted);
+        sy -= 8.5;
+      }
+      const dTop = ctx.y - headerH;
+      if (p.block.drawing) {
+        drawContour(ctx.page, p.block.drawing, cx, dTop, cellW, drawH);
+      } else {
+        ctx.page.text(cx + 2, dTop - 12, 7.5, 'Чертёж недоступен', 'left', INK.muted);
+      }
+    });
+    ctx.y -= rowH;
+  }
+}
+
+/**
+ * Общая спецификация изделия (элементы и материалы рамы и всех створок)
+ * с переносом на следующие страницы и повтором шапки колонок.
+ */
+function drawCombinedSpec(ctx, item, rows) {
+  if (!rows?.length) return;
+  const ensureTableStart = () => {
+    if (ctx.y - (TABLE_HEAD_H + 2 * ROW_H) >= BOTTOM) return;
+    ctx.page = ctx.doc.page();
+    ctx.y = drawPageHeader(ctx.page, ctx.order, true);
+    const contTitle = `Позиция № ${item.index} · ${item.name} — спецификация (продолжение)`;
+    ctx.page.text(INNER_X, ctx.y, 9.5, fitText(ctx.page, contTitle, 9.5, INNER_W), 'left', INK.muted);
+    ctx.y -= 6;
+    ctx.page.line(INNER_X, ctx.y, INNER_X + INNER_W, ctx.y, 0.5, 0, INK.accentLine);
+    ctx.y -= 8;
+  };
+  ensureTableStart();
+  ctx.y = drawTableHeader(ctx.page, ctx.y);
+  let rowIdx = 0;
+  let firstOnPage = true;
+  for (const row of rows) {
+    // Под раздел резервируем место под него и две строки, чтобы заголовок
+    // «Створка · Элементы» не остался в самом низу страницы один.
+    const h = row.type === 'section' ? SECTION_H + 2 * ROW_H : ROW_H;
+    if (ctx.y - h < BOTTOM) {
+      ensureTableStart();
       ctx.y = drawTableHeader(ctx.page, ctx.y);
+      rowIdx = 0;
       firstOnPage = true;
     }
     if (row.type === 'section') {
@@ -821,13 +975,26 @@ export function renderFrameReportPdf(order, opts = {}) {
   }
 
   for (const item of data.items) {
-    if (ctx.y - 30 - MIN_BLOCK_H < BOTTOM) {
+    const blocks = item.blocks ?? [item.frame, ...(item.sashes ?? [])].filter(Boolean);
+    const cols = Math.min(Math.max(blocks.length, 1), MAX_DRAW_COLS);
+    const drawH = drawHeightFor(cols);
+    // Заголовок позиции + ряд чертежей (минимум одна строка подписи) +
+    // легенда + шапка таблицы и хотя бы две строки спецификации.
+    // Резервируем только первый ряд чертежей: если их несколько (много
+    // створок), остальные ряды переносятся по мере вёрстки. Иначе изделие с
+    // 13 створками «не влезало» бы на страницу целиком и начиналось с пустой.
+    const need = 30 + (blocks.length ? 21.5 + drawH + 8 + LEGEND_H : 0)
+      + TABLE_HEAD_H + 2 * ROW_H;
+    if (ctx.y - need < BOTTOM) {
       ctx.page = doc.page();
       ctx.y = drawPageHeader(ctx.page, order, true);
     }
     ctx.y = drawItemHeader(ctx.page, ctx.y, item);
-    if (item.frame) drawBlock(ctx, item.frame);
-    for (const sash of item.sashes) drawBlock(ctx, sash);
+    if (blocks.length) {
+      drawItemDrawings(ctx, item, blocks);
+      ctx.y = drawLegend(ctx.page, ctx.y, blocks);
+    }
+    drawCombinedSpec(ctx, item, item.specRows ?? []);
   }
 
   // Колонтитулы с номерами страниц.
