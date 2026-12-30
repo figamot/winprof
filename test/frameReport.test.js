@@ -1,0 +1,454 @@
+/**
+ * Отчёт «Чертежи рамы и створок»:
+ *   • данные — элементы и материалы рамы/створок, размеры чертежей;
+ *   • PDF — контурные чертежи (вектор), таблицы, перенос на страницы;
+ *   • API — маршрут /api/orders/:number/frames.pdf и права доступа;
+ *   • интерфейс — кнопка отчёта в карточке заказа.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import {
+  openDatabase, tx, upsertProfileSystem, upsertCatalogItem, createSpecRule,
+} from '../src/store/db.js';
+import { saveConstructive } from '../src/store/systems.js';
+import { applyConstructiveFromDb } from '../src/store/constructive.js';
+import { createItem } from '../src/store/materials.js';
+import { createServer } from '../src/app/server.js';
+import { createUser } from '../src/auth/auth.js';
+import { createSchema, splitContour, toggleSash } from '../src/core/schemaBuilder.js';
+import { PdfDocument } from '../src/print/pdfCore.js';
+import { frameReportData, renderFrameReportPdf } from '../src/print/frameReport.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DEMO = JSON.parse(readFileSync(join(__dirname, '..', 'seed', 'demo-catalog.json'), 'utf8'));
+
+/** Проверка таблицы xref по смещениям (как в test/print.test.js). */
+function assertValidXref(buf) {
+  const s = buf.toString('latin1');
+  assert.ok(s.startsWith('%PDF-'), 'заголовок PDF');
+  const m = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(s);
+  assert.ok(m, 'есть startxref и %%EOF');
+  const at = Number(m[1]);
+  assert.equal(s.slice(at, at + 4), 'xref');
+  const count = Number(/^xref\n0 (\d+)\n/.exec(s.slice(at))[1]);
+  const lines = s.slice(at).split('\n');
+  for (let i = 1; i < count; i += 1) {
+    const off = Number(lines[2 + i - 1 + 1].slice(0, 10));
+    assert.equal(s.slice(off, off + `${i} 0 obj`.length), `${i} 0 obj`, `смещение объекта ${i}`);
+  }
+}
+
+/** Декодировать текстовые операторы страниц (CID → Unicode). */
+function decodeOps(ops) {
+  const probe = new PdfDocument();
+  const inv = new Map();
+  for (const [cp, cid] of probe.ctx.embedded.cpToCid) inv.set(cid, cp);
+  const texts = [];
+  let rects = 0;
+  let lines = 0;
+  for (const pageOps of ops) {
+    for (const op of pageOps) {
+      if (op.includes(' re S')) rects += 1;
+      if (op.includes(' l S')) lines += 1;
+      for (const m of op.matchAll(/<([0-9a-f]+)> Tj/g)) {
+        let out = '';
+        for (let i = 0; i < m[1].length; i += 4) {
+          const cp = inv.get(parseInt(m[1].slice(i, i + 4), 16));
+          out += String.fromCodePoint(cp ?? 0x3f);
+        }
+        texts.push(out);
+      }
+    }
+  }
+  return { text: texts.join('\n'), texts, rects, lines };
+}
+
+/** База: настройки конфигурации, материалы с legacy_ref и правила спецификаций. */
+function dbWithMaterials() {
+  const db = openDatabase(':memory:');
+  saveConstructive(db, 'oda-13-30', { values: { frame: 66, sash: 81, impost: 80, shtapik: 20 } });
+  // Ширины профилей нужны уже при построении схемы (splitContour режет
+  // полость с учётом ширины импоста), поэтому применяем настройки сразу.
+  applyConstructiveFromDb(db, undefined, 'oda-13-30');
+  const mk = (data) => {
+    const r = createItem(db, { group_id: 'mg-profiles', ...data });
+    assert.equal(r.ok, true, r.error);
+    return r.item;
+  };
+  const frameMat = mk({ name: 'Профиль рамы тест', code: 'T-FR', unit: 'mp', legacy_ref: 'frame' });
+  const sashMat = mk({ name: 'Профиль створки тест', code: 'T-SA', unit: 'mp', legacy_ref: 'sash' });
+  const impostMat = mk({ name: 'Импост тест', code: 'T-IM', unit: 'mp', legacy_ref: 'mullion' });
+  const shtapikMat = mk({ name: 'Штапик тест', code: 'T-BE', unit: 'mp', legacy_ref: 'bead' });
+  const sealFrame = mk({ name: 'Уплотнитель рамы тест', code: 'T-SF', unit: 'mp' });
+  const screwFrame = mk({ name: 'Саморез рамы тест', code: 'T-KF', unit: 'pcs' });
+  const sealSash = mk({ name: 'Уплотнитель створки тест', code: 'T-SS', unit: 'mp' });
+  const screwSash = mk({ name: 'Саморез створки тест', code: 'T-KS', unit: 'pcs' });
+  const sealImpost = mk({ name: 'Уплотнитель импоста тест', code: 'T-SI', unit: 'mp' });
+
+  const rule = (elmType, nom, material, extra) => createSpecRule(db, {
+    elmType, nom, systemId: 'oda-13-30', materialId: material.id,
+    name: material.name, unit: material.unit, ...extra,
+  });
+  rule('Рама', 'frame', sealFrame, { rule: 'length', factor: 1 });
+  rule('Рама', 'frame', screwFrame, { rule: 'count', factor: 4 });
+  rule('Импост', 'mullion', sealImpost, { rule: 'length', factor: 1 });
+  rule('Створка', 'sash', sealSash, { rule: 'length', factor: 1 });
+  rule('Створка', 'sash', screwSash, { rule: 'count', factor: 2 });
+
+  return {
+    db, frameMat, sashMat, impostMat, shtapikMat,
+    sealFrame, screwFrame, sealSash, screwSash, sealImpost,
+  };
+}
+
+/** Схема 1400×1400: створка слева, импост 80 в середине, глухая часть справа. */
+function oneSashSchema() {
+  const schema = createSchema(1400, 1400);
+  schema.defaultMaterials = {
+    frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+  };
+  splitContour(schema, 1, 'v', 700);
+  toggleSash(schema, 2);
+  return schema;
+}
+
+function testOrder(schema, extra = {}) {
+  return {
+    id: 1,
+    number: 'OP-TEST-1',
+    customer: 'ООО «Тест»',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    items: [{
+      id: 1, name: 'Окно тест', width: 1400, height: 1400, quantity: 2,
+      spec: { system: 'oda-13-30', schema },
+    }],
+    ...extra,
+  };
+}
+
+test('данные отчёта: элементы и материалы рамы и створки разделены', () => {
+  const { db, sealFrame, screwFrame, sealSash, screwSash, sealImpost } = dbWithMaterials();
+  try {
+    const schema = oneSashSchema();
+    const data = frameReportData(testOrder(schema), { db });
+
+    assert.equal(data.order.number, 'OP-TEST-1');
+    assert.equal(data.items.length, 1);
+    const item = data.items[0];
+    assert.equal(item.index, 1);
+    assert.equal(item.name, 'Окно тест');
+    assert.equal(item.width, 1400);
+    assert.equal(item.height, 1400);
+    assert.equal(item.quantity, 2);
+    assert.equal(item.systemName, 'ОДА 13/30');
+
+    // ─── Рама ───
+    const frame = item.frame;
+    assert.ok(frame, 'блок рамы есть');
+    assert.equal(frame.title, 'Рама');
+    assert.match(frame.subtitle, /габарит 1400 × 1400 мм/);
+    assert.match(frame.subtitle, /проём 1268 × 1268 мм/);
+    assert.match(frame.subtitle, /импостов: 1/);
+    assert.equal(frame.drawing.kind, 'frame');
+    assert.deepEqual(frame.drawing.outer, { x1: 0, y1: 0, x2: 1400, y2: 1400 });
+    assert.deepEqual(frame.drawing.inner, { x1: 66, y1: 66, x2: 1334, y2: 1334 });
+    assert.equal(frame.drawing.imposts.length, 1);
+    assert.deepEqual(frame.drawing.imposts[0], {
+      dir: 'v', pos: 700, width: 80, a: 66, b: 1334,
+    });
+
+    const rowOf = (block, name, lengthMm) => block.elementRows
+      .find((r) => r.name === name && (lengthMm == null || r.lengthMm === String(lengthMm)));
+    const prof = rowOf(frame, 'Профиль рамы тест', 1400);
+    assert.deepEqual(prof, {
+      name: 'Профиль рамы тест', qty: '4', unit: 'шт', lengthMm: '1400',
+      totalM: '5.600', note: 'лев, верх, прав, низ',
+    });
+    const imp = rowOf(frame, 'Импост тест', 1268);
+    assert.equal(imp.qty, '1');
+    assert.equal(imp.totalM, '1.268');
+    assert.equal(imp.note, 'вертикальный: 700 мм от левого края');
+    assert.deepEqual(rowOf(frame, 'Штапик тест', 594), {
+      name: 'Штапик тест', qty: '2', unit: 'шт', lengthMm: '594',
+      totalM: '1.188', note: 'низ, верх',
+    });
+    const shRight = rowOf(frame, 'Штапик тест', 1268);
+    assert.equal(shRight.qty, '2');
+    assert.equal(shRight.note, 'прав, импост прав');
+
+    // Материалы рамы: из спецификаций её элементов (рама + импост),
+    // в том числе материал правила «Импост».
+    const matOf = (block, name) => block.materialRows.find((r) => r.name === name);
+    assert.deepEqual(matOf(frame, 'Уплотнитель рамы тест'), {
+      name: 'Уплотнитель рамы тест', qty: '5.6', unit: 'м.п.',
+      lengthMm: '', totalM: '5.600', note: '',
+    });
+    assert.equal(matOf(frame, 'Саморез рамы тест').qty, '16');
+    assert.equal(matOf(frame, 'Саморез рамы тест').totalM, '');
+    assert.equal(matOf(frame, 'Уплотнитель импоста тест').qty, '1.268');
+    assert.equal(matOf(frame, 'Уплотнитель импоста тест').totalM, '1.268');
+    assert.equal(matOf(frame, 'Уплотнитель створки тест'), undefined, 'материал створки не в раме');
+    assert.equal(matOf(frame, 'Саморез створки тест'), undefined);
+
+    // Разделы таблицы идут в нужном порядке: элементы, затем материалы.
+    assert.deepEqual(frame.rows[0], { type: 'section', title: 'Элементы' });
+    const fSec = frame.rows.findIndex((r) => r.type === 'section' && r.title === 'Материалы из спецификации элементов');
+    assert.ok(fSec > 0, 'раздел материалов рамы есть');
+    assert.equal(frame.rows.filter((r) => r.type === 'section').length, 2);
+    assert.ok(frame.rows.slice(fSec + 1).every((r) => r.type === 'row'), 'после раздела — строки материалов');
+    assert.equal(frame.rows.length, 1 + frame.elementRows.length + 1 + frame.materialRows.length);
+
+    // ─── Створка ───
+    assert.equal(item.sashes.length, 1);
+    const sash = item.sashes[0];
+    assert.equal(sash.title, 'Створка');
+    assert.match(sash.subtitle, /габарит 538 × 1212 мм/);
+    assert.match(sash.subtitle, /стекло 320 × 994 мм/);
+    assert.equal(sash.drawing.kind, 'sash');
+    assert.deepEqual(sash.drawing.outer, { x1: 94, y1: 94, x2: 632, y2: 1306 });
+    assert.equal(sash.drawing.glasses.length, 1);
+    assert.deepEqual(sash.drawing.glasses[0], { x1: 203, y1: 203, x2: 523, y2: 1197 });
+    assert.equal(sash.drawing.inner, null);
+
+    assert.deepEqual(rowOf(sash, 'Профиль створки тест', 1212), {
+      name: 'Профиль створки тест', qty: '2', unit: 'шт', lengthMm: '1212',
+      totalM: '2.424', note: 'лев, прав',
+    });
+    assert.deepEqual(rowOf(sash, 'Профиль створки тест', 538), {
+      name: 'Профиль створки тест', qty: '2', unit: 'шт', lengthMm: '538',
+      totalM: '1.076', note: 'верх, низ',
+    });
+
+    // Материалы створки — только её собственные: профиль створки в её
+    // спецификации элементов, без рамы и импоста.
+    assert.deepEqual(matOf(sash, 'Уплотнитель створки тест'), {
+      name: 'Уплотнитель створки тест', qty: '3.5', unit: 'м.п.',
+      lengthMm: '', totalM: '3.500', note: '',
+    });
+    assert.equal(matOf(sash, 'Саморез створки тест').qty, '8');
+    assert.equal(matOf(sash, 'Уплотнитель рамы тест'), undefined, 'материал рамы не в створке');
+    assert.equal(matOf(sash, 'Уплотнитель импоста тест'), undefined);
+    const sSec = sash.rows.findIndex((r) => r.type === 'section' && r.title === 'Материалы из спецификации элементов');
+    assert.ok(sSec > 0, 'раздел материалов створки есть');
+    assert.equal(sash.rows.filter((r) => r.type === 'section').length, 2);
+  } finally {
+    db.close();
+  }
+});
+
+test('данные отчёта: две створки дают два отдельных блока со своими чертежами', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const schema = createSchema(1400, 1400);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    splitContour(schema, 1, 'v', 700);
+    toggleSash(schema, 2);
+    toggleSash(schema, 3);
+    const data = frameReportData(testOrder(schema), { db });
+    const item = data.items[0];
+    assert.equal(item.sashes.length, 2);
+    assert.deepEqual(item.sashes.map((s) => s.title), ['Створка 1', 'Створка 2']);
+    assert.ok(item.sashes[0].drawing.outer.x1 < item.sashes[1].drawing.outer.x1, 'створки на своих местах');
+    for (const s of item.sashes) {
+      assert.equal(s.drawing.kind, 'sash');
+      assert.ok(s.elementRows.some((r) => r.name === 'Профиль створки тест' && r.qty === '2'),
+        'у каждой створки свои профили');
+      assert.ok(s.materialRows.some((r) => r.name === 'Уплотнитель створки тест'));
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: валидный файл, векторные контуры, чертежи и таблицы на страницах', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const order = testOrder(oneSashSchema());
+    const { buffer, pages, ops } = renderFrameReportPdf(order, { db });
+    assertValidXref(buffer);
+    assert.equal(pages, ops.length, 'число страниц совпадает с операторами');
+    assert.ok(pages >= 2, 'рама и створка не помещаются на одну страницу');
+
+    const { text, rects, lines } = decodeOps(ops);
+    // Контурные чертежи — векторные прямоугольники (re S) и размерные линии (l S).
+    assert.ok(rects >= 5, `контуры нарисованы (re S: ${rects})`);
+    assert.ok(lines >= 10, `размерные линии нарисованы (l S: ${lines})`);
+
+    for (const s of [
+      'Чертежи рамы и створок',
+      'Заказ OP-TEST-1',
+      'Позиция № 1 · Окно тест',
+      'Рама',
+      'Створка',
+      'Элементы',
+      'Материалы из спецификации элементов',
+      'Профиль рамы тест',
+      'Профиль створки тест',
+      'Импост тест',
+      'Штапик тест',
+      'Уплотнитель рамы тест',
+      'Уплотнитель створки тест',
+      'Уплотнитель импоста тест',
+      'габарит 1400 × 1400 мм',
+      'габарит 538 × 1212 мм',
+      'стекло 320 × 994 мм',
+      '700',
+    ]) {
+      assert.ok(text.includes(s), `в PDF есть «${s}»`);
+    }
+    assert.ok(!text.includes('undefined'), 'в тексте нет undefined');
+    assert.ok(!text.includes('NaN'), 'в тексте нет NaN');
+
+    // У створки на странице свой заголовок и своя таблица.
+    const pageTexts = ops.map((p) => decodeOps([p]).text);
+    const sashPage = pageTexts.find((t) => t.includes('стекло 320 × 994 мм'));
+    assert.ok(sashPage, 'страница створки найдена');
+    assert.ok(sashPage.includes('Уплотнитель створки тест'));
+    assert.ok(!sashPage.includes('Уплотнитель рамы тест'), 'материалы рамы не попали на страницу створки');
+
+    // Каждая страница заканчивается колонтитулом с номером.
+    for (let i = 0; i < pageTexts.length; i += 1) {
+      assert.ok(pageTexts[i].includes(`Стр. ${i + 1} из ${pages}`), `нумерация страницы ${i + 1}`);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: несколько позиций и продолжение таблицы на новой странице', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const item = testOrder(oneSashSchema()).items[0];
+    const order = {
+      id: 2, number: 'OP-TEST-2', customer: 'ООО «Тест»', createdAt: '2026-01-01T00:00:00.000Z',
+      items: [
+        { ...item, id: 1, name: 'Окно тест 1' },
+        { ...item, id: 2, name: 'Окно тест 2' },
+      ],
+    };
+    const { buffer, pages, ops } = renderFrameReportPdf(order, { db });
+    assertValidXref(buffer);
+    assert.ok(pages >= 3, `две позиции занимают несколько страниц (${pages})`);
+    const { text } = decodeOps(ops);
+    assert.ok(text.includes('Позиция № 1 · Окно тест 1'));
+    assert.ok(text.includes('Позиция № 2 · Окно тест 2'));
+    assert.ok(text.includes('Чертежи рамы и створок (продолжение)'), 'заголовок продолжения на следующих страницах');
+    assert.ok(text.includes('(продолжение)'), 'таблица/блок переносится с пометкой');
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: заказ без изделий со схемой не падает', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const { buffer, pages, ops } = renderFrameReportPdf({ number: 'OP-0', customer: '', items: [] }, { db });
+    assertValidXref(buffer);
+    assert.equal(pages, 1);
+    const { text } = decodeOps(ops);
+    assert.match(text, /нет изделий с сохранённой схемой/);
+
+    // Позиция без схемы просто не попадает в отчёт.
+    const data = frameReportData({ ...testOrder(oneSashSchema()), items: [{ name: 'Без схемы' }] }, { db });
+    assert.deepEqual(data.items, []);
+  } finally {
+    db.close();
+  }
+});
+
+// ─── API и интерфейс ─────────────────────────────────────────────────
+
+function seedDemo(db) {
+  tx(db, () => {
+    for (const ps of Object.values(DEMO.profileSystems)) upsertProfileSystem(db, ps);
+    for (const p of Object.values(DEMO.profiles)) upsertCatalogItem(db, 'profile', p);
+    for (const h of Object.values(DEMO.hardware)) upsertCatalogItem(db, 'hardware', h);
+    for (const g of Object.values(DEMO.glazing)) upsertCatalogItem(db, 'glazing', g);
+  });
+  createUser(db, { login: 'admin', name: 'Администратор', role: 'admin', password: 'secret123' });
+}
+
+async function withServer(fn) {
+  const db = openDatabase(':memory:');
+  seedDemo(db);
+  const server = createServer(db);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ login: 'admin', password: 'secret123' }),
+  });
+  const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
+  const call = async (method, path, body) => {
+    const headers = {};
+    if (body) headers['content-type'] = 'application/json';
+    if (cookie) headers.cookie = cookie;
+    const res = await fetch(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    const text = await res.text();
+    let json; try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, json, headers: res.headers };
+  };
+  const callFetch = (path, init = {}) => fetch(base + path, {
+    ...init, headers: { ...(init.headers ?? {}), ...(cookie ? { cookie } : {}) },
+  });
+  try {
+    await fn({ call, fetch: callFetch, base, db });
+  } finally {
+    await new Promise((r) => server.close(r));
+    db.close();
+  }
+}
+
+test('API: /api/orders/:number/frames.pdf отдаёт PDF отчёта и защищён входом', async () => {
+  await withServer(async ({ call, fetch: authFetch, base }) => {
+    const schema = createSchema(1400, 1400);
+    toggleSash(schema, 1);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    const saved = await call('POST', '/api/orders', {
+      items: [{
+        product: { name: 'Окно тест', system: 'pvx-70', width: 1400, height: 1400, schema },
+        quantity: 1,
+      }],
+    });
+    assert.equal(saved.status, 201, JSON.stringify(saved.json));
+    const number = saved.json.order.number;
+    assert.ok(number, 'заказ сохранён с номером');
+
+    const res = await authFetch(`/api/orders/${number}/frames.pdf`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /^application\/pdf/);
+    const cd = res.headers.get('content-disposition') ?? '';
+    assert.ok(cd.includes(`${number}-`), `имя файла содержит номер: ${cd}`);
+    assert.ok(decodeURIComponent(cd).includes('рама-и-створки'), `имя файла: ${cd}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.equal(buf.subarray(0, 5).toString('latin1'), '%PDF-');
+    assert.ok(buf.length > 20000, `PDF не пустой (${buf.length} байт)`);
+    assert.ok((buf.toString('latin1').match(/\/Type \/Page[^s]/g) ?? []).length >= 1,
+      'в PDF есть хотя бы одна страница');
+
+    // Без входа — 401.
+    const anon = await fetch(`${base}/api/orders/${number}/frames.pdf`);
+    assert.equal(anon.status, 401);
+    // Неизвестный заказ — 404.
+    const missing = await authFetch('/api/orders/NO-SUCH/frames.pdf');
+    assert.equal(missing.status, 404);
+  });
+});
+
+test('UI и сервер: кнопка «Чертежи рамы и створок» ведёт на frames.pdf', () => {
+  const appJs = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  const serverJs = readFileSync(join(__dirname, '..', 'src', 'app', 'server.js'), 'utf8');
+  assert.ok(appJs.includes('/api/orders/${o.number}/frames.pdf'), 'кнопка в карточке заказа');
+  assert.ok(appJs.includes('Чертежи рамы и створок'), 'подпись кнопки');
+  assert.ok(serverJs.includes("'frames.pdf': renderFrameReportPdf"), 'маршрут подключён к отчёту');
+  assert.match(serverJs, /pdf\|spec\\\.pdf\|glass\\\.pdf\|frames\\\.pdf/, 'frames.pdf в разборе пути');
+});

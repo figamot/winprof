@@ -34,6 +34,7 @@ import { aggregateSpecLines, aggregateOrderSpec } from '../core/specAggregate.js
 import { fromCents, sumCents, applyPercent, roundToStep } from '../core/money.js';
 import { renderElevationSvg } from '../render/svg.js';
 import { renderProposalPdf, renderSpecificationPdf, renderGlassSpecificationPdf } from '../print/documents.js';
+import { renderFrameReportPdf } from '../print/frameReport.js';
 import { renderOrderCsv } from '../print/csv.js';
 import { parsePriceList } from '../import/priceList.js';
 import * as store from '../store/db.js';
@@ -2786,7 +2787,7 @@ export function createServer(db) {
       }
 
       // Печатные формы и выгрузка заказа (блок 12)
-      const docMatch = /^\/api\/orders\/([^/]+)\/(pdf|spec\.pdf|glass\.pdf|export\.csv)$/.exec(path);
+      const docMatch = /^\/api\/orders\/([^/]+)\/(pdf|spec\.pdf|glass\.pdf|frames\.pdf|export\.csv)$/.exec(path);
       if (method === 'GET' && docMatch) {
         const key = decodeURIComponent(docMatch[1]);
         const kind = docMatch[2];
@@ -2804,21 +2805,32 @@ export function createServer(db) {
           });
           return res.end(csv);
         }
-        const builders = { 'pdf': renderProposalPdf, 'spec.pdf': renderSpecificationPdf, 'glass.pdf': renderGlassSpecificationPdf };
-        const suffix = { 'pdf': 'КП', 'spec.pdf': 'спецификация', 'glass.pdf': 'стеклопакеты' }[kind];
+        const builders = {
+          'pdf': renderProposalPdf,
+          'spec.pdf': renderSpecificationPdf,
+          'glass.pdf': renderGlassSpecificationPdf,
+          'frames.pdf': renderFrameReportPdf,
+        };
+        const suffix = {
+          'pdf': 'КП', 'spec.pdf': 'спецификация', 'glass.pdf': 'стеклопакеты',
+          'frames.pdf': 'рама-и-створки',
+        }[kind];
         // КП печатает эскизы и описание позиций, поэтому ему нужны названия
         // фурнитуры и типы открывания: в позиции хранятся только ссылки на
         // пресеты, а печатать «44624c42-0c4d-11ed-…» бессмысленно.
         //
         // ?sketches=0 — компактное КП без эскизов: на заказе в 40 позиций
         // документ с чертежами выходит длинным, а иногда нужна только таблица.
+        // Отчёт «Чертежи рамы и створок» считается по сохранённым схемам
+        // позиций: ему нужна база — настройки конструктива системы, названия
+        // материалов и правила спецификаций элементов.
         const opts = kind === 'pdf'
           ? {
             ...proposalOptions(db),
             db,
             sketches: url.searchParams.get('sketches') !== '0',
           }
-          : {};
+          : kind === 'frames.pdf' ? { db } : {};
         const { buffer } = builders[kind](order, opts);
         res.writeHead(200, {
           'Content-Type': 'application/pdf',
