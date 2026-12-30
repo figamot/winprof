@@ -39,37 +39,56 @@ const PAD = 12;
 const INNER_X = LEFT + PAD;
 const INNER_W = WIDTH - 2 * PAD;
 const ROW_H = 13;
-const SECTION_H = 15;
-const TABLE_HEAD_H = 14;
-const DRAW_H = 205;
-/** Высота чертежа в ячейке, когда чертежи стоят рядом (2, 3 или 4 в ряд). */
-const DRAW_H_BY_COLS = { 2: 150, 3: 165, 4: 150 };
-/** Сколько чертежей максимум ставим в один ряд. */
-const MAX_DRAW_COLS = 4;
-/** Высота строки-легенды о соединении углов. */
-const LEGEND_H = 14;
+/** Верх страницы, начало колонтитула и нижняя граница контента. */
+const PAGE_TOP = PAGE_H - 28;
+const FOOTER_Y = 22;
 /** Ниже этой линии контент не рисуем: там колонтитул. */
-const BOTTOM = MARGIN + 28;
-const FOOTER_Y = MARGIN - 6;
+const BOTTOM = 34;
+/** Максимальная высота чертежа при данном числе колонок в ряду. */
+const DRAW_CAPS = { 1: 220, 2: 190, 3: 175, 4: 150, 5: 130, 6: 115, 7: 105 };
+/** Минимальная высота чертежа, при которой ещё имеет смысл уменьшать строки. */
+const MIN_DRAW_SINGLE = 120;
+const MIN_DRAW_MULTI = 75;
+/** Сколько створок максимум ставим в один ряд. */
+const MAX_SASH_COLS = 7;
+/** Высота строки-легенды о соединении углов. */
+const LEGEND_H = 11;
+/** Сколько занимает заголовок позиции. */
+const ITEM_HEAD_H = 14;
 
 const PROFILE_GROUP_LABEL = { 'Рама': 'Профиль рамы', 'Створка': 'Профиль створки', 'Импост': 'Импост' };
 const ONLAY_GROUP_LABEL = {
   frame: 'Накладка рамы', sash: 'Накладка створки', impost: 'Накладка импоста', 'erker-onlay': 'Накладка эркера',
 };
 
-/** Колонки таблицы под чертежом. Сумма ширин = INNER_W. */
+/**
+ * Колонки общей спецификации. Сумма ширин = INNER_W.
+ * «Деталь» — рама или створка (у нескольких створок — с номером по порядку).
+ */
 const COLS = [
-  { key: 'name', label: 'Наименование', w: 196, align: 'left', size: 8 },
-  { key: 'qty', label: 'Кол-во', w: 36, align: 'right', size: 8 },
-  { key: 'unit', label: 'Ед.', w: 28, align: 'center', size: 7.5 },
-  { key: 'lengthMm', label: 'Длина, мм', w: 48, align: 'right', size: 8 },
-  { key: 'totalM', label: 'Всего, м', w: 46, align: 'right', size: 8 },
-  { key: 'note', label: 'Примечание', w: 137, align: 'left', size: 7 },
+  { key: 'detail', label: 'Деталь', w: 44, align: 'left', kind: 'detail' },
+  { key: 'name', label: 'Наименование', w: 166, align: 'left', kind: 'name' },
+  { key: 'qty', label: 'Кол-во', w: 32, align: 'right', kind: 'main' },
+  { key: 'unit', label: 'Ед.', w: 24, align: 'center', kind: 'unit' },
+  { key: 'lengthMm', label: 'Длина, мм', w: 44, align: 'right', kind: 'main' },
+  { key: 'totalM', label: 'Всего, м', w: 42, align: 'right', kind: 'main' },
+  { key: 'note', label: 'Примечание', w: 139, align: 'left', kind: 'note' },
 ];
+
+/**
+ * Текущие размеры таблицы для изделия. Подбираются под число строк, чтобы
+ * изделие целиком помещалось на одной странице: от обычных 13 pt до
+ * плотных ~9 pt для длинных спецификаций.
+ */
+let tableStyle = {
+  rowH: ROW_H, sectionH: 15, headH: 14, headSize: 6.8,
+  nameSize: 8, noteSize: 7, unitSize: 7.5, detailSize: 7.2,
+};
 
 // ─── Мелкие помощники данных ───────────────────────────────────────────
 
 const alive = (x) => x && !x._removed;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const roundMm = (lenM) => Math.round((Number(lenM) || 0) * 1000);
 const fmtQty = (n) => {
   const v = Number(n) || 0;
@@ -487,6 +506,7 @@ export function frameReportData(order, opts = {}) {
         frameBlock = {
           title: 'Рама',
           subtitle: parts.join(' · '),
+          shortSubtitle: `габарит ${fw} × ${fh} мм`,
           drawing,
           rows: tableRows(elementRows, materialRows),
           elementRows,
@@ -505,20 +525,17 @@ export function frameReportData(order, opts = {}) {
       if (drawing) {
         const sw = Math.round(drawing.outer.x2 - drawing.outer.x1);
         const sh = Math.round(drawing.outer.y2 - drawing.outer.y1);
+        // Размеры заполнения (стекла) у створки не печатаем: в спецификации
+        // створки нужны только её габарит и элементы. Контур стекла при этом
+        // остаётся на чертеже без числовой подписи.
         parts.push(`габарит ${sw} × ${sh} мм`);
-        if (drawing.glasses.length) {
-          const gx1 = Math.min(...drawing.glasses.map((g) => g.x1));
-          const gy1 = Math.min(...drawing.glasses.map((g) => g.y1));
-          const gx2 = Math.max(...drawing.glasses.map((g) => g.x2));
-          const gy2 = Math.max(...drawing.glasses.map((g) => g.y2));
-          parts.push(`стекло ${Math.round(gx2 - gx1)} × ${Math.round(gy2 - gy1)} мм`);
-        } else if (drawing.inner) {
-          parts.push(`проём ${Math.round(drawing.inner.x2 - drawing.inner.x1)} × ${Math.round(drawing.inner.y2 - drawing.inner.y1)} мм`);
-        }
       }
       return {
         title: sashes.length > 1 ? `Створка ${si + 1}` : 'Створка',
         subtitle: parts.join(' · '),
+        shortSubtitle: drawing
+          ? `${Math.round(drawing.outer.x2 - drawing.outer.x1)} × ${Math.round(drawing.outer.y2 - drawing.outer.y1)} мм`
+          : '',
         drawing,
         rows: tableRows(elementRows, materialRows),
         elementRows,
@@ -556,67 +573,62 @@ function tableRows(elementRows, materialRows) {
 }
 
 /**
- * Общая спецификация изделия: элементы и материалы рамы и каждой створки
- * в одной таблице. Разделы названы по детали, чтобы строки не смешивались,
- * а таблица читалась сверху вниз как один документ.
+ * Общая спецификация изделия: два раздела («Элементы» и «Материалы из
+ * спецификации элементов»), а принадлежность строки к раме или створке
+ * указана в колонке «Деталь». У нескольких створок в колонке стоят их
+ * номера по порядку: «Створка 1», «Створка 2», …
+ *
+ * Так таблица занимает минимум строк: не нужно по паре служебных строк-
+ * разделов на каждую створку, и изделие помещается на одну страницу.
  */
 function combinedSpecRows(blocks) {
-  const rows = [];
+  const rows = [{ type: 'section', title: 'Элементы' }];
   for (const b of blocks) {
-    if (b.elementRows.length) {
-      rows.push({ type: 'section', title: `${b.title} · Элементы` });
-      for (const r of b.elementRows) rows.push({ type: 'row', ...r });
+    for (const r of b.elementRows) rows.push({ type: 'row', detail: b.title, ...r });
+  }
+  let hasMaterials = false;
+  for (const b of blocks) {
+    if (!b.materialRows.length) continue;
+    if (!hasMaterials) {
+      rows.push({ type: 'section', title: 'Материалы из спецификации элементов' });
+      hasMaterials = true;
     }
-    if (b.materialRows.length) {
-      rows.push({ type: 'section', title: `${b.title} · Материалы из спецификации элементов` });
-      for (const r of b.materialRows) rows.push({ type: 'row', ...r });
-    }
+    for (const r of b.materialRows) rows.push({ type: 'row', detail: b.title, ...r });
   }
   return rows;
 }
 
 // ─── Отрисовка PDF ─────────────────────────────────────────────────────
 
-/** Заголовок страницы; возвращает y начала контента. */
-function drawPageHeader(page, order, cont) {
-  let y = PAGE_H - MARGIN;
-  page.text(LEFT, y, cont ? 11 : 17,
-    cont ? 'Чертежи рамы и створок (продолжение)' : 'Чертежи рамы и створок', 'left', INK.ink);
-  y -= 8;
-  page.line(LEFT, y, LEFT + WIDTH, y, cont ? 0.8 : 1.4, 0, cont ? INK.accentLine : INK.accent);
-  y -= 14;
-  if (!cont) {
-    const meta = [
-      ['Заказ', order?.number ?? '—'],
-      ['Покупатель', order?.customer || '—'],
-      ['Позиций в заказе', String((order?.items ?? []).length)],
-    ];
-    const half = Math.ceil(meta.length / 2);
-    const colX = [LEFT, LEFT + WIDTH / 2];
-    meta.forEach(([k, v], i) => {
-      const cx = colX[i < half ? 0 : 1];
-      const cy = y - (i % half) * 12;
-      page.text(cx, cy, 8, `${k}:`, 'left', INK.muted);
-      page.text(cx + page.width(`${k}: `, 8), cy, 9, String(v), 'left', INK.ink);
-    });
-    y -= half * 12;
-  } else {
-    page.text(LEFT, y, 8.5,
-      `Заказ ${order?.number ?? ''}${order?.customer ? ` · ${order.customer}` : ''}`, 'left', INK.muted);
-    y -= 10;
-  }
-  return y - 6;
+/**
+ * Компактный колонтитул страницы изделия: название, заказ и номер позиции
+ * в одной строке. Каждое изделие печатается на своей странице, поэтому
+ * заголовков «(продолжение)» и повторов шапки таблицы нет.
+ */
+function drawPageHeader(page, order, item, totalItems) {
+  let y = PAGE_TOP;
+  page.text(LEFT, y, 13, 'Чертежи рамы и створок', 'left', INK.ink);
+  const pos = item ? ` · Позиция ${item.index} из ${totalItems}` : '';
+  const meta = `Заказ ${order?.number ?? '—'}${order?.customer ? ` · ${order.customer}` : ''}${pos}`;
+  page.text(LEFT + WIDTH, y, 8, fitText(page, meta, 8, WIDTH - 190), 'right', INK.muted);
+  y -= 7.5;
+  page.line(LEFT, y, LEFT + WIDTH, y, 1.1, 0, INK.accent);
+  return y - 10;
 }
 
-/** Заголовок позиции заказа. */
+/** Заголовок позиции заказа (компактно: 14 pt по высоте). */
 function drawItemHeader(page, y, item) {
-  page.fillRect(LEFT, y - 2, 2.5, 13, 0, INK.accent);
-  page.text(LEFT + 8, y, 12, `Позиция № ${item.index} · ${item.name}`, 'left', INK.ink);
+  page.fillRect(LEFT, y - 2, 2.5, 12, 0, INK.accent);
   const right = `${item.systemName ? `${item.systemName} · ` : ''}${item.width} × ${item.height} мм · ${item.quantity} шт`;
-  page.text(LEFT + WIDTH, y, 8, fitText(page, right, 8, WIDTH * 0.48), 'right', INK.muted);
-  y -= 9;
+  const rightTxt = fitText(page, right, 8, WIDTH * 0.44);
+  const rightW = page.width(rightTxt, 8);
+  page.text(LEFT + WIDTH, y, 8, rightTxt, 'right', INK.muted);
+  page.text(LEFT + 8, y, 11,
+    fitText(page, `Позиция № ${item.index} · ${item.name}`, 11, WIDTH - rightW - 22),
+    'left', INK.ink);
+  y -= 8;
   page.line(LEFT, y, LEFT + WIDTH, y, 0.7, 0, INK.accentLine);
-  return y - 10;
+  return y - 6;
 }
 
 /** Горизонтальная размерная линия с засечками и подписью над линией. */
@@ -660,10 +672,10 @@ function drawContour(page, d, x, yTop, w, h) {
   // Слева теперь нужны только засечки и повёрнутая подпись (она занимает
   // ~10 pt по ширине, а не всю длину числа), поэтому поля компактнее —
   // чертежам хватает места даже в колонке при 3–4 чертежах в ряд.
-  const padL = horzImps.length ? 42 : 26;
-  const padR = 8;
-  const padT = vertImps.length ? 24 : 8;
-  const padB = 20;
+  const padL = horzImps.length ? 38 : 24;
+  const padR = 6;
+  const padT = vertImps.length ? 24 : 6;
+  const padB = 16;
   const availW = w - padL - padR;
   const availH = h - padT - padB;
   const scale = Math.min(availW / wMm, availH / hMm);
@@ -700,16 +712,10 @@ function drawContour(page, d, x, yTop, w, h) {
     }
   }
 
-  // Стекло створки — внутренний контур.
+  // Стекло створки — внутренний контур без размеров заполнения: у створки
+  // показываем только габарит и стыки профилей.
   for (const g of d.glasses ?? []) {
     page.strokeRect(X(g.x1), Y(g.y1), (g.x2 - g.x1) * scale, (g.y2 - g.y1) * scale, 0.8, INK.ink);
-    const gw = Math.round(g.x2 - g.x1);
-    const gh = Math.round(g.y2 - g.y1);
-    const pxW = (g.x2 - g.x1) * scale;
-    const pxH = (g.y2 - g.y1) * scale;
-    if (pxW > 34 && pxH > 18) {
-      page.text(X((g.x1 + g.x2) / 2), Y((g.y1 + g.y2) / 2) - 2.8, 7, `${gw} × ${gh}`, 'center', INK.muted);
-    }
   }
 
   // Габаритная ширина (снизу).
@@ -769,74 +775,210 @@ function drawContour(page, d, x, yTop, w, h) {
 
 /** Шапка таблицы спецификации под чертежом. */
 function drawTableHeader(page, y) {
-  // Текст сидит по центру полосы, а строка-раздел ниже начинается ровно
-  // под полосой и не перекрывает нижнюю часть букв.
-  page.fillRect(INNER_X, y - TABLE_HEAD_H, INNER_W, TABLE_HEAD_H, 0, INK.surface);
+  const { headH, headSize } = tableStyle;
+  page.fillRect(INNER_X, y - headH, INNER_W, headH, 0, INK.surface);
   let cx = INNER_X;
   for (const c of COLS) {
     const label = c.label.toUpperCase();
-    let size = 6.8;
-    while (size > 5.4 && page.width(label, size) > c.w - 8) size -= 0.3;
-    const tx = c.align === 'right' ? cx + c.w - 4 : c.align === 'center' ? cx + c.w / 2 : cx + 2;
-    page.text(tx, y - 10.3, size, label, c.align, INK.muted);
+    let size = headSize;
+    while (size > 5.0 && page.width(label, size) > c.w - 8) size -= 0.2;
+    const tx = c.align === 'right' ? cx + c.w - 3 : c.align === 'center' ? cx + c.w / 2 : cx + 2;
+    page.text(tx, y - (headH + size * 0.72) / 2, size, label, c.align, INK.muted);
     cx += c.w;
   }
-  page.line(INNER_X, y - TABLE_HEAD_H, INNER_X + INNER_W, y - TABLE_HEAD_H, 0.7, 0, INK.accentLine);
-  return y - TABLE_HEAD_H;
+  page.line(INNER_X, y - headH, INNER_X + INNER_W, y - headH, 0.7, 0, INK.accentLine);
+  return y - headH;
 }
 
-/** Строка данных таблицы. */
+/** Строка данных таблицы. Размер шрифта подбирается под высоту строки. */
 function drawDataRow(page, y, row, zebra) {
-  if (zebra) page.fillRect(INNER_X, y - ROW_H, INNER_W, ROW_H, 0, INK.surface);
+  const { rowH, nameSize, noteSize, unitSize, detailSize } = tableStyle;
+  if (zebra) page.fillRect(INNER_X, y - rowH, INNER_W, rowH, 0, INK.surface);
   let cx = INNER_X;
   for (const c of COLS) {
     const raw = String(row[c.key] ?? '');
-    // Длинное название материала лучше напечатать чуть мельче, чем
-    // обрезать: в спецификации важно видеть наименование целиком.
-    // Многоточие остаётся только для совсем длинных строк.
-    let size = c.size;
-    const maxW = c.w - 6;
-    while (size > 6.2 && page.width(raw, size) > maxW) size -= 0.2;
+    let size = c.kind === 'note' ? noteSize
+      : c.kind === 'unit' ? unitSize
+        : c.kind === 'detail' ? detailSize : nameSize;
+    const maxW = c.w - (c.kind === 'detail' ? 4 : 6);
+    while (size > 5.2 && page.width(raw, size) > maxW) size -= 0.2;
     const txt = page.width(raw, size) <= maxW ? raw : fitText(page, raw, size, maxW);
-    const tx = c.align === 'right' ? cx + c.w - 4 : c.align === 'center' ? cx + c.w / 2 : cx + 2;
-    page.text(tx, y - 9.5, size, txt, c.align, c.key === 'note' ? INK.muted : INK.ink);
+    const tx = c.align === 'right' ? cx + c.w - 3 : c.align === 'center' ? cx + c.w / 2 : cx + 2;
+    const baseline = y - rowH / 2 - size * 0.36;
+    const color = c.kind === 'note' ? INK.muted : c.kind === 'detail' ? INK.accent : INK.ink;
+    page.text(tx, baseline, size, txt, c.align, color);
     cx += c.w;
   }
-  return y - ROW_H;
+  return y - rowH;
 }
 
-/** Строка-раздел таблицы («Рама · Элементы», «Створка · Материалы…»). */
+/** Строка-раздел таблицы («Элементы», «Материалы из спецификации элементов»). */
 function drawSectionRow(page, y, title) {
-  page.fillRect(INNER_X, y - SECTION_H, INNER_W, SECTION_H, 0, INK.surface);
-  page.fillRect(INNER_X, y - SECTION_H, 2, SECTION_H, 0, INK.accent);
-  page.text(INNER_X + 6, y - 10.5, 7.5, title, 'left', INK.ink);
-  return y - SECTION_H;
+  const { sectionH, nameSize } = tableStyle;
+  page.fillRect(INNER_X, y - sectionH, INNER_W, sectionH, 0, INK.surface);
+  page.fillRect(INNER_X, y - sectionH, 2, sectionH, 0, INK.accent);
+  const size = clamp(nameSize - 0.3, 6.2, 7.5);
+  page.text(INNER_X + 6, y - (sectionH + size * 0.72) / 2, size, title, 'left', INK.ink);
+  return y - sectionH;
 }
 
-/** Высота чертежа в ячейке для числа колонок. */
-function drawHeightFor(cols) {
-  if (cols <= 1) return DRAW_H;
-  return DRAW_H_BY_COLS[cols] ?? DRAW_H_BY_COLS[MAX_DRAW_COLS];
-}
+// ─── Чертежи и адаптивная вёрстка изделия ──────────────────────────────
+
+const DRAW_TITLE_SIZE = 10;
+const DRAW_SUB_SIZE = 6.5;
+const DRAW_SUB_LINE = 7.5;
+const DRAW_HEAD_PAD = 2.5;
+// Вертикальный зазор после ряда чертежей. Внизу ячейки уже нарисована
+// размерная линия с подписью (она входит в padB), поэтому 6 pt не хватало:
+// заголовок следующего ряда створок наезжал на цифры габарита.
+const DRAW_GAP = 10;
 
 /**
- * Разбить подпись на строки по разделителям « · », чтобы она влезла в
- * колонку рядом со своим чертежом. Неделимый слишком длинный фрагмент
- * подрезается многоточием.
+ * Разбить подпись на строки по разделителям « · » и словам, чтобы она
+ * влезла в колонку рядом со своим чертежом. В узких колонках (много створок)
+ * габарит переносится на две строки, а не обрезается многоточием.
  */
 function wrapTokens(page, text, size, maxW) {
   const tokens = String(text ?? '').split(' · ').map((t) => t.trim()).filter(Boolean);
   if (!tokens.length) return [];
   const lines = [];
   let cur = '';
+  const append = (piece, sep) => {
+    const next = cur ? `${cur}${sep}${piece}` : piece;
+    if (!cur || page.width(next, size) <= maxW) { cur = next; return; }
+    lines.push(cur);
+    cur = piece;
+  };
   for (const tok of tokens) {
-    const piece = page.width(tok, size) <= maxW ? tok : fitText(page, tok, size, maxW);
-    const next = cur ? `${cur} · ${piece}` : piece;
-    if (!cur || page.width(next, size) <= maxW) cur = next;
-    else { lines.push(cur); cur = piece; }
+    if (page.width(tok, size) <= maxW) {
+      append(tok, ' · ');
+      continue;
+    }
+    if (cur) { lines.push(cur); cur = ''; }
+    for (const word of tok.split(/\s+/).filter(Boolean)) {
+      append(page.width(word, size) <= maxW ? word : fitText(page, word, size, maxW), ' ');
+    }
   }
   if (cur) lines.push(cur);
   return lines;
+}
+
+/**
+ * Ряды чертежей изделия.
+ *
+ *   1–4 чертежа  — один ряд: 2 колонки, 3 колонки или 4 колонки;
+ *   больше 4     — рама отдельным полноширинным рядом (она обычно широкая),
+ *                  створки — рядами по 2–7 штук в зависимости от количества,
+ *                  чтобы все поместились на одной странице.
+ */
+function buildDrawingRows(blocks) {
+  const n = blocks.length;
+  if (!n) return [];
+  if (n <= 4) {
+    const gap = 8;
+    const cellW = (INNER_W - gap * (n - 1)) / n;
+    return [{ blocks, cellW, gap, cap: DRAW_CAPS[n] ?? 150 }];
+  }
+  const frame = blocks.find((b) => b.drawing?.kind === 'frame') ?? null;
+  const sashes = blocks.filter((b) => b !== frame);
+  const rows = [];
+  if (frame) rows.push({ blocks: [frame], cellW: INNER_W, gap: 0, cap: DRAW_CAPS[1] });
+  if (sashes.length) {
+    const cols = Math.min(MAX_SASH_COLS,
+      sashes.length <= 4 ? sashes.length : Math.ceil(sashes.length / 2));
+    const gap = 6;
+    const cellW = (INNER_W - gap * (cols - 1)) / cols;
+    const cap = DRAW_CAPS[cols] ?? DRAW_CAPS[MAX_SASH_COLS];
+    for (let i = 0; i < sashes.length; i += cols) {
+      rows.push({ blocks: sashes.slice(i, i + cols), cellW, gap, cap });
+    }
+  }
+  return rows;
+}
+
+/** Подготовить подписи и высоты шапок для рядов чертежей. */
+function prepareDrawingRows(page, rows) {
+  return rows.map((row) => {
+    const maxW = Math.max(24, row.cellW - 6);
+    const subs = row.blocks.map((b) => {
+      if (!b.subtitle) return [];
+      // В узкой колонке длинная подпись заменяется короткой («360 × 1439 мм»
+      // вместо «габарит 360 × 1439 мм»), чтобы не оставлять «мм» на отдельной
+      // строке и не тратить высоту ряда.
+      let text = b.subtitle;
+      if (page.width(text, DRAW_SUB_SIZE) > maxW && b.shortSubtitle
+        && page.width(b.shortSubtitle, DRAW_SUB_SIZE) <= maxW) {
+        text = b.shortSubtitle;
+      }
+      return wrapTokens(page, text, DRAW_SUB_SIZE, maxW);
+    });
+    const maxLines = Math.max(1, ...subs.map((l) => l.length));
+    const headerH = DRAW_TITLE_SIZE + maxLines * DRAW_SUB_LINE + DRAW_HEAD_PAD;
+    return { ...row, subs, maxLines, headerH, overhead: headerH + DRAW_GAP };
+  });
+}
+
+/** Параметры таблицы под выбранную высоту строки. */
+function styleForRowHeight(rowH) {
+  const nameSize = clamp(rowH - 3.0, 5.8, 8.0);
+  return {
+    rowH,
+    sectionH: clamp(rowH + 1.5, 10.5, 15),
+    headH: clamp(rowH + 0.5, 10.5, 14),
+    headSize: clamp(rowH - 3.4, 5.6, 6.8),
+    nameSize,
+    noteSize: Math.max(5.8, nameSize - 0.7),
+    unitSize: Math.max(5.6, nameSize - 0.4),
+    detailSize: Math.max(5.8, nameSize - 0.6),
+  };
+}
+
+/**
+ * Подобрать вёрстку изделия так, чтобы оно целиком поместилось на одной
+ * странице: от обычных строк 13 pt до плотных ~9 pt. Сначала сохраняем
+ * максимально крупный текст, при котором чертежи ещё читаемы; если строк
+ * много, строка становится ниже, а чертежи занимают оставшееся место.
+ */
+function planItem(ctx, item, blocks) {
+  const rows = item.specRows ?? [];
+  const drawingRows = prepareDrawingRows(ctx.page, buildDrawingRows(blocks));
+  const hasLegend = blocks.some((b) => b.drawing?.jointLabel);
+  const legendH = hasLegend ? LEGEND_H : 0;
+  const overheads = drawingRows.reduce((s, r) => s + r.overhead, 0);
+  const fixed = ITEM_HEAD_H + legendH + overheads;
+  const avail = ctx.y - BOTTOM;
+  const dataCount = rows.filter((r) => r.type !== 'section').length;
+  const secCount = rows.length - dataCount;
+  const tableH = (style) => (rows.length
+    ? style.headH + secCount * style.sectionH + dataCount * style.rowH
+    : 0);
+  const minDraw = drawingRows.length <= 1 ? MIN_DRAW_SINGLE : MIN_DRAW_MULTI;
+  let chosen = null;
+  for (let i = 0; i <= 25; i += 1) {
+    const rh = Math.round((13 - i * 0.2) * 10) / 10;
+    if (rh < 8.0) break;
+    const style = styleForRowHeight(rh);
+    const tH = tableH(style);
+    if (!drawingRows.length) {
+      if (fixed + tH <= avail) { chosen = { style, tH, drawH: 0 }; break; }
+      continue;
+    }
+    const dh = (avail - fixed - tH) / drawingRows.length;
+    if (dh >= minDraw) { chosen = { style, tH, drawH: dh }; break; }
+  }
+  if (!chosen) {
+    // Даже самые плотные строки не оставили места под чертёж — берём
+    // минимальные строки и высоту чертежа по остатку.
+    const style = styleForRowHeight(8.0);
+    const tH = tableH(style);
+    const dh = drawingRows.length ? Math.max(36, (avail - fixed - tH) / drawingRows.length) : 0;
+    chosen = { style, tH, drawH: dh };
+  }
+  if (drawingRows.length) {
+    const cap = Math.min(...drawingRows.map((r) => r.cap));
+    chosen.drawH = Math.min(chosen.drawH, cap);
+  }
+  return { ...chosen, drawingRows };
 }
 
 /** Легенда под чертежами: какой стык углов показан у рамы и створок. */
@@ -855,109 +997,62 @@ function drawLegend(page, y, blocks) {
   const base = `Соединение углов: ${parts.join('; ')}.`;
   const full = `${base} Линия в углу — стык деталей.`;
   const text = page.width(full, 7.5) <= INNER_W ? full : base;
-  page.text(INNER_X, y - 5, 7.5, fitText(page, text, 7.5, INNER_W), 'left', INK.muted);
+  page.text(INNER_X, y - 4, 7.5, fitText(page, text, 7.5, INNER_W), 'left', INK.muted);
   return y - LEGEND_H;
 }
 
-/**
- * Ряд(s) чертежей позиции: рама и створки рядом друг с другом.
- *
- * При 2 чертежах — две крупные колонки, при 3 — три, при большем числе
- * чертежи переносятся на следующие ряды по 4 в ряд. Подписи-габариты
- * переносятся по « · », чтобы не обрезаться в узкой колонке.
- */
-function drawItemDrawings(ctx, item, blocks) {
-  const total = blocks.length;
-  const cols = Math.min(total, MAX_DRAW_COLS);
-  const drawH = drawHeightFor(cols);
-  const gap = 10;
-  const cellW = (INNER_W - gap * (cols - 1)) / cols;
-
-  for (let start = 0; start < total; start += cols) {
-    const rowBlocks = blocks.slice(start, start + cols);
-    const prepared = rowBlocks.map((b) => ({
-      block: b,
-      lines: b.subtitle ? wrapTokens(ctx.page, b.subtitle, 7, Math.max(40, cellW - 6)) : [],
-    }));
-    const maxLines = Math.max(1, ...prepared.map((p) => p.lines.length));
-    const headerH = 11 + maxLines * 8.5 + 2;
-    const rowH = headerH + drawH + 8;
-    if (ctx.y - rowH < BOTTOM) {
-      ctx.page = ctx.doc.page();
-      ctx.y = drawPageHeader(ctx.page, ctx.order, true);
-      const contTitle = `Позиция № ${item.index} · ${item.name} — чертежи (продолжение)`;
-      ctx.page.text(INNER_X, ctx.y, 9.5, fitText(ctx.page, contTitle, 9.5, INNER_W), 'left', INK.muted);
-      ctx.y -= 6;
-      ctx.page.line(INNER_X, ctx.y, INNER_X + INNER_W, ctx.y, 0.5, 0, INK.accentLine);
-      ctx.y -= 8;
-    }
-    const m = rowBlocks.length;
-    const rowW = m * cellW + (m - 1) * gap;
+/** Нарисовать подготовленные ряды чертежей позиции. */
+function drawItemDrawings(ctx, plan) {
+  const { drawingRows, drawH } = plan;
+  for (const row of drawingRows) {
+    const m = row.blocks.length;
+    const rowW = m * row.cellW + (m - 1) * row.gap;
     const x0 = INNER_X + (INNER_W - rowW) / 2;
-    prepared.forEach((p, i) => {
-      const cx = x0 + i * (cellW + gap);
-      ctx.page.text(cx + 1, ctx.y, 10.5, p.block.title, 'left', INK.accent);
-      let sy = ctx.y - 11;
-      for (const line of p.lines) {
-        ctx.page.text(cx + 1, sy, 7, line, 'left', INK.muted);
-        sy -= 8.5;
+    row.blocks.forEach((b, i) => {
+      const cx = x0 + i * (row.cellW + row.gap);
+      ctx.page.text(cx + 1, ctx.y, DRAW_TITLE_SIZE,
+        fitText(ctx.page, b.title, DRAW_TITLE_SIZE, row.cellW - 4), 'left', INK.accent);
+      let sy = ctx.y - 10;
+      for (const line of row.subs[i]) {
+        ctx.page.text(cx + 1, sy, DRAW_SUB_SIZE, line, 'left', INK.muted);
+        sy -= DRAW_SUB_LINE;
       }
-      const dTop = ctx.y - headerH;
-      if (p.block.drawing) {
-        drawContour(ctx.page, p.block.drawing, cx, dTop, cellW, drawH);
+      const dTop = ctx.y - row.headerH;
+      if (b.drawing) {
+        drawContour(ctx.page, b.drawing, cx, dTop, row.cellW, drawH);
       } else {
-        ctx.page.text(cx + 2, dTop - 12, 7.5, 'Чертёж недоступен', 'left', INK.muted);
+        ctx.page.text(cx + 2, dTop - 10, 7, 'Чертёж недоступен', 'left', INK.muted);
       }
     });
-    ctx.y -= rowH;
+    ctx.y -= row.headerH + drawH + DRAW_GAP;
   }
 }
 
-/**
- * Общая спецификация изделия (элементы и материалы рамы и всех створок)
- * с переносом на следующие страницы и повтором шапки колонок.
- */
-function drawCombinedSpec(ctx, item, rows) {
+/** Общая спецификация изделия: шапка, два раздела и все строки подряд. */
+function drawCombinedSpec(ctx, rows) {
   if (!rows?.length) return;
-  const ensureTableStart = () => {
-    if (ctx.y - (TABLE_HEAD_H + 2 * ROW_H) >= BOTTOM) return;
-    ctx.page = ctx.doc.page();
-    ctx.y = drawPageHeader(ctx.page, ctx.order, true);
-    const contTitle = `Позиция № ${item.index} · ${item.name} — спецификация (продолжение)`;
-    ctx.page.text(INNER_X, ctx.y, 9.5, fitText(ctx.page, contTitle, 9.5, INNER_W), 'left', INK.muted);
-    ctx.y -= 6;
-    ctx.page.line(INNER_X, ctx.y, INNER_X + INNER_W, ctx.y, 0.5, 0, INK.accentLine);
-    ctx.y -= 8;
-  };
-  ensureTableStart();
   ctx.y = drawTableHeader(ctx.page, ctx.y);
   let rowIdx = 0;
-  let firstOnPage = true;
+  let firstInSection = true;
   for (const row of rows) {
-    // Под раздел резервируем место под него и две строки, чтобы заголовок
-    // «Створка · Элементы» не остался в самом низу страницы один.
-    const h = row.type === 'section' ? SECTION_H + 2 * ROW_H : ROW_H;
-    if (ctx.y - h < BOTTOM) {
-      ensureTableStart();
-      ctx.y = drawTableHeader(ctx.page, ctx.y);
-      rowIdx = 0;
-      firstOnPage = true;
-    }
     if (row.type === 'section') {
       ctx.y = drawSectionRow(ctx.page, ctx.y, row.title);
       rowIdx = 0;
-      firstOnPage = true;
+      firstInSection = true;
     } else {
-      ctx.y = drawDataRow(ctx.page, ctx.y, row, !firstOnPage && rowIdx % 2 === 1);
+      ctx.y = drawDataRow(ctx.page, ctx.y, row, !firstInSection && rowIdx % 2 === 1);
       rowIdx += 1;
-      firstOnPage = false;
+      firstInSection = false;
     }
   }
-  ctx.y -= 12;
 }
 
 /**
  * Собрать PDF отчёта «Чертежи рамы и створок».
+ *
+ * Каждое изделие занимает ровно одну страницу: начинается с заголовка
+ * позиции и заканчивается своей спецификацией. Вёрстка подбирается под
+ * объём изделия (см. planItem).
  *
  * @param {object} order
  * @param {{db?: object, fontPath?: string, data?: object}} [opts]
@@ -966,43 +1061,37 @@ function drawCombinedSpec(ctx, item, rows) {
 export function renderFrameReportPdf(order, opts = {}) {
   const data = opts.data ?? frameReportData(order, opts);
   const doc = new PdfDocument(opts.fontPath);
-  const ctx = { doc, page: doc.page(), y: 0, order };
-  ctx.y = drawPageHeader(ctx.page, order, false);
+  const totalItems = data.items.length;
 
-  if (!data.items.length) {
-    ctx.page.text(LEFT, ctx.y - 8, 9,
+  if (!totalItems) {
+    const page = doc.page();
+    const ctx = { doc, page, y: 0, order };
+    ctx.y = drawPageHeader(page, order, null, 0);
+    page.text(LEFT, ctx.y - 6, 9,
       'В заказе нет изделий с сохранённой схемой, в которой есть рама или створки.', 'left', INK.muted);
   }
 
   for (const item of data.items) {
+    const page = doc.page();
+    const ctx = { doc, page, y: 0, order };
+    ctx.y = drawPageHeader(page, order, item, totalItems);
     const blocks = item.blocks ?? [item.frame, ...(item.sashes ?? [])].filter(Boolean);
-    const cols = Math.min(Math.max(blocks.length, 1), MAX_DRAW_COLS);
-    const drawH = drawHeightFor(cols);
-    // Заголовок позиции + ряд чертежей (минимум одна строка подписи) +
-    // легенда + шапка таблицы и хотя бы две строки спецификации.
-    // Резервируем только первый ряд чертежей: если их несколько (много
-    // створок), остальные ряды переносятся по мере вёрстки. Иначе изделие с
-    // 13 створками «не влезало» бы на страницу целиком и начиналось с пустой.
-    const need = 30 + (blocks.length ? 21.5 + drawH + 8 + LEGEND_H : 0)
-      + TABLE_HEAD_H + 2 * ROW_H;
-    if (ctx.y - need < BOTTOM) {
-      ctx.page = doc.page();
-      ctx.y = drawPageHeader(ctx.page, order, true);
+    const plan = planItem(ctx, item, blocks);
+    tableStyle = plan.style;
+    ctx.y = drawItemHeader(page, ctx.y, item);
+    if (plan.drawingRows.length) {
+      drawItemDrawings(ctx, plan);
+      ctx.y = drawLegend(page, ctx.y, blocks);
     }
-    ctx.y = drawItemHeader(ctx.page, ctx.y, item);
-    if (blocks.length) {
-      drawItemDrawings(ctx, item, blocks);
-      ctx.y = drawLegend(ctx.page, ctx.y, blocks);
-    }
-    drawCombinedSpec(ctx, item, item.specRows ?? []);
+    drawCombinedSpec(ctx, item.specRows ?? []);
   }
 
   // Колонтитулы с номерами страниц.
   const total = doc.pages.length;
   doc.pages.forEach((p, i) => {
-    p.line(LEFT, FOOTER_Y + 9, LEFT + WIDTH, FOOTER_Y + 9, 0.5, 0, INK.line);
-    p.text(LEFT, FOOTER_Y, 7.5, 'Контурные чертежи рамы и створок · деталировка элементов и материалов.', 'left', INK.muted);
-    p.text(PAGE_W - MARGIN, FOOTER_Y, 7.5, `Стр. ${i + 1} из ${total}`, 'right', INK.muted);
+    p.line(LEFT, FOOTER_Y + 8, LEFT + WIDTH, FOOTER_Y + 8, 0.5, 0, INK.line);
+    p.text(LEFT, FOOTER_Y, 7, 'Контурные чертежи рамы и створок · деталировка элементов и материалов.', 'left', INK.muted);
+    p.text(PAGE_W - MARGIN, FOOTER_Y, 7, `Стр. ${i + 1} из ${total}`, 'right', INK.muted);
   });
 
   return {

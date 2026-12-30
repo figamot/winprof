@@ -217,7 +217,7 @@ test('данные отчёта: элементы и материалы рамы
     const sash = item.sashes[0];
     assert.equal(sash.title, 'Створка');
     assert.match(sash.subtitle, /габарит 538 × 1212 мм/);
-    assert.match(sash.subtitle, /стекло 320 × 994 мм/);
+    assert.doesNotMatch(sash.subtitle, /стекло|проём/, 'размеры заполнения у створки не печатаются');
     assert.equal(sash.drawing.kind, 'sash');
     assert.deepEqual(sash.drawing.outer, { x1: 94, y1: 94, x2: 632, y2: 1306 });
     assert.deepEqual(sash.drawing.widths, { left: 81, top: 81, right: 81, bottom: 81 });
@@ -254,15 +254,15 @@ test('данные отчёта: элементы и материалы рамы
     assert.equal(item.blocks[0], item.frame);
     assert.equal(item.blocks[1], item.sashes[0]);
     const sections = item.specRows.filter((r) => r.type === 'section').map((r) => r.title);
-    assert.deepEqual(sections, [
-      'Рама · Элементы',
-      'Рама · Материалы из спецификации элементов',
-      'Створка · Элементы',
-      'Створка · Материалы из спецификации элементов',
-    ]);
+    assert.deepEqual(sections, ['Элементы', 'Материалы из спецификации элементов']);
     assert.equal(item.specRows.length,
       frame.elementRows.length + frame.materialRows.length
-      + sash.elementRows.length + sash.materialRows.length + 4);
+      + sash.elementRows.length + sash.materialRows.length + 2);
+    const dataRows = item.specRows.filter((r) => r.type === 'row');
+    assert.equal(dataRows.filter((r) => r.detail === 'Рама').length,
+      frame.elementRows.length + frame.materialRows.length);
+    assert.equal(dataRows.filter((r) => r.detail === 'Створка').length,
+      sash.elementRows.length + sash.materialRows.length);
   } finally {
     db.close();
   }
@@ -293,36 +293,34 @@ test('данные отчёта: две створки дают два отде�
     // Три чертежа (рама + две створки) и одна общая спецификация на изделие.
     assert.deepEqual(item.blocks.map((b) => b.title), ['Рама', 'Створка 1', 'Створка 2']);
     const secs = item.specRows.filter((r) => r.type === 'section').map((r) => r.title);
-    assert.deepEqual(secs, [
-      'Рама · Элементы',
-      'Рама · Материалы из спецификации элементов',
-      'Створка 1 · Элементы',
-      'Створка 1 · Материалы из спецификации элементов',
-      'Створка 2 · Элементы',
-      'Створка 2 · Материалы из спецификации элементов',
-    ]);
-    const { buffer, ops } = renderFrameReportPdf(testOrder(schema), { db });
+    assert.deepEqual(secs, ['Элементы', 'Материалы из спецификации элементов']);
+    const details = item.specRows.filter((r) => r.type === 'row').map((r) => r.detail);
+    assert.ok(details.includes('Створка 1'), 'номера створок в колонке «Деталь»');
+    assert.ok(details.includes('Створка 2'));
+    assert.equal(details.filter((d) => d === 'Створка 1').length, 4 + 2, 'элементы и материалы створки 1');
+    assert.equal(details.filter((d) => d === 'Створка 2').length, 4 + 2, 'элементы и материалы створки 2');
+    const { buffer, pages, ops } = renderFrameReportPdf(testOrder(schema), { db });
     assertValidXref(buffer);
+    assert.equal(pages, 1, 'изделие целиком на одной странице');
     const { text, polys } = decodeOps(ops);
     assert.ok(polys >= 12, `три кольца профилей нарисованы (h S: ${polys})`);
     const p1 = decodeOps([ops[0]]).text;
     assert.ok(p1.includes('Створка 1') && p1.includes('Створка 2'), 'оба чертежа створок на странице');
-    assert.ok(p1.includes('Створка 1 · Элементы') && p1.includes('Створка 2 · Элементы'));
-    assert.ok(text.includes('Створка 1 · Материалы из спецификации элементов'));
-    assert.ok(text.includes('Створка 2 · Материалы из спецификации элементов'));
+    assert.ok(text.includes('Элементы') && text.includes('Материалы из спецификации элементов'));
+    assert.ok(!text.includes('стекло'), 'размеров заполнения у створок нет');
   } finally {
     db.close();
   }
 });
 
-test('PDF отчёта: чертежи рамы и створки рядом, спецификация объединена', () => {
+test('PDF отчёта: рама и створка на одной странице, спецификация объединена', () => {
   const { db } = dbWithMaterials();
   try {
     const order = testOrder(oneSashSchema());
     const { buffer, pages, ops } = renderFrameReportPdf(order, { db });
     assertValidXref(buffer);
     assert.equal(pages, ops.length, 'число страниц совпадает с операторами');
-    assert.ok(pages >= 1);
+    assert.equal(pages, 1, 'одно изделие — ровно одна страница');
 
     const { text, rotated, rects, lines, polys } = decodeOps(ops);
     // Кольца профилей — 4 полигона на раму и 4 на створку (с контурами и
@@ -331,39 +329,20 @@ test('PDF отчёта: чертежи рамы и створки рядом, с
     assert.ok(rects >= 2, `импост и стекло нарисованы (re S: ${rects})`);
     assert.ok(lines >= 10, `размерные линии нарисованы (l S: ${lines})`);
 
-    // Оба чертежа — в одном ряду на первой странице.
-    const pageTexts = ops.map((p) => decodeOps([p]).text);
-    const p1 = pageTexts[0];
+    // Оба чертежа — в одном ряду на странице изделия.
+    const p1 = text;
     for (const s of [
       'Чертежи рамы и створок',
-      'Заказ:',
-      'OP-TEST-1',
+      'Заказ OP-TEST-1',
+      'Позиция 1 из 1',
       'Позиция № 1 · Окно тест',
       'Рама',
       'Створка',
       'габарит 1400 × 1400 мм',
       'габарит 538 × 1212 мм',
-      'стекло 320 × 994 мм',
       'Соединение углов: рама — прямой угол правый; створка — прямой угол правый.',
-    ]) {
-      assert.ok(p1.includes(s), `на первой странице есть «${s}»`);
-    }
-
-    // Единая спецификация: разделы «деталь · элементы/материалы» в одном
-    // документе, сначала рама, затем створка.
-    const secTitles = [
-      'Рама · Элементы',
-      'Рама · Материалы из спецификации элементов',
-      'Створка · Элементы',
-      'Створка · Материалы из спецификации элементов',
-    ];
-    const positions = secTitles.map((s) => {
-      assert.ok(text.includes(s), `в PDF есть раздел «${s}»`);
-      return text.indexOf(s);
-    });
-    assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'разделы идут в порядке рама → створка');
-
-    for (const s of [
+      'Элементы',
+      'Материалы из спецификации элементов',
       'Профиль рамы тест',
       'Профиль створки тест',
       'Импост тест',
@@ -373,8 +352,18 @@ test('PDF отчёта: чертежи рамы и створки рядом, с
       'Уплотнитель импоста тест',
       '700',
     ]) {
-      assert.ok(text.includes(s), `в PDF есть «${s}»`);
+      assert.ok(p1.includes(s), `на первой странице есть «${s}»`);
     }
+
+    // Единая спецификация: два раздела, элементы раньше материалов.
+    const iEl = text.indexOf('Элементы');
+    const iMat = text.indexOf('Материалы из спецификации элементов');
+    assert.ok(iEl >= 0 && iMat > iEl, 'сначала элементы, затем материалы');
+    assert.ok(p1.includes('Деталь') || p1.includes('ДЕТАЛЬ'), 'колонка «Деталь» есть');
+
+    // У створки размеры заполнения не печатаются.
+    assert.ok(!text.includes('стекло'), 'нет подписи «стекло»');
+    assert.ok(!text.includes('320 × 994'), 'нет размера заполнения створки');
     assert.ok(!text.includes('undefined'), 'в тексте нет undefined');
     assert.ok(!text.includes('NaN'), 'в тексте нет NaN');
 
@@ -387,16 +376,13 @@ test('PDF отчёта: чертежи рамы и створки рядом, с
       && /0 1\.000000 -1\.000000 0/.test(op));
     assert.ok(rotOp, 'вертикальная подпись выводится матрицей поворота 90° CCW');
 
-    // Каждая страница заканчивается колонтитулом с номером.
-    for (let i = 0; i < pageTexts.length; i += 1) {
-      assert.ok(pageTexts[i].includes(`Стр. ${i + 1} из ${pages}`), `нумерация страницы ${i + 1}`);
-    }
+    assert.ok(text.includes('Стр. 1 из 1'), 'колонтитул с номером страницы');
   } finally {
     db.close();
   }
 });
 
-test('PDF отчёта: несколько позиций и продолжение таблицы на новой странице', () => {
+test('PDF отчёта: каждое изделие начинается и заканчивается на своей странице', () => {
   const { db } = dbWithMaterials();
   try {
     const item = testOrder(oneSashSchema()).items[0];
@@ -409,12 +395,71 @@ test('PDF отчёта: несколько позиций и продолжен�
     };
     const { buffer, pages, ops } = renderFrameReportPdf(order, { db });
     assertValidXref(buffer);
-    assert.ok(pages >= 2, `две позиции занимают несколько страниц (${pages})`);
+    assert.equal(pages, 2, 'две позиции — две страницы, по одной на изделие');
+    const pageTexts = ops.map((p) => decodeOps([p]).text);
+    assert.ok(pageTexts[0].includes('Позиция № 1 · Окно тест 1'));
+    assert.ok(pageTexts[0].includes('Позиция 1 из 2'));
+    assert.ok(!pageTexts[0].includes('Позиция № 2'), 'второе изделие не начинается на чужой странице');
+    assert.ok(pageTexts[1].includes('Позиция № 2 · Окно тест 2'));
+    assert.ok(pageTexts[1].includes('Позиция 2 из 2'));
+    assert.ok(!pageTexts[1].includes('Позиция № 1'), 'первое изделие не продолжается на следующей');
+    for (const t of pageTexts) {
+      assert.ok(t.includes('Чертежи рамы и створок'));
+      assert.ok(t.includes('Элементы') && t.includes('Материалы из спецификации элементов'));
+      assert.ok(!t.includes('продолжение'), 'разрывов изделия между страницами нет');
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: длинная спецификация с двумя створками помещается на одну страницу', () => {
+  const { db } = dbWithMaterials();
+  try {
+    // 34 дополнительных материала рамы: суммарно 55 строк, как у самого
+    // длинного изделия в рабочей базе (2 створки, много элементов и накладок).
+    const ins = db.prepare(`INSERT INTO mat_items
+      (id, code, name, group_id, unit, price_cents, price_unit, is_active)
+      VALUES (?,?,?,?,?,?,?,1)`);
+    for (let i = 0; i < 34; i += 1) {
+      const n = String(i + 1).padStart(2, '0');
+      ins.run(`dense-mat-${i}`, `DM-${n}`, `Материал рамы ${n}`, 'mg-fasteners', 'pcs', 100, null);
+      createSpecRule(db, {
+        elmType: 'Рама', nom: 'frame', systemId: 'oda-13-30',
+        materialId: `dense-mat-${i}`, name: `Материал рамы ${n}`, unit: 'pcs',
+        rule: 'count', factor: 1,
+      });
+    }
+    const schema = createSchema(1400, 1400);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    splitContour(schema, 1, 'v', 700);
+    toggleSash(schema, 2);
+    toggleSash(schema, 3);
+    const order = testOrder(schema);
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+    assert.ok(item.specRows.length >= 55, `строк в спецификации: ${item.specRows.length}`);
+
+    const { buffer, pages, ops } = renderFrameReportPdf(order, { db, data });
+    assertValidXref(buffer);
+    assert.equal(pages, 1, 'изделие с длинной спецификацией всё равно на одной странице');
     const { text } = decodeOps(ops);
-    assert.ok(text.includes('Позиция № 1 · Окно тест 1'));
-    assert.ok(text.includes('Позиция № 2 · Окно тест 2'));
-    assert.ok(text.includes('Чертежи рамы и створок (продолжение)'), 'заголовок продолжения на следующих страницах');
-    assert.ok(text.includes('Створка · Материалы из спецификации элементов'), 'общая спецификация на месте');
+    assert.ok(text.includes('Материал рамы 34'), 'все материалы напечатаны');
+    assert.ok(text.includes('Створка 1') && text.includes('Створка 2'), 'створки пронумерованы');
+    assert.ok(text.includes('Стр. 1 из 1'));
+
+    // Ни одна строка таблицы не заходит в колонтитул: самый нижний текст
+    // (кроме номера страницы на y=22) должен находиться выше BOTTOM (34 pt).
+    const baselines = ops[0].filter((op) => op.includes(' Tj ')).map((op) => {
+      const tm = / [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ ([-\d.]+) ([-\d.]+) Tm /.exec(op);
+      if (tm) return Number(tm[2]);
+      const td = / ([-\d.]+) ([-\d.]+) Td /.exec(op);
+      return td ? Number(td[2]) : null;
+    }).filter((v) => v != null);
+    const lowest = Math.min(...baselines.filter((y) => Math.abs(y - 22) > 0.01));
+    assert.ok(lowest >= 34, `нижняя строка таблицы выше колонтитула (y=${lowest.toFixed(1)})`);
   } finally {
     db.close();
   }
