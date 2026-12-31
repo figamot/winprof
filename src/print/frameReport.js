@@ -19,11 +19,17 @@
  * что и в заказе, но по отдельной группе деталей: рама, конкретная створка.
  * Поэтому в отчёт попадают именно те материалы, которые относятся к этой
  * детали, а не общий агрегат по изделию.
+ *
+ * Варианты того же отчёта: «в цвете» (colored) — профили залиты цветом
+ * «изнутри», и «Чертежи накладок» (onlays) — дерево остаётся контуром,
+ * алюминиевые накладки рамы, створок и импостов заливаются цветом
+ * «снаружи» (RAL), а таблица содержит только накладки и их материалы.
  */
 
 import {
   buildGeometry, cornerOptions, CORNER_JOINTS, ringPolysForJoint,
   resolvePalette, lightnessOf,
+  PROFILE_WIDTHS,
 } from '../core/schemaBuilder.js';
 import { buildElementSpecLines } from '../core/elementSpec.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
@@ -564,6 +570,16 @@ export function frameReportData(order, opts = {}) {
         : '',
       specified: /^#[0-9a-fA-F]{6}$/.test(String(itemColors?.inside?.hex ?? '')),
     };
+    // Цвет алюминиевых накладок — «снаружи» (RAL). В варианте отчёта
+    // «Чертежи накладок» образец в шапке позиции — этот цвет.
+    const onlayName = String(itemColors?.outside?.name || '').trim();
+    const onlayColor = {
+      hex: palette.alu,
+      name: onlayName && onlayName.toUpperCase() !== String(palette.alu).toUpperCase()
+        ? onlayName
+        : '',
+      specified: /^#[0-9a-fA-F]{6}$/.test(String(itemColors?.outside?.hex ?? '')),
+    };
 
     // ─── Рама ───
     let frameBlock = null;
@@ -571,6 +587,18 @@ export function frameReportData(order, opts = {}) {
       const drawing = makeFrameUpdate(frame, constructive, corners.cornerJointFrame);
       const elementRows = buildElementRows(db, frame, nomName);
       const materialRows = buildMaterialRows(db, schema, frame, order, systemId, rules, lookup, units);
+      // Строки и полигоны накладок для варианта «Чертежи накладок»: накладки
+      // рамы и импоста изделия плюс накладки эркера (снаружи контура — в
+      // чертёж не рисуем, но в таблице они есть).
+      const onlayRecords = [
+        ...frame.filter((r) => r.kind === 'onlay'),
+        ...records.onlays.filter((r) => r.onlayKind === 'erker-onlay'),
+      ];
+      const onlayElementRows = buildElementRows(db, onlayRecords, nomName);
+      const onlayMaterialRows = onlayRecords.length
+        ? buildMaterialRows(db, schema, onlayRecords, order, systemId, rules, lookup, units)
+        : [];
+      if (drawing) drawing.onlayPolys = onlayPolysFor(frame.filter((r) => r.kind === 'onlay'));
       if (drawing || elementRows.length) {
         const fw = drawing ? Math.round(drawing.outer.x2 - drawing.outer.x1) : meta.width;
         const fh = drawing ? Math.round(drawing.outer.y2 - drawing.outer.y1) : meta.height;
@@ -587,6 +615,8 @@ export function frameReportData(order, opts = {}) {
           rows: tableRows(elementRows, materialRows),
           elementRows,
           materialRows,
+          onlayElementRows,
+          onlayMaterialRows,
         };
       }
     }
@@ -600,7 +630,10 @@ export function frameReportData(order, opts = {}) {
       const drawing = makeSashDrawing(sash.records, glasses, constructive, corners.cornerJointSash);
       const elementRows = buildElementRows(db, sash.records, nomName);
       const materialRows = buildMaterialRows(db, schema, sash.records, order, systemId, rules, lookup, units);
-      return { drawing, elementRows, materialRows };
+      const onlayElementRows = buildElementRows(db, sash.records.filter((r) => r.kind === 'onlay'), nomName);
+      const onlayMaterialRows = buildMaterialRows(db, schema, sash.records.filter((r) => r.kind === 'onlay'), order, systemId, rules, lookup, units);
+      if (drawing) drawing.onlayPolys = onlayPolysFor(sash.records.filter((r) => r.kind === 'onlay'));
+      return { drawing, elementRows, materialRows, onlayElementRows, onlayMaterialRows };
     }).filter((b) => b.drawing || b.elementRows.length);
     const totalSashes = rawSashBlocks.length;
     const sashGroups = [];
@@ -623,6 +656,8 @@ export function frameReportData(order, opts = {}) {
       const sh = drawing ? Math.round(drawing.outer.y2 - drawing.outer.y1) : 0;
       const elementRows = multiplyRows(g.elementRows, count);
       const materialRows = multiplyRows(g.materialRows, count);
+      const onlayElementRows = multiplyRows(g.onlayElementRows, count);
+      const onlayMaterialRows = multiplyRows(g.onlayMaterialRows, count);
       return {
         title: totalSashes > 1 ? `Створка ${si + 1}` : 'Створка',
         subtitle: drawing ? `габарит ${sw} × ${sh} мм${suffix}` : '',
@@ -632,6 +667,8 @@ export function frameReportData(order, opts = {}) {
         rows: tableRows(elementRows, materialRows),
         elementRows,
         materialRows,
+        onlayElementRows,
+        onlayMaterialRows,
       };
     });
 
@@ -642,10 +679,12 @@ export function frameReportData(order, opts = {}) {
       ...meta,
       palette,
       profileColor,
+      onlayColor,
       frame: frameBlock,
       sashes: sashBlocks,
       blocks,
       specRows: combinedSpecRows(blocks),
+      onlaySpecRows: combinedOnlayRows(blocks),
     });
   });
 
@@ -692,6 +731,67 @@ function combinedSpecRows(blocks) {
   return rows;
 }
 
+/**
+ * Полигоны алюминиевых накладок в координатах чертежа (мм): для накладок
+ * рамы и створки — кольца их стыков из геометрии, для накладки импоста —
+ * полоса шириной onlayMullionWidth по оси импоста. Эскизы накладки
+ * эркера лежат снаружи контура изделия и в чертёж не попадают — они есть
+ * только в таблице накладок.
+ */
+function onlayPolysFor(records) {
+  const polys = [];
+  const hw = (Number(PROFILE_WIDTHS.onlayMullionWidth) || 118) / 2;
+  for (const r of records) {
+    const o = r.raw ?? {};
+    if (Array.isArray(o.poly) && o.poly.length >= 3) {
+      polys.push(o.poly.map(([x, y]) => [Number(x) || 0, Number(y) || 0]));
+      continue;
+    }
+    if (o.kind === 'impost') {
+      // Накладка импоста задана отрезком по оси: полоса симметрична оси.
+      const vert = Math.abs((o.x1 ?? 0) - (o.x2 ?? 0)) < 1;
+      const axis = Number(vert ? (o.x1 ?? 0) : (o.y1 ?? 0));
+      const lo = vert
+        ? Math.min(Number(o.y1 ?? 0), Number(o.y2 ?? 0))
+        : Math.min(Number(o.x1 ?? 0), Number(o.x2 ?? 0));
+      const hi = vert
+        ? Math.max(Number(o.y1 ?? 0), Number(o.y2 ?? 0))
+        : Math.max(Number(o.x1 ?? 0), Number(o.x2 ?? 0));
+      if (hi - lo < 1) continue;
+      polys.push(vert
+        ? [[axis - hw, lo], [axis + hw, lo], [axis + hw, hi], [axis - hw, hi]]
+        : [[lo, axis - hw], [hi, axis - hw], [hi, axis + hw], [lo, axis + hw]]);
+    }
+  }
+  return polys;
+}
+
+/**
+ * Спецификация накладок изделия для варианта «Чертежи накладок»: раздел
+ * «Накладки» (элементы рамы и створок) и «Материалы накладок». Принадлежность
+ * строки — в колонке «Деталь», как в общей спецификации.
+ */
+function combinedOnlayRows(blocks) {
+  const rows = [{ type: 'section', title: 'Накладки' }];
+  let hasElements = false;
+  for (const b of blocks) {
+    if (!b.onlayElementRows.length) continue;
+    hasElements = true;
+    for (const r of b.onlayElementRows) rows.push({ type: 'row', detail: b.title, ...r });
+  }
+  if (!hasElements) return [];
+  let hasMaterials = false;
+  for (const b of blocks) {
+    if (!b.onlayMaterialRows.length) continue;
+    if (!hasMaterials) {
+      rows.push({ type: 'section', title: 'Материалы накладок' });
+      hasMaterials = true;
+    }
+    for (const r of b.onlayMaterialRows) rows.push({ type: 'row', detail: b.title, ...r });
+  }
+  return rows;
+}
+
 // ─── Отрисовка PDF ─────────────────────────────────────────────────────
 
 /**
@@ -717,18 +817,15 @@ function drawPageHeader(page, order, item, totalItems) {
 }
 
 /**
- * Заголовок позиции заказа (компактно: 14 pt по высоте).
- *
- * В цветном варианте в шапке печатается образец заливки профилей (прямоугольник
- * цветом изделия «изнутри») и его название с hex — вместо отдельной строки
- * под чертежами. Если цвет не задан, пишем честно, что заливка по умолчанию.
- */
-/**
  * Строка позиции под шапкой страницы: номер позиции, образец цвета и
  * системная строка. Название изделия — в шапке страницы, здесь оно не
  * повторяется, поэтому длинное название цвета больше не теснит его.
+ *
+ * В цветном варианте образец — цвет профилей «изнутри», в варианте
+ * «Чертежи накладок» — цвет накладок «снаружи» (RAL). Если цвет не задан,
+ * пишем честно, что заливка по умолчанию (hex здесь печатается).
  */
-function drawItemHeader(page, y, item, colored = false) {
+function drawItemHeader(page, y, item, colored = false, onlays = false) {
   page.fillRect(LEFT, y - 2, 2.5, 12, 0, INK.accent);
   const right = `${item.systemName ? `${item.systemName} · ` : ''}${item.width} × ${item.height} мм · ${item.quantity} шт`;
   const rightTxt = fitText(page, right, 8, WIDTH * 0.44);
@@ -736,8 +833,9 @@ function drawItemHeader(page, y, item, colored = false) {
   // Образец цвета и название — слева от системной строки, группой.
   // Печатаем название без hex: сам цвет виден в образце, а длинная пара
   // «название · hex» мешала строке; hex остаётся только если цвета нет.
-  if (colored && item?.profileColor?.hex) {
-    const p = item.profileColor;
+  const color = onlays ? item?.onlayColor : item?.profileColor;
+  if ((colored || onlays) && color?.hex) {
+    const p = color;
     const label = p.name ? String(p.name) : `${p.hex} (не задан — заливка по умолчанию)`;
     const colorTxt = fitText(page, label, 7.5, WIDTH * 0.45);
     const labelW = page.width(colorTxt, 7.5);
@@ -813,7 +911,7 @@ function contourPads(d) {
  *   масштаб, pt на мм. Если не задан, чертёж вписывается в свою ячейку
  *   самостоятельно (используется только для одиночных вызовов).
  */
-function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) {
+function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, onlays = false) {
   if (!d?.outer) return;
   const outer = d.outer;
   const wMm = outer.x2 - outer.x1;
@@ -824,8 +922,13 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) 
   // Цветной вариант: профили заливаются цветом «изнутри» (дерево/профиль).
   // Тёмную заливку обводим светлым — иначе стыки и кромки на ней не видны;
   // светлую заливку — обычным тёмным контуром.
+  // Вариант «Чертежи накладок»: дерево остаётся контуром, а заливаются
+  // алюминиевые накладки — цветом «снаружи» (RAL).
   const profileFill = palette?.wood || null;
-  const profileStroke = profileFill && lightnessOf(profileFill) < 0.35 ? '#FFFFFF' : INK.ink;
+  const ringFill = onlays ? null : profileFill;
+  const onlayFill = onlays ? (palette?.alu || null) : null;
+  // Обводка заливки: тёмную — светлым, светлую — тёмным контуром.
+  const profileStroke = ringFill && lightnessOf(ringFill) < 0.35 ? '#FFFFFF' : INK.ink;
   const availW = w - padL - padR;
   const availH = h - padT - padB;
   const fitScale = Math.min(availW / wMm, availH / hMm);
@@ -855,8 +958,8 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) 
   const ring = ringPolysForJoint(outer.x1, outer.y1, outer.x2, outer.y2, widths, d.joint ?? 0);
   for (const poly of Object.values(ring)) {
     const pts = poly.map(([mx, my]) => [X(mx), Y(my)]);
-    if (profileFill) page.fillPoly(pts, profileFill);
-    page.strokePoly(pts, profileFill ? 0.7 : 0.9, profileStroke);
+    if (ringFill) page.fillPoly(pts, ringFill);
+    page.strokePoly(pts, ringFill ? 0.7 : 0.9, ringFill ? profileStroke : INK.ink);
   }
 
   // Импосты — двойными линиями по ширине импоста.
@@ -870,7 +973,7 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) 
         const ry = Y(imp.a);
         const rw = (x2 - x1) * scale;
         const rh = (imp.b - imp.a) * scale;
-        if (profileFill) page.fillRect(rx, ry, rw, rh, 0, profileFill);
+        if (ringFill) page.fillRect(rx, ry, rw, rh, 0, ringFill);
         page.strokeRect(rx, ry, rw, rh, 0.8, profileStroke);
       }
     } else {
@@ -881,7 +984,7 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) 
         const ry = Y(y1);
         const rw = (imp.b - imp.a) * scale;
         const rh = (y2 - y1) * scale;
-        if (profileFill) page.fillRect(rx, ry, rw, rh, 0, profileFill);
+        if (ringFill) page.fillRect(rx, ry, rw, rh, 0, ringFill);
         page.strokeRect(rx, ry, rw, rh, 0.8, profileStroke);
       }
     }
@@ -891,6 +994,17 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) 
   // показываем только габарит и стыки профилей.
   for (const g of d.glasses ?? []) {
     page.strokeRect(X(g.x1), Y(g.y1), (g.x2 - g.x1) * scale, (g.y2 - g.y1) * scale, 0.8, INK.ink);
+  }
+
+  // Алюминиевые накладки (вариант «Чертежи накладок»): заливка цветом
+  // «снаружи»; тёмную обводим светлым, светлую — тёмным контуром.
+  if (onlayFill) {
+    const onlayStroke = lightnessOf(onlayFill) < 0.35 ? '#FFFFFF' : INK.ink;
+    for (const poly of d.onlayPolys ?? []) {
+      const pts = poly.map(([mx, my]) => [X(mx), Y(my)]);
+      page.fillPoly(pts, onlayFill);
+      page.strokePoly(pts, 0.7, onlayStroke);
+    }
   }
 
   // Габаритная ширина (снизу).
@@ -1235,11 +1349,10 @@ function styleForRowHeight(rowH) {
  * печатаются в одном масштабе; если в один ряд при этом масштабе они не
  * помещаются или выходят слишком мелкими — раскладываются по рядам.
  */
-function planItem(ctx, item, blocks) {
-  const rows = item.specRows ?? [];
+function planItem(ctx, item, blocks, rows = item.specRows ?? [], reserveH = 0) {
   const page = ctx.page;
   const metrics = blocks.map((b) => blockMetrics(page, b));
-  const avail = ctx.y - BOTTOM;
+  const avail = ctx.y - BOTTOM - reserveH;
   const dataCount = rows.filter((r) => r.type !== 'section').length;
   const secCount = rows.length - dataCount;
   const tableH = (style) => (rows.length
@@ -1290,7 +1403,7 @@ function planItem(ctx, item, blocks) {
  * видно на самих чертежах (линия стыка в углах); отдельная подпись под
  * чертежами больше не печатается.
  */
-function drawItemDrawings(ctx, plan, palette = null) {
+function drawItemDrawings(ctx, plan, palette = null, onlays = false) {
   const layout = plan.layout;
   if (!layout) return;
   for (const row of layout.rows) {
@@ -1309,7 +1422,7 @@ function drawItemDrawings(ctx, plan, palette = null) {
       }
       const dTop = ctx.y - row.headerH;
       if (b.drawing) {
-        drawContour(ctx.page, b.drawing, cx, dTop, cell.cellW, row.contentH, layout.scale, palette);
+        drawContour(ctx.page, b.drawing, cx, dTop, cell.cellW, row.contentH, layout.scale, palette, onlays);
       } else {
         ctx.page.text(cx + 2, dTop - 10, 7, 'Чертёж недоступен', 'left', INK.muted);
       }
@@ -1346,9 +1459,12 @@ function drawCombinedSpec(ctx, rows) {
  * объём изделия (см. planItem).
  *
  * @param {object} order
- * @param {{db?: object, fontPath?: string, data?: object, colored?: boolean}} [opts]
+ * @param {{db?: object, fontPath?: string, data?: object, colored?: boolean, onlays?: boolean}} [opts]
  *   colored — цветной вариант: профили заливаются цветом изделия «изнутри»
  *   (дерево/профиль), образец цвета с названием печатается в шапке позиции.
+ *   onlays — вариант «Чертежи накладок»: дерево остаётся контуром, алюминиевые
+ *   накладки заливаются цветом «снаружи» (RAL), таблица — только накладки
+ *   и их материалы; образец цвета в строке позиции — цвет накладок.
  * @returns {{buffer: Buffer, pages: number, ops: string[][], blocks: object}}
  */
 export function renderFrameReportPdf(order, opts = {}) {
@@ -1356,6 +1472,7 @@ export function renderFrameReportPdf(order, opts = {}) {
   const doc = new PdfDocument(opts.fontPath);
   const totalItems = data.items.length;
   const colored = !!opts.colored;
+  const onlays = !!opts.onlays;
 
   if (!totalItems) {
     const page = doc.page();
@@ -1370,7 +1487,14 @@ export function renderFrameReportPdf(order, opts = {}) {
     const ctx = { doc, page, y: 0, order };
     ctx.y = drawPageHeader(page, order, item, totalItems);
     const blocks = item.blocks ?? [item.frame, ...(item.sashes ?? [])].filter(Boolean);
-    const plan = planItem(ctx, item, blocks);
+    // В варианте накладок таблица — только накладки и их материалы, а у
+    // изделия без накладок (например, безрамное остекление) вместо таблицы
+    // печатается пояснение; место под него резервируем при планировке.
+    const onlayRows = onlays ? (item.onlaySpecRows ?? []) : [];
+    const hasOnlays = onlayRows.length > 0;
+    const rows = onlays ? onlayRows : (item.specRows ?? []);
+    const noteH = onlays && !hasOnlays ? 14 : 0;
+    const plan = planItem(ctx, item, blocks, rows, noteH);
     tableStyle = plan.style;
     // Параметры раскладки сохраняем в данных: по ним видно, что все чертежи
     // изделия напечатаны в одном масштабе и какие из них попали в один ряд.
@@ -1381,11 +1505,17 @@ export function renderFrameReportPdf(order, opts = {}) {
       rowH: plan.style.rowH,
       rows: plan.layout.rows.map((r) => r.cells.map((c) => c.block.title)),
     } : null;
-    ctx.y = drawItemHeader(page, ctx.y, item, colored);
+    ctx.y = drawItemHeader(page, ctx.y, item, colored, onlays && hasOnlays);
     if (plan.layout) {
-      drawItemDrawings(ctx, plan, colored ? item.palette : null);
+      drawItemDrawings(ctx, plan, colored || onlays ? item.palette : null, onlays);
     }
-    drawCombinedSpec(ctx, item.specRows ?? []);
+    if (noteH) {
+      page.text(INNER_X, ctx.y - 10, 9,
+        'В этом изделии алюминиевые накладки не предусмотрены: система без наружных накладок.',
+        'left', INK.muted);
+      ctx.y -= noteH;
+    }
+    drawCombinedSpec(ctx, rows);
   }
 
   // Колонтитулы с номерами страниц.

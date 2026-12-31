@@ -780,6 +780,83 @@ test('PDF отчёта: цветной вариант заливает проф�
   }
 });
 
+test('PDF отчёта: вариант накладок заливает алюминиевые накладки цветом RAL', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const order = testOrder(oneSashSchema());
+    order.items[0].spec.colors = {
+      outside: { ref: 'ral', hex: '#1F3A5F', name: 'Синий RAL 5014' },
+      inside: { ref: 'sik', hex: '#3C3534', name: 'Темно-коричневый', texture: '' },
+    };
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+    assert.deepEqual(item.onlayColor,
+      { hex: '#1F3A5F', name: 'Синий RAL 5014', specified: true });
+    assert.equal(item.palette.alu, '#1F3A5F', 'цвет накладок снаружи разобран');
+    // Спецификация накладок: раздел «Накладки», а не полная спецификация.
+    assert.ok(item.onlaySpecRows.some((r) => r.type === 'section' && r.title === 'Накладки'),
+      'в данных есть раздел «Накладки»');
+    assert.ok(item.frame.onlayElementRows.length >= 2,
+      'накладки рамы собраны в строки (горизонтальные и вертикальные)');
+
+    const res = renderFrameReportPdf(order, { db, onlays: true });
+    assertValidXref(res.buffer);
+    assert.equal(res.pages, 1, 'вариант накладок тоже на одной странице');
+    const text = decodeOps(res.ops).text;
+    assert.ok(text.includes('Накладки'), 'раздел «Накладки» напечатан');
+    assert.ok(!text.includes('Материалы из спецификации элементов'),
+      'полной спецификации в варианте накладок нет');
+    assert.ok(text.includes('Синий RAL 5014'), 'название цвета накладок в строке позиции');
+    assert.ok(!text.includes('#1F3A5F'), 'hex не печатается в названии');
+    assert.ok(text.includes('Окно тест'), 'название изделия — в шапке страницы');
+
+    // Заливки накладками: кольца рамы (4 полигона) + створки (4) + полоса
+    // накладки импоста; тёмная заливка обводится светлым.
+    const rgb = rgbOp('#1F3A5F');
+    const fills = res.ops[0].filter((op) => op.includes(`${rgb} rg`)
+      && (op.endsWith(' h f') || op.endsWith(' re f')));
+    assert.ok(fills.length >= 8, `алюминиевые накладки залиты указанным цветом (${fills.length})`);
+    assert.ok(res.ops[0].some((op) => op.includes('1.0000 1.0000 1.0000 RG') && op.endsWith(' h S')),
+      'на тёмной заливке накладок обводка светлая');
+    // Образец цвета — в шапке позиции, высоко на странице.
+    const headerY = fills.map((op) => Number(/ ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re f$/.exec(op)?.[2]))
+      .filter((y) => Number.isFinite(y));
+    assert.ok(headerY.some((y) => y > 600), 'образец цвета накладок — в шапке');
+
+    // В цветном варианте заливают дерево «изнутри», накладки — нет.
+    const col = renderFrameReportPdf(order, { db, colored: true });
+    assert.ok(!col.ops[0].some((op) => op.includes(`${rgb} rg`) && op.endsWith(' h f')),
+      'в цветном варианте накладки не заливаются');
+    // В обычном варианте цветных заливок нет вовсе.
+    const bw = renderFrameReportPdf(order, { db });
+    assert.ok(!bw.ops[0].some((op) => op.includes(`${rgb} rg`)
+      && (op.endsWith(' h f') || op.endsWith(' re f'))));
+
+    // Цвет накладок не задан — заливка цветом по умолчанию, пометка в шапке.
+    const def = renderFrameReportPdf(testOrder(oneSashSchema()), { db, onlays: true });
+    assert.ok(decodeOps(def.ops).text.includes('#9AA5B1 (не задан'),
+      'в шапке помечено, что цвет накладок не задан');
+
+    // Система без наружных накладок (безрамное остекление): таблицы нет,
+    // вместо неё — понятное пояснение, образец цвета не печатается.
+    const { db: dbNo } = dbWithMaterials({ addOnlaysOutside: false });
+    try {
+      const no = renderFrameReportPdf(testOrder(oneSashSchema()), { db: dbNo, onlays: true });
+      assertValidXref(no.buffer);
+      assert.equal(no.pages, 1, 'изделие без накладок тоже на одной странице');
+      const noText = decodeOps(no.ops).text;
+      assert.ok(noText.includes('алюминиевые накладки не предусмотрены'),
+        'пояснение вместо пустой таблицы');
+      assert.ok(!noText.includes('Накладки'), 'раздела «Накладки» нет');
+      assert.ok(!noText.includes('не задан — заливка'), 'образец цвета не печатается');
+    } finally {
+      dbNo.close();
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test('PDF отчёта: разные створки пронумерованы и нарисованы в одном масштабе с рамой', () => {
   const { db } = dbWithMaterials();
   try {
@@ -955,16 +1032,32 @@ test('API: /api/orders/:number/frames.pdf отдаёт PDF отчёта и за�
     assert.ok(colBuf.length > 20000, `цветной PDF не пустой (${colBuf.length} байт)`);
     assert.notEqual(colBuf.length, buf.length, 'цветной вариант отличается от обычного');
 
+    // Вариант накладок: отдельный маршрут, чертежи алюминиевых накладок.
+    const onRes = await authFetch(`/api/orders/${number}/onlays.pdf`);
+    assert.equal(onRes.status, 200);
+    assert.match(onRes.headers.get('content-type') ?? '', /^application\/pdf/);
+    const onCd = decodeURIComponent(onRes.headers.get('content-disposition') ?? '');
+    assert.ok(onCd.includes(`${number}-`), `имя файла содержит номер: ${onCd}`);
+    assert.ok(onCd.includes('чертежи-накладок'), `имя файла накладок: ${onCd}`);
+    const onBuf = Buffer.from(await onRes.arrayBuffer());
+    assert.equal(onBuf.subarray(0, 5).toString('latin1'), '%PDF-');
+    assert.ok(onBuf.length > 20000, `PDF накладок не пустой (${onBuf.length} байт)`);
+    assert.notEqual(onBuf.length, buf.length, 'вариант накладок отличается от обычного');
+
     // Без входа — 401.
     const anon = await fetch(`${base}/api/orders/${number}/frames.pdf`);
     assert.equal(anon.status, 401);
     const anonCol = await fetch(`${base}/api/orders/${number}/frames-color.pdf`);
     assert.equal(anonCol.status, 401);
+    const anonOn = await fetch(`${base}/api/orders/${number}/onlays.pdf`);
+    assert.equal(anonOn.status, 401);
     // Неизвестный заказ — 404.
     const missing = await authFetch('/api/orders/NO-SUCH/frames.pdf');
     assert.equal(missing.status, 404);
     const missingCol = await authFetch('/api/orders/NO-SUCH/frames-color.pdf');
     assert.equal(missingCol.status, 404);
+    const missingOn = await authFetch('/api/orders/NO-SUCH/onlays.pdf');
+    assert.equal(missingOn.status, 404);
   });
 });
 
@@ -975,11 +1068,17 @@ test('UI и сервер: кнопка «Чертежи рамы и створо
   assert.ok(appJs.includes('Чертежи рамы и створок'), 'подпись кнопки');
   assert.ok(appJs.includes('/api/orders/${o.number}/frames-color.pdf'), 'кнопка цветного варианта');
   assert.ok(appJs.includes('Чертежи в цвете'), 'подпись цветной кнопки');
+  assert.ok(appJs.includes('/api/orders/${o.number}/onlays.pdf'), 'кнопка варианта накладок');
+  assert.ok(appJs.includes('Чертежи накладок'), 'подпись кнопки накладок');
   assert.ok(serverJs.includes("'frames.pdf': renderFrameReportPdf"), 'маршрут подключён к отчёту');
   assert.ok(serverJs.includes("'frames-color.pdf': renderFrameReportPdf"),
     'цветной маршрут подключён к отчёту');
+  assert.ok(serverJs.includes("'onlays.pdf': renderFrameReportPdf"),
+    'маршрут накладок подключён к отчёту');
   assert.ok(serverJs.includes('frames-color\\.pdf'), 'frames-color.pdf в разборе пути');
   assert.ok(serverJs.includes("kind === 'frames-color.pdf' ? { db, colored: true }"),
     'цветной маршрут включает цветной режим');
+  assert.ok(serverJs.includes("kind === 'onlays.pdf' ? { db, onlays: true }"),
+    'маршрут накладок включает режим накладок');
   assert.match(serverJs, /pdf\|spec\\\.pdf\|glass\\\.pdf\|frames\\\.pdf/, 'frames.pdf в разборе пути');
 });
