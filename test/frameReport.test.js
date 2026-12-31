@@ -431,10 +431,10 @@ test('PDF отчёта: рама и створка на одной страни�
     // Оба чертежа — в одном ряду на странице изделия.
     const p1 = text;
     for (const s of [
-      'Чертежи рамы и створок',
+      'Окно тест',
       'Заказ OP-TEST-1',
       'Позиция 1 из 1',
-      'Позиция № 1 · Окно тест',
+      'Позиция № 1',
       'Рама',
       'Створка',
       'габарит 1400 × 1400 мм',
@@ -463,6 +463,8 @@ test('PDF отчёта: рама и створка на одной страни�
     assert.ok(!text.includes('стекло'), 'нет подписи «стекло»');
     assert.ok(!text.includes('320 × 994'), 'нет размера заполнения створки');
     assert.ok(!text.includes('Соединение углов'), 'подпись о соединении углов не печатается');
+    assert.ok(!text.includes('Контурные чертежи'), 'подпись в нижнем колонтитуле убрана');
+    assert.ok(!text.includes('Чертежи рамы и створок'), 'названия отчёта на странице нет');
     assert.ok(!text.includes('undefined'), 'в тексте нет undefined');
     assert.ok(!text.includes('NaN'), 'в тексте нет NaN');
 
@@ -496,14 +498,16 @@ test('PDF отчёта: каждое изделие начинается и за
     assertValidXref(buffer);
     assert.equal(pages, 2, 'две позиции — две страницы, по одной на изделие');
     const pageTexts = ops.map((p) => decodeOps([p]).text);
-    assert.ok(pageTexts[0].includes('Позиция № 1 · Окно тест 1'));
+    assert.ok(pageTexts[0].includes('Окно тест 1'), 'название изделия — в шапке страницы');
+    assert.ok(pageTexts[0].includes('Позиция № 1'));
     assert.ok(pageTexts[0].includes('Позиция 1 из 2'));
     assert.ok(!pageTexts[0].includes('Позиция № 2'), 'второе изделие не начинается на чужой странице');
-    assert.ok(pageTexts[1].includes('Позиция № 2 · Окно тест 2'));
+    assert.ok(pageTexts[1].includes('Окно тест 2'));
+    assert.ok(pageTexts[1].includes('Позиция № 2'));
     assert.ok(pageTexts[1].includes('Позиция 2 из 2'));
     assert.ok(!pageTexts[1].includes('Позиция № 1'), 'первое изделие не продолжается на следующей');
-    for (const t of pageTexts) {
-      assert.ok(t.includes('Чертежи рамы и створок'));
+    for (const [t, name] of [[pageTexts[0], 'Окно тест 1'], [pageTexts[1], 'Окно тест 2']]) {
+      assert.ok(t.includes(name), 'название изделия — в шапке страницы');
       assert.ok(t.includes('Элементы') && t.includes('Материалы из спецификации элементов'));
       assert.ok(!t.includes('продолжение'), 'разрывов изделия между страницами нет');
     }
@@ -739,10 +743,12 @@ test('PDF отчёта: цветной вариант заливает проф�
     assert.equal(col.pages, 1, 'цветной вариант тоже на одной странице');
     const bwText = decodeOps(bw.ops).text;
     const colText = decodeOps(col.ops).text;
-    assert.ok(bwText.includes('Чертежи рамы и створок') && !bwText.includes('в цвете'));
-    assert.ok(colText.includes('Чертежи рамы и створок в цвете'));
-    // Образец цвета и название — в шапке позиции (у заголовка изделия).
-    assert.ok(colText.includes('Темно-коричневый · #3C3534'), 'название цвета в шапке');
+    assert.ok(bwText.includes('Окно тест') && !bwText.includes('в цвете'));
+    assert.ok(colText.includes('Окно тест'), 'название изделия — в шапке страницы');
+    // Образец цвета и название — в строке позиции; hex не печатаем,
+    // сам цвет виден в образце.
+    assert.ok(colText.includes('Темно-коричневый'), 'название цвета в строке позиции');
+    assert.ok(!colText.includes('#3C3534'), 'hex не печатается в названии');
     assert.ok(!colText.includes('Цвет профилей (изнутри)'), 'отдельной строки легенды больше нет');
     assert.ok(!bwText.includes('Темно-коричневый') && !bwText.includes('#3C3534'),
       'в обычном варианте цвета нет');

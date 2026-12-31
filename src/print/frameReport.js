@@ -695,18 +695,22 @@ function combinedSpecRows(blocks) {
 // ─── Отрисовка PDF ─────────────────────────────────────────────────────
 
 /**
- * Компактный колонтитул страницы изделия: название, заказ и номер позиции
- * в одной строке. Каждое изделие печатается на своей странице, поэтому
- * заголовков «(продолжение)» и повторов шапки таблицы нет.
+ * Компактный колонтитул страницы изделия: слева — название изделия
+ * (каждое изделие печатается на своей странице, отдельного названия отчёта
+ * нет), справа — заказ и номер позиции. Заголовков «(продолжение)» и
+ * повторов шапки таблицы нет.
  */
-function drawPageHeader(page, order, item, totalItems, colored = false) {
+function drawPageHeader(page, order, item, totalItems) {
   let y = PAGE_TOP;
-  const title = colored ? 'Чертежи рамы и створок в цвете' : 'Чертежи рамы и створок';
-  page.text(LEFT, y, 13, title, 'left', INK.ink);
   const pos = item ? ` · Позиция ${item.index} из ${totalItems}` : '';
   const meta = `Заказ ${order?.number ?? '—'}${order?.customer ? ` · ${order.customer}` : ''}${pos}`;
-  page.text(LEFT + WIDTH, y, 8,
-    fitText(page, meta, 8, WIDTH - (colored ? 220 : 190)), 'right', INK.muted);
+  const metaTxt = fitText(page, meta, 8, WIDTH * 0.5);
+  const metaW = page.width(metaTxt, 8);
+  page.text(LEFT + WIDTH, y, 8, metaTxt, 'right', INK.muted);
+  // Название изделия вместо названия отчёта: место слева свободно,
+  // длинное имя не режется названиями цвета — они в строке позиции ниже.
+  const title = item ? String(item.name || 'Изделие') : '';
+  if (title) page.text(LEFT, y, 13, fitText(page, title, 13, WIDTH - metaW - 24), 'left', INK.ink);
   y -= 7.5;
   page.line(LEFT, y, LEFT + WIDTH, y, 1.1, 0, INK.accent);
   return y - 10;
@@ -719,20 +723,22 @@ function drawPageHeader(page, order, item, totalItems, colored = false) {
  * цветом изделия «изнутри») и его название с hex — вместо отдельной строки
  * под чертежами. Если цвет не задан, пишем честно, что заливка по умолчанию.
  */
+/**
+ * Строка позиции под шапкой страницы: номер позиции, образец цвета и
+ * системная строка. Название изделия — в шапке страницы, здесь оно не
+ * повторяется, поэтому длинное название цвета больше не теснит его.
+ */
 function drawItemHeader(page, y, item, colored = false) {
   page.fillRect(LEFT, y - 2, 2.5, 12, 0, INK.accent);
   const right = `${item.systemName ? `${item.systemName} · ` : ''}${item.width} × ${item.height} мм · ${item.quantity} шт`;
-  // В цветном варианте системной строке отводится меньше места: название
-  // цвета важнее (габарит и так подписан под чертежом), и мы не режем его.
-  const rightTxt = fitText(page, right, 8, colored ? WIDTH * 0.38 : WIDTH * 0.44);
+  const rightTxt = fitText(page, right, 8, WIDTH * 0.44);
   const rightW = page.width(rightTxt, 8);
   // Образец цвета и название — слева от системной строки, группой.
-  let colorW = 0;
+  // Печатаем название без hex: сам цвет виден в образце, а длинная пара
+  // «название · hex» мешала строке; hex остаётся только если цвета нет.
   if (colored && item?.profileColor?.hex) {
     const p = item.profileColor;
-    const label = p.specified
-      ? `${p.name ? `${p.name} · ` : ''}${p.hex}`
-      : `${p.hex} (не задан — заливка по умолчанию)`;
+    const label = p.name ? String(p.name) : `${p.hex} (не задан — заливка по умолчанию)`;
     const colorTxt = fitText(page, label, 7.5, WIDTH * 0.45);
     const labelW = page.width(colorTxt, 7.5);
     const sw = 12;
@@ -740,11 +746,10 @@ function drawItemHeader(page, y, item, colored = false) {
     page.fillRect(sx, y - 1, sw, 8, 0, p.hex);
     page.strokeRect(sx, y - 1, sw, 8, 0.5, INK.ink);
     page.text(sx + sw + 4, y, 7.5, colorTxt, 'left', INK.muted);
-    colorW = sw + labelW + 10;
   }
   page.text(LEFT + WIDTH, y, 8, rightTxt, 'right', INK.muted);
   page.text(LEFT + 8, y, 11,
-    fitText(page, `Позиция № ${item.index} · ${item.name}`, 11, WIDTH - rightW - colorW - 26),
+    `Позиция № ${item.index}`,
     'left', INK.ink);
   y -= 8;
   page.line(LEFT, y, LEFT + WIDTH, y, 0.7, 0, INK.accentLine);
@@ -1355,7 +1360,7 @@ export function renderFrameReportPdf(order, opts = {}) {
   if (!totalItems) {
     const page = doc.page();
     const ctx = { doc, page, y: 0, order };
-    ctx.y = drawPageHeader(page, order, null, 0, colored);
+    ctx.y = drawPageHeader(page, order, null, 0);
     page.text(LEFT, ctx.y - 6, 9,
       'В заказе нет изделий с сохранённой схемой, в которой есть рама или створки.', 'left', INK.muted);
   }
@@ -1363,7 +1368,7 @@ export function renderFrameReportPdf(order, opts = {}) {
   for (const item of data.items) {
     const page = doc.page();
     const ctx = { doc, page, y: 0, order };
-    ctx.y = drawPageHeader(page, order, item, totalItems, colored);
+    ctx.y = drawPageHeader(page, order, item, totalItems);
     const blocks = item.blocks ?? [item.frame, ...(item.sashes ?? [])].filter(Boolean);
     const plan = planItem(ctx, item, blocks);
     tableStyle = plan.style;
@@ -1387,7 +1392,6 @@ export function renderFrameReportPdf(order, opts = {}) {
   const total = doc.pages.length;
   doc.pages.forEach((p, i) => {
     p.line(LEFT, FOOTER_Y + 8, LEFT + WIDTH, FOOTER_Y + 8, 0.5, 0, INK.line);
-    p.text(LEFT, FOOTER_Y, 7, 'Контурные чертежи рамы и створок · деталировка элементов и материалов.', 'left', INK.muted);
     p.text(PAGE_W - MARGIN, FOOTER_Y, 7, `Стр. ${i + 1} из ${total}`, 'right', INK.muted);
   });
 
