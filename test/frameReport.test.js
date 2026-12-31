@@ -781,7 +781,9 @@ test('PDF отчёта: цветной вариант заливает проф�
 });
 
 test('PDF отчёта: вариант накладок заливает алюминиевые накладки цветом RAL', () => {
-  const { db } = dbWithMaterials();
+  // У накладки своё правило угла; в реальных заказах с накладками стык —
+  // 45° (на ус), при нём длины деталей в таблице равны их полигонам.
+  const { db } = dbWithMaterials({ cornerJointFrameOnlay: 2, cornerJointSashOnlay: 2 });
   try {
     const order = testOrder(oneSashSchema());
     order.items[0].spec.colors = {
@@ -822,6 +824,30 @@ test('PDF отчёта: вариант накладок заливает алю�
     const headerY = fills.map((op) => Number(/ ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re f$/.exec(op)?.[2]))
       .filter((y) => Number.isFinite(y));
     assert.ok(headerY.some((y) => y > 600), 'образец цвета накладок — в шапке');
+
+    // На листе — только накладки: деревянные профили не рисуются и не
+    // заливаются, а размеры (габарит и цепочки) считаются по длинам
+    // накладок и совпадают с их длинами в таблице.
+    const woodRgb = rgbOp('#3C3534');
+    assert.ok(!res.ops[0].some((op) => op.includes(`${woodRgb} rg`)
+      && (op.endsWith(' h f') || op.endsWith(' re f'))),
+      'дерево в варианте накладок не заливается');
+    const od = item.frame.drawing?.onlayDims;
+    assert.ok(od && od.ringW > 0 && od.ringH > 0, 'у рамы есть размеры по накладкам');
+    assert.ok(text.includes(`накладки ${od.ringW} × ${od.ringH} мм`),
+      'подпись под чертежом рамы — по размерам накладок');
+    const frameRowLens = new Set(item.frame.onlayElementRows.map((r) => Number(r.lengthMm)));
+    assert.ok(frameRowLens.has(od.ringW),
+      'габарит по горизонтали равен длине накладок рамы в таблице');
+    assert.ok(frameRowLens.has(od.ringH),
+      'габарит по вертикали равен длине накладок рамы в таблице');
+    // Цепочка слева — по полосе накладки импоста: отрезок равен её длине.
+    if (od.yBounds?.length > 1) {
+      const imp = item.frame.onlayElementRows.find((r) => /импост/i.test(r.name));
+      assert.ok(imp, 'накладка импоста есть в таблице');
+      assert.equal(Math.round(od.yBounds.at(-1) - od.yBounds[0]), Number(imp.lengthMm),
+        'цепочка слева равна длине накладки импоста из таблицы');
+    }
 
     // В цветном варианте заливают дерево «изнутри», накладки — нет.
     const col = renderFrameReportPdf(order, { db, colored: true });
