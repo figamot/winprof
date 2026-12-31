@@ -20,7 +20,7 @@ import { createItem } from '../src/store/materials.js';
 import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
 import { createSchema, splitContour, toggleSash } from '../src/core/schemaBuilder.js';
-import { PdfDocument, rgbOp } from '../src/print/pdfCore.js';
+import { PdfDocument, INK, rgbOp } from '../src/print/pdfCore.js';
 import { frameReportData, renderFrameReportPdf } from '../src/print/frameReport.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -765,9 +765,13 @@ test('PDF отчёта: цветной вариант заливает проф�
     const headerY = rectFills.map((op) => Number(/ ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re f$/.exec(op)?.[2]))
       .filter((y) => Number.isFinite(y));
     assert.ok(headerY.some((y) => y > 600), 'образец цвета — в шапке позиции');
-    // Тёмная заливка обводится светлым контуром, чтобы стыки читались.
-    assert.ok(col.ops[0].some((op) => op.includes('1.0000 1.0000 1.0000 RG') && op.endsWith(' h S')),
-      'стыки на тёмной заливке обведены светлым');
+    // Обводка контура чёрная (INK.ink) при любом цвете заливки:
+    // светлой обводки на тёмной заливке больше нет.
+    const inkStroke = rgbOp(INK.ink);
+    assert.ok(col.ops[0].some((op) => op.includes(`${inkStroke} RG`) && op.endsWith(' h S')),
+      'стыки на тёмной заливке обведены чёрным контуром');
+    assert.ok(!col.ops[0].some((op) => op.includes('1.0000 1.0000 1.0000 RG') && op.endsWith(' h S')),
+      'светлой обводки контуров не осталось');
     // В обычном (ч/б) варианте цветных заливок нет.
     assert.ok(!bw.ops[0].some((op) => op.includes(`${rgb} rg`)
       && (op.endsWith(' h f') || op.endsWith(' re f'))));
@@ -814,13 +818,16 @@ test('PDF отчёта: вариант накладок заливает алю�
     assert.ok(text.includes('Окно тест'), 'название изделия — в шапке страницы');
 
     // Заливки накладками: кольца рамы (4 полигона) + створки (4) + полоса
-    // накладки импоста; тёмная заливка обводится светлым.
+    // накладки импоста; обводка контура чёрная при любом цвете заливки.
     const rgb = rgbOp('#1F3A5F');
     const fills = res.ops[0].filter((op) => op.includes(`${rgb} rg`)
       && (op.endsWith(' h f') || op.endsWith(' re f')));
     assert.ok(fills.length >= 8, `алюминиевые накладки залиты указанным цветом (${fills.length})`);
-    assert.ok(res.ops[0].some((op) => op.includes('1.0000 1.0000 1.0000 RG') && op.endsWith(' h S')),
-      'на тёмной заливке накладок обводка светлая');
+    const inkStroke = rgbOp(INK.ink);
+    assert.ok(res.ops[0].some((op) => op.includes(`${inkStroke} RG`) && op.endsWith(' h S')),
+      'накладки обведены чёрным контуром');
+    assert.ok(!res.ops[0].some((op) => op.includes('1.0000 1.0000 1.0000 RG') && op.endsWith(' h S')),
+      'светлой обводки контуров не осталось');
     // Образец цвета — в шапке позиции, высоко на странице.
     const headerY = fills.map((op) => Number(/ ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re f$/.exec(op)?.[2]))
       .filter((y) => Number.isFinite(y));

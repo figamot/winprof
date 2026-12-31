@@ -33,7 +33,7 @@
 
 import {
   buildGeometry, cornerOptions, CORNER_JOINTS, ringPolysForJoint,
-  resolvePalette, lightnessOf,
+  resolvePalette,
   PROFILE_WIDTHS,
 } from '../core/schemaBuilder.js';
 import { buildElementSpecLines } from '../core/elementSpec.js';
@@ -1054,10 +1054,11 @@ function drawOnlayContour(page, d, x, yTop, w, h, fixedScale = null, palette = n
   const X = (mm) => ox + (mm - outer.x1) * scale;
   const Y = (mm) => oy + (mm - outer.y1) * scale;
 
-  // Заливка накладок цветом «снаружи»; тёмную обводим светлым, светлую —
-  // тёмным контуром, чтобы кромки и стыки читались.
+  // Заливка накладок цветом «снаружи»; обводка контура при любом цвете
+  // заливки чёрная (INK.ink), чтобы кромки и стыки читались на любой
+  // заливке.
   const fill = palette?.alu || null;
-  const stroke = fill && lightnessOf(fill) < 0.35 ? '#FFFFFF' : INK.ink;
+  const stroke = INK.ink;
   for (const s of shapes) {
     const pts = s.poly.map(([mx, my]) => [X(mx), Y(my)]);
     if (fill) page.fillPoly(pts, fill);
@@ -1142,11 +1143,10 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
 
   const { vertImps, horzImps, padL, padR, padT, padB } = contourPads(d, false);
   // Цветной вариант: профили заливаются цветом «изнутри» (дерево/профиль).
-  // Тёмную заливку обводим светлым — иначе стыки и кромки на ней не видны;
-  // светлую заливку — обычным тёмным контуром.
+  // Обводка контура при любом цвете заливки чёрная (INK.ink): стыки и
+  // кромки читаются на любой заливке.
   const profileFill = palette?.wood || null;
-  // Обводка заливки: тёмную — светлым, светлую — тёмным контуром.
-  const profileStroke = profileFill && lightnessOf(profileFill) < 0.35 ? '#FFFFFF' : INK.ink;
+  const profileStroke = INK.ink;
   const availW = w - padL - padR;
   const availH = h - padT - padB;
   const fitScale = Math.min(availW / wMm, availH / hMm);
