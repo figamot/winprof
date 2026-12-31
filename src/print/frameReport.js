@@ -764,9 +764,11 @@ function contourPads(d) {
   const horzImps = d.kind === 'frame' ? (d.imposts ?? []).filter((i) => i.dir === 'h') : [];
   return {
     vertImps, horzImps,
-    // Слева нужны только засечки и повёрнутая подпись (она занимает
-    // ~10 pt по ширине, а не всю длину числа), поэтому поля компактнее.
-    padL: horzImps.length ? 38 : 24,
+    // Слева: при цепочке горизонтальных импостов нужны две размерные линии —
+    // наружная габаритная и внутренняя цепочка, каждая со своей повёрнутой
+    // подписью слева от линии. Под это резервируем 54 pt, иначе подписи
+    // «2500» (габарит) и «848/1652» (цепочка) налезают друг на друга.
+    padL: horzImps.length ? 54 : 28,
     padR: 6,
     padT: vertImps.length ? 24 : 6,
     padB: 16,
@@ -870,8 +872,11 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) 
   page.line(ox + drawW, oy - 1, ox + drawW, dimY - 3, 0.35, 0, INK.muted);
   dimH(page, ox, ox + drawW, dimY, Math.round(wMm));
 
-  // Габаритная высота (слева).
-  const dimX = ox - 13;
+  // Габаритная высота (слева). Если есть цепочка горизонтальных импостов,
+  // габаритная линия идёт снаружи (левее), цепочка — ближе к раме:
+  // [подпись габарита] | [подпись цепочки] | рама. Так подписи не
+  // оказываются в узком коридоре между двумя линиями и не налезают.
+  const dimX = ox - (horzImps.length ? 40 : 13);
   page.line(ox - 1, oy, dimX - 3, oy, 0.35, 0, INK.muted);
   page.line(ox - 1, oy + drawH, dimX - 3, oy + drawH, 0.35, 0, INK.muted);
   dimV(page, oy, oy + drawH, dimX, Math.round(hMm));

@@ -682,6 +682,42 @@ test('PDF отчёта: чертежи выровнены по низу, меж�
   }
 });
 
+test('PDF отчёта: подписи габарита и цепочки импостов слева не налезают друг на друга', () => {
+  const { db } = dbWithMaterials();
+  try {
+    // Рама с вертикальным и горизонтальным импостами: слева одновременно
+    // есть габаритная высота (2500) и цепочка (848 + 1652).
+    const schema = createSchema(2000, 2500);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    splitContour(schema, 1, 'v', 703);
+    splitContour(schema, 2, 'h', 1652);
+    const order = testOrder(schema);
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+    assert.equal(item.blocks.length, 1, 'только рама');
+    assert.ok(item.frame.drawing.imposts.some((i) => i.dir === 'v'));
+    assert.ok(item.frame.drawing.imposts.some((i) => i.dir === 'h'));
+
+    const { buffer, ops } = renderFrameReportPdf(order, { db, data });
+    assertValidXref(buffer);
+    const dims = pageTextItems(ops[0]).filter((t) => t.rotated && /^\d+$/.test(t.text));
+    const overall = dims.find((t) => t.text === '2500');
+    const chain = dims.filter((t) => t.text === '1652' || t.text === '848');
+    assert.ok(overall, 'габаритная высота 2500 повёрнута');
+    assert.equal(chain.length, 2, 'цепочка 848 и 1652 повёрнута');
+    assert.deepEqual([...new Set(dims.map((t) => t.size))], [8], 'все подписи слева — 8 pt');
+    assert.ok(overall.x < chain[0].x, 'габаритная линия снаружи, цепочка ближе к раме');
+    const dx = chain[0].x - overall.x;
+    assert.ok(dx >= 14,
+      `подписи габарита и цепочки разнесены по горизонтали (${dx.toFixed(1)} pt)`);
+    assert.ok(Math.abs(chain[0].x - chain[1].x) < 0.01, 'подписи цепочки на одной линии');
+  } finally {
+    db.close();
+  }
+});
+
 test('PDF отчёта: цветной вариант заливает профили указанным цветом изнутри', () => {
   const { db } = dbWithMaterials();
   try {

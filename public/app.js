@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=393';
-import { normalizeRule } from './cnnRules.js?v=393';
+import { api, money, el } from './lib.js?v=394';
+import { normalizeRule } from './cnnRules.js?v=394';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,8 +18,8 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=393';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=393';
+} from './schemaBuilder.js?v=394';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=394';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
@@ -27,7 +27,7 @@ import {
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=393';
+} from './elementSpec.js?v=394';
 
 const state = {
   catalog: null,
