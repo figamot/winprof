@@ -1,5 +1,5 @@
-import { api, money, el } from './lib.js?v=392';
-import { normalizeRule } from './cnnRules.js?v=392';
+import { api, money, el } from './lib.js?v=393';
+import { normalizeRule } from './cnnRules.js?v=393';
 import {
   createSchema, splitContour, toggleSash, layoutContours, buildGeometry,
   contourOpenings,
@@ -18,8 +18,8 @@ import {
   setCornerOptions, cornerOptions, resetCornerOptions,
   ONLAY_OUTLINE_DEFAULTS, setOnlayOutlineOptions, onlayOutlineOptions, resetOnlayOutlineOptions,
   VISUAL_DEFAULTS, VISUAL_RANGE, VISUAL_STATE, setVisual, resetVisual, visualValues
-} from './schemaBuilder.js?v=392';
-import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=392';
+} from './schemaBuilder.js?v=393';
+import { drawSchema, hitContour, ringRects } from './schemaRender.js?v=393';
 import {
   elementSpecRows, addElementSpecRow, updateElementSpecRow, removeElementSpecRow,
   specQty, evalFormula, SPEC_RULES, specRuleOptions, unitLabel,
@@ -27,7 +27,7 @@ import {
   SPEC_SCOPES, specScopeInfo, specScopeLabel, specScopeShort,
   SPEC_SIDES, specSideOf, ruleAppliesToSide,
   productSpecRows, addProductSpecRow, updateProductSpecRow, removeProductSpecRow,
-} from './elementSpec.js?v=392';
+} from './elementSpec.js?v=393';
 
 const state = {
   catalog: null,
@@ -7919,6 +7919,8 @@ function renderOrderDetail(o) {
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/glass.pdf`, target: '_blank' }, 'Стеклопакеты'),
     // Контурные чертежи рамы и створок с деталировкой элементов и материалов.
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/frames.pdf`, target: '_blank' }, 'Чертежи рамы и створок'),
+    // Тот же отчёт, но профили залиты цветом изделия (цвет «изнутри»).
+    el('a', { class: 'ghost', href: `/api/orders/${o.number}/frames-color.pdf`, target: '_blank' }, 'Чертежи в цвете'),
     el('a', { class: 'ghost', href: `/api/orders/${o.number}/export.csv` }, 'CSV для Excel'),
     // Заказ целиком в JSON: со схемами изделий, цветами и табличными частями.
     // CSV — плоская таблица для Excel, из неё заказ обратно не собрать; JSON

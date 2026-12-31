@@ -2787,7 +2787,7 @@ export function createServer(db) {
       }
 
       // Печатные формы и выгрузка заказа (блок 12)
-      const docMatch = /^\/api\/orders\/([^/]+)\/(pdf|spec\.pdf|glass\.pdf|frames\.pdf|export\.csv)$/.exec(path);
+      const docMatch = /^\/api\/orders\/([^/]+)\/(pdf|spec\.pdf|glass\.pdf|frames\.pdf|frames-color\.pdf|export\.csv)$/.exec(path);
       if (method === 'GET' && docMatch) {
         const key = decodeURIComponent(docMatch[1]);
         const kind = docMatch[2];
@@ -2810,10 +2810,12 @@ export function createServer(db) {
           'spec.pdf': renderSpecificationPdf,
           'glass.pdf': renderGlassSpecificationPdf,
           'frames.pdf': renderFrameReportPdf,
+          'frames-color.pdf': renderFrameReportPdf,
         };
         const suffix = {
           'pdf': 'КП', 'spec.pdf': 'спецификация', 'glass.pdf': 'стеклопакеты',
           'frames.pdf': 'рама-и-створки',
+          'frames-color.pdf': 'рама-и-створки-в-цвете',
         }[kind];
         // КП печатает эскизы и описание позиций, поэтому ему нужны названия
         // фурнитуры и типы открывания: в позиции хранятся только ссылки на
@@ -2830,7 +2832,8 @@ export function createServer(db) {
             db,
             sketches: url.searchParams.get('sketches') !== '0',
           }
-          : kind === 'frames.pdf' ? { db } : {};
+          : kind === 'frames.pdf' ? { db }
+            : kind === 'frames-color.pdf' ? { db, colored: true } : {};
         const { buffer } = builders[kind](order, opts);
         res.writeHead(200, {
           'Content-Type': 'application/pdf',

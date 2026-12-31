@@ -20,7 +20,7 @@ import { createItem } from '../src/store/materials.js';
 import { createServer } from '../src/app/server.js';
 import { createUser } from '../src/auth/auth.js';
 import { createSchema, splitContour, toggleSash } from '../src/core/schemaBuilder.js';
-import { PdfDocument } from '../src/print/pdfCore.js';
+import { PdfDocument, rgbOp } from '../src/print/pdfCore.js';
 import { frameReportData, renderFrameReportPdf } from '../src/print/frameReport.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -665,7 +665,7 @@ test('PDF отчёта: чертежи выровнены по низу, меж�
       `низ рамы и створки на одной линии (${boxes[0].minY.toFixed(2)} / ${boxes[1].minY.toFixed(2)})`);
     assert.ok(boxes[0].maxY > boxes[1].maxY + 1, 'рама выше створки');
     const gap = boxes[1].minX - boxes[0].maxX;
-    assert.ok(gap >= 24, `между рамой и створкой есть свободное место (${gap.toFixed(1)} pt)`);
+    assert.ok(gap >= 28, `между рамой и створкой есть свободное место (${gap.toFixed(1)} pt)`);
 
     // Все размерные подписи над таблицей — габариты и цепочки импостов,
     // горизонтальные и повёрнутые — одного кегля (8 pt).
@@ -677,6 +677,55 @@ test('PDF отчёта: чертежи выровнены по низу, меж�
     assert.deepEqual([...new Set(dims.map((t) => t.size))], [8],
       'все размерные подписи одного кегля');
     assert.ok(dims.some((t) => t.rotated), 'вертикальные размеры повёрнуты');
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: цветной вариант заливает профили указанным цветом изнутри', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const order = testOrder(oneSashSchema());
+    order.items[0].spec.colors = {
+      outside: { ref: 'ral', hex: '#908270', name: 'RAL 1035' },
+      inside: { ref: 'sik', hex: '#3C3534', name: 'Темно-коричневый', texture: '' },
+    };
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+    assert.deepEqual(item.profileColor,
+      { hex: '#3C3534', name: 'Темно-коричневый', specified: true });
+    assert.equal(item.palette.wood, '#3C3534');
+    assert.equal(item.palette.alu, '#908270', 'цвет накладок снаружи тоже разобран');
+
+    const bw = renderFrameReportPdf(order, { db });
+    const col = renderFrameReportPdf(order, { db, colored: true });
+    assertValidXref(col.buffer);
+    assert.equal(col.pages, 1, 'цветной вариант тоже на одной странице');
+    const bwText = decodeOps(bw.ops).text;
+    const colText = decodeOps(col.ops).text;
+    assert.ok(bwText.includes('Чертежи рамы и створок') && !bwText.includes('в цвете'));
+    assert.ok(colText.includes('Чертежи рамы и створок в цвете'));
+    assert.ok(colText.includes('Цвет профилей (изнутри): Темно-коричневый · #3C3534'));
+    assert.ok(!bwText.includes('Цвет профилей'), 'в обычном варианте цветной легенды нет');
+
+    // Кольца профилей (4 полигона рамы + 4 створки) залиты цветом #3C3534.
+    const rgb = rgbOp('#3C3534');
+    const ringFills = col.ops[0].filter((op) => op.includes(`${rgb} rg`) && op.endsWith(' h f'));
+    assert.equal(ringFills.length, 8, 'залиты кольца рамы и створки');
+    // Импост — тоже профиль, залит тем же цветом (re f).
+    const rectFills = col.ops[0].filter((op) => op.includes(`${rgb} rg`) && op.endsWith(' re f'));
+    assert.ok(rectFills.length >= 1, 'импост залит цветом профиля');
+    // Тёмная заливка обводится светлым контуром, чтобы стыки читались.
+    assert.ok(col.ops[0].some((op) => op.includes('1.0000 1.0000 1.0000 RG') && op.endsWith(' h S')),
+      'стыки на тёмной заливке обведены светлым');
+    // В обычном (ч/б) варианте цветных заливок нет.
+    assert.ok(!bw.ops[0].some((op) => op.includes(`${rgb} rg`)
+      && (op.endsWith(' h f') || op.endsWith(' re f'))));
+
+    // Цвет не задан — заливка цветом по умолчанию, и это написано в легенде.
+    const def = renderFrameReportPdf(testOrder(oneSashSchema()), { db, colored: true });
+    assert.ok(decodeOps(def.ops).text
+      .includes('Цвет профилей (изнутри): #8B6B47 (не задан — заливка по умолчанию)'));
   } finally {
     db.close();
   }
@@ -845,12 +894,28 @@ test('API: /api/orders/:number/frames.pdf отдаёт PDF отчёта и за�
     assert.ok((buf.toString('latin1').match(/\/Type \/Page[^s]/g) ?? []).length >= 1,
       'в PDF есть хотя бы одна страница');
 
+    // Цветной вариант: отдельный маршрут, тот же PDF-отчёт с заливкой.
+    const colRes = await authFetch(`/api/orders/${number}/frames-color.pdf`);
+    assert.equal(colRes.status, 200);
+    assert.match(colRes.headers.get('content-type') ?? '', /^application\/pdf/);
+    const colCd = decodeURIComponent(colRes.headers.get('content-disposition') ?? '');
+    assert.ok(colCd.includes(`${number}-`), `имя файла содержит номер: ${colCd}`);
+    assert.ok(colCd.includes('рама-и-створки-в-цвете'), `имя цветного файла: ${colCd}`);
+    const colBuf = Buffer.from(await colRes.arrayBuffer());
+    assert.equal(colBuf.subarray(0, 5).toString('latin1'), '%PDF-');
+    assert.ok(colBuf.length > 20000, `цветной PDF не пустой (${colBuf.length} байт)`);
+    assert.notEqual(colBuf.length, buf.length, 'цветной вариант отличается от обычного');
+
     // Без входа — 401.
     const anon = await fetch(`${base}/api/orders/${number}/frames.pdf`);
     assert.equal(anon.status, 401);
+    const anonCol = await fetch(`${base}/api/orders/${number}/frames-color.pdf`);
+    assert.equal(anonCol.status, 401);
     // Неизвестный заказ — 404.
     const missing = await authFetch('/api/orders/NO-SUCH/frames.pdf');
     assert.equal(missing.status, 404);
+    const missingCol = await authFetch('/api/orders/NO-SUCH/frames-color.pdf');
+    assert.equal(missingCol.status, 404);
   });
 });
 
@@ -859,6 +924,13 @@ test('UI и сервер: кнопка «Чертежи рамы и створо
   const serverJs = readFileSync(join(__dirname, '..', 'src', 'app', 'server.js'), 'utf8');
   assert.ok(appJs.includes('/api/orders/${o.number}/frames.pdf'), 'кнопка в карточке заказа');
   assert.ok(appJs.includes('Чертежи рамы и створок'), 'подпись кнопки');
+  assert.ok(appJs.includes('/api/orders/${o.number}/frames-color.pdf'), 'кнопка цветного варианта');
+  assert.ok(appJs.includes('Чертежи в цвете'), 'подпись цветной кнопки');
   assert.ok(serverJs.includes("'frames.pdf': renderFrameReportPdf"), 'маршрут подключён к отчёту');
+  assert.ok(serverJs.includes("'frames-color.pdf': renderFrameReportPdf"),
+    'цветной маршрут подключён к отчёту');
+  assert.ok(serverJs.includes('frames-color\\.pdf'), 'frames-color.pdf в разборе пути');
+  assert.ok(serverJs.includes("kind === 'frames-color.pdf' ? { db, colored: true }"),
+    'цветной маршрут включает цветной режим');
   assert.match(serverJs, /pdf\|spec\\\.pdf\|glass\\\.pdf\|frames\\\.pdf/, 'frames.pdf в разборе пути');
 });

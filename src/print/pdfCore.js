@@ -254,6 +254,23 @@ export class PageCanvas {
   }
 
   /**
+   * Залить многоугольник цветом (без обводки).
+   *
+   * Используется в цветном варианте отчёта: кольца профилей — это четыре
+   * многоугольника сторон, их заливка даёт сплошной профиль указанного цвета.
+   *
+   * @param {Array<[number, number]>} points — вершины в pt
+   * @param {string} [rgb] — цвет вида '#3C3534'
+   */
+  fillPoly(points, rgb = '#000000') {
+    if (!Array.isArray(points) || points.length < 3) return;
+    const path = points
+      .map(([px, py], i) => `${px.toFixed(2)} ${py.toFixed(2)} ${i ? 'l' : 'm'}`)
+      .join(' ');
+    this.ops.push(`${rgbOp(rgb)} rg ${path} h f`);
+  }
+
+  /**
    * Прямоугольник со скруглёнными углами.
    *
    * PDF не умеет радиусы, поэтому углы строятся четырьмя кубическими

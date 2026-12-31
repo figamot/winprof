@@ -23,6 +23,7 @@
 
 import {
   buildGeometry, cornerOptions, CORNER_JOINTS, ringPolysForJoint,
+  resolvePalette, lightnessOf,
 } from '../core/schemaBuilder.js';
 import { buildElementSpecLines } from '../core/elementSpec.js';
 import { applyConstructiveFromDb } from '../store/constructive.js';
@@ -546,6 +547,26 @@ export function frameReportData(order, opts = {}) {
       systemName,
     };
 
+    // Палитра изделия для цветного варианта отчёта. Профили (рама, створки,
+    // импосты) — дерево, цвет «изнутри» (Sikkens); алюминиевые накладки —
+    // цвет «снаружи» (RAL). Цвета берём из позиции; если не заданы — те же
+    // значения по умолчанию, что и в конструкторе (resolvePalette).
+    const itemColors = item?.spec?.colors ?? {};
+    const palette = resolvePalette({
+      woodHex: itemColors?.inside?.hex || '',
+      onlayHex: itemColors?.outside?.hex || '',
+      woodTexture: itemColors?.inside?.texture || '',
+      woodColor: itemColors?.inside?.ref || '',
+    });
+    const profileName = String(itemColors?.inside?.name || '').trim();
+    const profileColor = {
+      hex: palette.wood,
+      name: profileName && profileName.toUpperCase() !== palette.wood.toUpperCase()
+        ? profileName
+        : '',
+      specified: /^#[0-9a-fA-F]{6}$/.test(String(itemColors?.inside?.hex ?? '')),
+    };
+
     // ─── Рама ───
     let frameBlock = null;
     {
@@ -621,6 +642,8 @@ export function frameReportData(order, opts = {}) {
     const blocks = [frameBlock, ...sashBlocks].filter(Boolean);
     items.push({
       ...meta,
+      palette,
+      profileColor,
       frame: frameBlock,
       sashes: sashBlocks,
       blocks,
@@ -678,12 +701,14 @@ function combinedSpecRows(blocks) {
  * в одной строке. Каждое изделие печатается на своей странице, поэтому
  * заголовков «(продолжение)» и повторов шапки таблицы нет.
  */
-function drawPageHeader(page, order, item, totalItems) {
+function drawPageHeader(page, order, item, totalItems, colored = false) {
   let y = PAGE_TOP;
-  page.text(LEFT, y, 13, 'Чертежи рамы и створок', 'left', INK.ink);
+  const title = colored ? 'Чертежи рамы и створок в цвете' : 'Чертежи рамы и створок';
+  page.text(LEFT, y, 13, title, 'left', INK.ink);
   const pos = item ? ` · Позиция ${item.index} из ${totalItems}` : '';
   const meta = `Заказ ${order?.number ?? '—'}${order?.customer ? ` · ${order.customer}` : ''}${pos}`;
-  page.text(LEFT + WIDTH, y, 8, fitText(page, meta, 8, WIDTH - 190), 'right', INK.muted);
+  page.text(LEFT + WIDTH, y, 8,
+    fitText(page, meta, 8, WIDTH - (colored ? 220 : 190)), 'right', INK.muted);
   y -= 7.5;
   page.line(LEFT, y, LEFT + WIDTH, y, 1.1, 0, INK.accent);
   return y - 10;
@@ -759,7 +784,7 @@ function contourPads(d) {
  *   масштаб, pt на мм. Если не задан, чертёж вписывается в свою ячейку
  *   самостоятельно (используется только для одиночных вызовов).
  */
-function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
+function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) {
   if (!d?.outer) return;
   const outer = d.outer;
   const wMm = outer.x2 - outer.x1;
@@ -767,6 +792,11 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
   if (!(wMm > 0) || !(hMm > 0)) return;
 
   const { vertImps, horzImps, padL, padR, padT, padB } = contourPads(d);
+  // Цветной вариант: профили заливаются цветом «изнутри» (дерево/профиль).
+  // Тёмную заливку обводим светлым — иначе стыки и кромки на ней не видны;
+  // светлую заливку — обычным тёмным контуром.
+  const profileFill = palette?.wood || null;
+  const profileStroke = profileFill && lightnessOf(profileFill) < 0.35 ? '#FFFFFF' : INK.ink;
   const availW = w - padL - padR;
   const availH = h - padT - padB;
   const fitScale = Math.min(availW / wMm, availH / hMm);
@@ -795,7 +825,9 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
   } : { left: 0, top: 0, right: 0, bottom: 0 });
   const ring = ringPolysForJoint(outer.x1, outer.y1, outer.x2, outer.y2, widths, d.joint ?? 0);
   for (const poly of Object.values(ring)) {
-    page.strokePoly(poly.map(([mx, my]) => [X(mx), Y(my)]), 0.9, INK.ink);
+    const pts = poly.map(([mx, my]) => [X(mx), Y(my)]);
+    if (profileFill) page.fillPoly(pts, profileFill);
+    page.strokePoly(pts, profileFill ? 0.7 : 0.9, profileStroke);
   }
 
   // Импосты — двойными линиями по ширине импоста.
@@ -804,11 +836,25 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
     if (imp.dir === 'v') {
       const x1 = imp.pos - half;
       const x2 = imp.pos + half;
-      if (x2 > x1) page.strokeRect(X(x1), Y(imp.a), (x2 - x1) * scale, (imp.b - imp.a) * scale, 0.8, INK.ink);
+      if (x2 > x1) {
+        const rx = X(x1);
+        const ry = Y(imp.a);
+        const rw = (x2 - x1) * scale;
+        const rh = (imp.b - imp.a) * scale;
+        if (profileFill) page.fillRect(rx, ry, rw, rh, 0, profileFill);
+        page.strokeRect(rx, ry, rw, rh, 0.8, profileStroke);
+      }
     } else {
       const y1 = imp.pos - half;
       const y2 = imp.pos + half;
-      if (y2 > y1) page.strokeRect(X(imp.a), Y(y1), (imp.b - imp.a) * scale, (y2 - y1) * scale, 0.8, INK.ink);
+      if (y2 > y1) {
+        const rx = X(imp.a);
+        const ry = Y(y1);
+        const rw = (imp.b - imp.a) * scale;
+        const rh = (y2 - y1) * scale;
+        if (profileFill) page.fillRect(rx, ry, rw, rh, 0, profileFill);
+        page.strokeRect(rx, ry, rw, rh, 0.8, profileStroke);
+      }
     }
   }
 
@@ -933,8 +979,11 @@ const DRAW_HEAD_PAD = 2.5;
 // заголовок следующего ряда створок наезжал на цифры габарита.
 const DRAW_GAP = 10;
 /** Горизонтальные зазоры между чертежами: после рамы — просторнее. */
-const DRAW_FRAME_GAP = 24;
+// Зазор после рамы: 24 pt + ещё 20% по просьбе заказчика (28.8 pt).
+const DRAW_FRAME_GAP = 24 * 1.2;
 const DRAW_SASH_GAP = 8;
+/** Высота строки с образцом цвета профилей в цветном варианте. */
+const COLOR_LEGEND_H = 11;
 
 /** Зазор перед чертежом в ряду: между рамой и створками больше свободного места. */
 function drawingGap(prevBlock, block) {
@@ -1156,12 +1205,15 @@ function styleForRowHeight(rowH) {
  * печатаются в одном масштабе; если в один ряд при этом масштабе они не
  * помещаются или выходят слишком мелкими — раскладываются по рядам.
  */
-function planItem(ctx, item, blocks) {
+function planItem(ctx, item, blocks, colored = false) {
   const rows = item.specRows ?? [];
   const page = ctx.page;
   const metrics = blocks.map((b) => blockMetrics(page, b));
   const hasLegend = blocks.some((b) => b.drawing?.jointLabel);
   const legendH = hasLegend ? LEGEND_H : 0;
+  // В цветном варианте под чертежами добавляется строка с образцом цвета
+  // профилей — резервируем под неё место, чтобы таблица не ушла за страницу.
+  const colorLegendH = colored && blocks.length ? COLOR_LEGEND_H : 0;
   const avail = ctx.y - BOTTOM;
   const dataCount = rows.filter((r) => r.type !== 'section').length;
   const secCount = rows.length - dataCount;
@@ -1179,7 +1231,7 @@ function planItem(ctx, item, blocks) {
       if (ITEM_HEAD_H + legendH + tH <= avail) { chosen = { style, tH, layout: null }; break; }
       continue;
     }
-    const drawArea = avail - ITEM_HEAD_H - legendH - tH;
+    const drawArea = avail - ITEM_HEAD_H - legendH - colorLegendH - tH;
     if (drawArea <= 0) continue;
     const layout = chooseLayout(page, blocks, metrics, drawArea);
     if (!layout) continue;
@@ -1198,7 +1250,7 @@ function planItem(ctx, item, blocks) {
     // масштаб, но изделие всё равно остаётся на одной странице.
     const style = styleForRowHeight(8.0);
     const tH = tableH(style);
-    const drawArea = Math.max(40, avail - ITEM_HEAD_H - legendH - tH);
+    const drawArea = Math.max(40, avail - ITEM_HEAD_H - legendH - colorLegendH - tH);
     const layout = blocks.length
       ? (maxLayoutFor(page, blocks, metrics, 'wrap', drawArea)
         ?? layoutAtScale(page, blocks, metrics, 0.001, 'wrap'))
@@ -1228,8 +1280,27 @@ function drawLegend(page, y, blocks) {
   return y - LEGEND_H;
 }
 
+/**
+ * Цветная легенда: образец заливки профилей и подпись, какой цвет применён.
+ * Для позиции без выбранного цвета честно пишем, что заливка по умолчанию.
+ */
+function drawColorLegend(page, y, item) {
+  const p = item?.profileColor;
+  if (!p?.hex) return y;
+  const sw = 12;
+  const sh = 8;
+  page.fillRect(INNER_X, y - 10, sw, sh, 0, p.hex);
+  page.strokeRect(INNER_X, y - 10, sw, sh, 0.5, INK.ink);
+  const label = p.specified
+    ? `Цвет профилей (изнутри): ${p.name ? `${p.name} · ` : ''}${p.hex}`
+    : `Цвет профилей (изнутри): ${p.hex} (не задан — заливка по умолчанию)`;
+  page.text(INNER_X + sw + 5, y - 4, 7.5,
+    fitText(page, label, 7.5, INNER_W - sw - 5), 'left', INK.muted);
+  return y - COLOR_LEGEND_H;
+}
+
 /** Нарисовать ряды чертежей позиции в общем масштабе. */
-function drawItemDrawings(ctx, plan) {
+function drawItemDrawings(ctx, plan, palette = null) {
   const layout = plan.layout;
   if (!layout) return;
   for (const row of layout.rows) {
@@ -1248,7 +1319,7 @@ function drawItemDrawings(ctx, plan) {
       }
       const dTop = ctx.y - row.headerH;
       if (b.drawing) {
-        drawContour(ctx.page, b.drawing, cx, dTop, cell.cellW, row.contentH, layout.scale);
+        drawContour(ctx.page, b.drawing, cx, dTop, cell.cellW, row.contentH, layout.scale, palette);
       } else {
         ctx.page.text(cx + 2, dTop - 10, 7, 'Чертёж недоступен', 'left', INK.muted);
       }
@@ -1285,18 +1356,21 @@ function drawCombinedSpec(ctx, rows) {
  * объём изделия (см. planItem).
  *
  * @param {object} order
- * @param {{db?: object, fontPath?: string, data?: object}} [opts]
+ * @param {{db?: object, fontPath?: string, data?: object, colored?: boolean}} [opts]
+ *   colored — цветной вариант: профили заливаются цветом изделия «изнутри»
+ *   (дерево/профиль), под чертежами печатается образец цвета.
  * @returns {{buffer: Buffer, pages: number, ops: string[][], blocks: object}}
  */
 export function renderFrameReportPdf(order, opts = {}) {
   const data = opts.data ?? frameReportData(order, opts);
   const doc = new PdfDocument(opts.fontPath);
   const totalItems = data.items.length;
+  const colored = !!opts.colored;
 
   if (!totalItems) {
     const page = doc.page();
     const ctx = { doc, page, y: 0, order };
-    ctx.y = drawPageHeader(page, order, null, 0);
+    ctx.y = drawPageHeader(page, order, null, 0, colored);
     page.text(LEFT, ctx.y - 6, 9,
       'В заказе нет изделий с сохранённой схемой, в которой есть рама или створки.', 'left', INK.muted);
   }
@@ -1304,9 +1378,9 @@ export function renderFrameReportPdf(order, opts = {}) {
   for (const item of data.items) {
     const page = doc.page();
     const ctx = { doc, page, y: 0, order };
-    ctx.y = drawPageHeader(page, order, item, totalItems);
+    ctx.y = drawPageHeader(page, order, item, totalItems, colored);
     const blocks = item.blocks ?? [item.frame, ...(item.sashes ?? [])].filter(Boolean);
-    const plan = planItem(ctx, item, blocks);
+    const plan = planItem(ctx, item, blocks, colored);
     tableStyle = plan.style;
     // Параметры раскладки сохраняем в данных: по ним видно, что все чертежи
     // изделия напечатаны в одном масштабе и какие из них попали в один ряд.
@@ -1319,8 +1393,9 @@ export function renderFrameReportPdf(order, opts = {}) {
     } : null;
     ctx.y = drawItemHeader(page, ctx.y, item);
     if (plan.layout) {
-      drawItemDrawings(ctx, plan);
+      drawItemDrawings(ctx, plan, colored ? item.palette : null);
       ctx.y = drawLegend(page, ctx.y, blocks);
+      if (colored) ctx.y = drawColorLegend(page, ctx.y, item);
     }
     drawCombinedSpec(ctx, item.specRows ?? []);
   }
