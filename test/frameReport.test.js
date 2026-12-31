@@ -439,7 +439,6 @@ test('PDF отчёта: рама и створка на одной страни�
       'Створка',
       'габарит 1400 × 1400 мм',
       'габарит 538 × 1212 мм',
-      'Соединение углов: рама — прямой угол правый; створка — прямой угол правый.',
       'Элементы',
       'Материалы из спецификации элементов',
       'Профиль рамы тест',
@@ -463,6 +462,7 @@ test('PDF отчёта: рама и створка на одной страни�
     // У створки размеры заполнения не печатаются.
     assert.ok(!text.includes('стекло'), 'нет подписи «стекло»');
     assert.ok(!text.includes('320 × 994'), 'нет размера заполнения створки');
+    assert.ok(!text.includes('Соединение углов'), 'подпись о соединении углов не печатается');
     assert.ok(!text.includes('undefined'), 'в тексте нет undefined');
     assert.ok(!text.includes('NaN'), 'в тексте нет NaN');
 
@@ -584,8 +584,8 @@ test('соединение углов: стыки рамы и створки б�
     assertValidXref(buffer);
     const { text, polys } = decodeOps(ops);
     assert.ok(polys >= 8, 'на каждом кольце по 4 полигона со стыками');
-    assert.ok(text.includes('Соединение углов: рама — 45°; створка — прямой угол левый.'),
-      'легенда называет тип соединения углов');
+    assert.ok(!text.includes('Соединение углов'),
+      'тип стыка виден на чертежах, отдельной подписи нет');
   } finally {
     db.close();
   }
@@ -741,16 +741,23 @@ test('PDF отчёта: цветной вариант заливает проф�
     const colText = decodeOps(col.ops).text;
     assert.ok(bwText.includes('Чертежи рамы и створок') && !bwText.includes('в цвете'));
     assert.ok(colText.includes('Чертежи рамы и створок в цвете'));
-    assert.ok(colText.includes('Цвет профилей (изнутри): Темно-коричневый · #3C3534'));
-    assert.ok(!bwText.includes('Цвет профилей'), 'в обычном варианте цветной легенды нет');
+    // Образец цвета и название — в шапке позиции (у заголовка изделия).
+    assert.ok(colText.includes('Темно-коричневый · #3C3534'), 'название цвета в шапке');
+    assert.ok(!colText.includes('Цвет профилей (изнутри)'), 'отдельной строки легенды больше нет');
+    assert.ok(!bwText.includes('Темно-коричневый') && !bwText.includes('#3C3534'),
+      'в обычном варианте цвета нет');
 
     // Кольца профилей (4 полигона рамы + 4 створки) залиты цветом #3C3534.
     const rgb = rgbOp('#3C3534');
     const ringFills = col.ops[0].filter((op) => op.includes(`${rgb} rg`) && op.endsWith(' h f'));
     assert.equal(ringFills.length, 8, 'залиты кольца рамы и створки');
-    // Импост — тоже профиль, залит тем же цветом (re f).
+    // Прямоугольные заливки (re f): образец цвета в шапке и импосты.
     const rectFills = col.ops[0].filter((op) => op.includes(`${rgb} rg`) && op.endsWith(' re f'));
-    assert.ok(rectFills.length >= 1, 'импост залит цветом профиля');
+    assert.ok(rectFills.length >= 1, 'есть прямоугольные заливки (образец цвета, импост)');
+    // Образец цвета стоит в шапке — высоко на странице, а не под чертежами.
+    const headerY = rectFills.map((op) => Number(/ ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re f$/.exec(op)?.[2]))
+      .filter((y) => Number.isFinite(y));
+    assert.ok(headerY.some((y) => y > 600), 'образец цвета — в шапке позиции');
     // Тёмная заливка обводится светлым контуром, чтобы стыки читались.
     assert.ok(col.ops[0].some((op) => op.includes('1.0000 1.0000 1.0000 RG') && op.endsWith(' h S')),
       'стыки на тёмной заливке обведены светлым');
@@ -761,7 +768,7 @@ test('PDF отчёта: цветной вариант заливает проф�
     // Цвет не задан — заливка цветом по умолчанию, и это написано в легенде.
     const def = renderFrameReportPdf(testOrder(oneSashSchema()), { db, colored: true });
     assert.ok(decodeOps(def.ops).text
-      .includes('Цвет профилей (изнутри): #8B6B47 (не задан — заливка по умолчанию)'));
+      .includes('#8B6B47 (не задан'), 'в шапке помечено, что цвет не задан');
   } finally {
     db.close();
   }
