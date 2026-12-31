@@ -46,9 +46,9 @@ import { PdfDocument, INK, MARGIN, PAGE_W, PAGE_H, fitText } from './pdfCore.js'
 // ─── Константы страницы ────────────────────────────────────────────────
 
 // Толщина контуров элементов (кольца профилей, импосты, стекло, накладки):
-// 1 пиксель экрана = 0.75 пт (96 dpi). Единая во всех вариантах отчёта:
-// ч/б, цветном и накладках; заливки цвета и размерные линии не трогаем.
-const CONTOUR_1PX = 0.75;
+// 0.2 пт — тонкая волосяная линия; единая во всех вариантах отчёта: ч/б,
+// цветном и накладках; заливки цвета и размерные линии не трогаем.
+const CONTOUR_PT = 0.2;
 
 const LEFT = MARGIN;
 const WIDTH = PAGE_W - 2 * MARGIN;
@@ -1061,7 +1061,7 @@ function drawOnlayContour(page, d, x, yTop, w, h, fixedScale = null, palette = n
   for (const s of shapes) {
     const pts = s.poly.map(([mx, my]) => [X(mx), Y(my)]);
     if (fill) page.fillPoly(pts, fill);
-    page.strokePoly(pts, CONTOUR_1PX, stroke);
+    page.strokePoly(pts, CONTOUR_PT, stroke);
   }
 
   const { hBox, vBox, xBounds, yBounds, ringW, ringH } = dims;
@@ -1177,7 +1177,7 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
   for (const poly of Object.values(ring)) {
     const pts = poly.map(([mx, my]) => [X(mx), Y(my)]);
     if (profileFill) page.fillPoly(pts, profileFill);
-    page.strokePoly(pts, CONTOUR_1PX, profileStroke);
+    page.strokePoly(pts, CONTOUR_PT, profileStroke);
   }
 
   // Импосты — двойными линиями по ширине импоста.
@@ -1192,7 +1192,7 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
         const rw = (x2 - x1) * scale;
         const rh = (imp.b - imp.a) * scale;
         if (profileFill) page.fillRect(rx, ry, rw, rh, 0, profileFill);
-        page.strokeRect(rx, ry, rw, rh, CONTOUR_1PX, profileStroke);
+        page.strokeRect(rx, ry, rw, rh, CONTOUR_PT, profileStroke);
       }
     } else {
       const y1 = imp.pos - half;
@@ -1203,7 +1203,7 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
         const rw = (imp.b - imp.a) * scale;
         const rh = (y2 - y1) * scale;
         if (profileFill) page.fillRect(rx, ry, rw, rh, 0, profileFill);
-        page.strokeRect(rx, ry, rw, rh, CONTOUR_1PX, profileStroke);
+        page.strokeRect(rx, ry, rw, rh, CONTOUR_PT, profileStroke);
       }
     }
   }
@@ -1211,7 +1211,7 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
   // Стекло створки — внутренний контур без размеров заполнения: у створки
   // показываем только габарит и стыки профилей.
   for (const g of d.glasses ?? []) {
-    page.strokeRect(X(g.x1), Y(g.y1), (g.x2 - g.x1) * scale, (g.y2 - g.y1) * scale, CONTOUR_1PX, INK.ink);
+    page.strokeRect(X(g.x1), Y(g.y1), (g.x2 - g.x1) * scale, (g.y2 - g.y1) * scale, CONTOUR_PT, INK.ink);
   }
 
   // Габаритная ширина (снизу).
