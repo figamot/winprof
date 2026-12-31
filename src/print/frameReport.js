@@ -9,6 +9,9 @@
  *     створки (название из базы, количество, длина) и материалы из
  *     спецификаций этих элементов, разделённые заголовками «Рама · …»,
  *     «Створка · …».
+ *   Алюминиевые накладки в эти таблицы не входят — у них свой вариант
+ *   отчёта («Чертежи накладок»), где накладки и их материалы идут
+ *   отдельными разделами.
  *
  * Геометрия считается тем же движком, что и в конструкторе: сначала
  * применяются настройки конструктива системы позиции, затем buildGeometry.
@@ -587,8 +590,12 @@ export function frameReportData(order, opts = {}) {
     let frameBlock = null;
     {
       const drawing = makeFrameUpdate(frame, constructive, corners.cornerJointFrame);
-      const elementRows = buildElementRows(db, frame, nomName);
-      const materialRows = buildMaterialRows(db, schema, frame, order, systemId, rules, lookup, units);
+      // В основные таблицы накладок не включаем — у них свой отчёт
+      // «Чертежи накладок»: элементы и материалы считаются только по
+      // деревянным деталям рамы и импостов.
+      const frameWood = frame.filter((r) => r.kind !== 'onlay');
+      const elementRows = buildElementRows(db, frameWood, nomName);
+      const materialRows = buildMaterialRows(db, schema, frameWood, order, systemId, rules, lookup, units);
       // Строки и полигоны накладок для варианта «Чертежи накладок»: накладки
       // рамы и импоста изделия плюс накладки эркера (снаружи контура — в
       // чертёж не рисуем, но в таблице они есть).
@@ -640,8 +647,10 @@ export function frameReportData(order, opts = {}) {
     const rawSashBlocks = sashes.map((sash) => {
       const glasses = (geo.glasses ?? []).filter(alive).filter((g) => g.cnstr === sash.cnstr);
       const drawing = makeSashDrawing(sash.records, glasses, constructive, corners.cornerJointSash);
-      const elementRows = buildElementRows(db, sash.records, nomName);
-      const materialRows = buildMaterialRows(db, schema, sash.records, order, systemId, rules, lookup, units);
+      // Накладки створки — только в варианте «Чертежи накладок».
+      const sashWood = sash.records.filter((r) => r.kind !== 'onlay');
+      const elementRows = buildElementRows(db, sashWood, nomName);
+      const materialRows = buildMaterialRows(db, schema, sashWood, order, systemId, rules, lookup, units);
       const onlayElementRows = buildElementRows(db, sash.records.filter((r) => r.kind === 'onlay'), nomName);
       const onlayMaterialRows = buildMaterialRows(db, schema, sash.records.filter((r) => r.kind === 'onlay'), order, systemId, rules, lookup, units);
       if (drawing) {

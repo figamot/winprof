@@ -393,8 +393,9 @@ test('данные отчёта и PDF: одинаковые створки по
     const details = item.specRows.filter((r) => r.type === 'row').map((r) => r.detail);
     assert.ok(details.includes('Створка 1'), 'номера створок в колонке «Деталь»');
     assert.ok(!details.includes('Створка 2'), 'вторая одинаковая створка не повторяется');
-    assert.equal(details.filter((d) => d === 'Створка 1').length, 4 + 2,
-      'элементы и материалы одной створки (умножены на количество)');
+    assert.equal(details.filter((d) => d === 'Створка 1').length,
+      sash.elementRows.length + sash.materialRows.length,
+      'элементы и материалы одной створки (умножены на количество); накладки сюда не входят');
 
     const { buffer, pages, ops } = renderFrameReportPdf(testOrder(schema), { db, data });
     assertValidXref(buffer);
@@ -857,6 +858,17 @@ test('PDF отчёта: вариант накладок заливает алю�
     const bw = renderFrameReportPdf(order, { db });
     assert.ok(!bw.ops[0].some((op) => op.includes(`${rgb} rg`)
       && (op.endsWith(' h f') || op.endsWith(' re f'))));
+
+    // Основные варианты (ч/б и цветной) без накладок: ни строк накладок,
+    // ни их материалов — у них свой отчёт «Чертежи накладок».
+    assert.ok(!decodeOps(col.ops).text.includes('Накладка'),
+      'в цветном варианте накладки не печатаются');
+    assert.ok(!decodeOps(bw.ops).text.includes('Накладка'),
+      'в обычном варианте накладки не печатаются');
+    assert.ok(item.specRows.every((r) => !/накладк/i.test(`${r.name ?? ''}${r.title ?? ''}`)),
+      'в данных спецификации нет строк накладок');
+    assert.ok(item.onlaySpecRows.some((r) => /накладк/i.test(`${r.name ?? ''}${r.title ?? ''}`)),
+      'в варианте накладок они остаются');
 
     // Цвет накладок не задан — заливка цветом по умолчанию, пометка в шапке.
     const def = renderFrameReportPdf(testOrder(oneSashSchema()), { db, onlays: true });
