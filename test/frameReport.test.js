@@ -72,6 +72,24 @@ function decodeOps(ops) {
   return { text: texts.join('\n'), texts, rotated, rects, lines, polys };
 }
 
+/** Текстовые операторы с координатами и кеглем (для проверки вёрстки). */
+function pageTextItems(ops) {
+  const probe = new PdfDocument();
+  const inv = new Map();
+  for (const [cp, cid] of probe.ctx.embedded.cpToCid) inv.set(cid, cp);
+  const items = [];
+  for (const op of ops) {
+    const m = /\/F1 ([\d.]+) Tf ([-\d.]+) ([-\d.]+) Td <([0-9a-f]+)> Tj/.exec(op);
+    if (!m) continue;
+    let text = '';
+    for (let i = 0; i < m[4].length; i += 4) {
+      text += String.fromCodePoint(inv.get(parseInt(m[4].slice(i, i + 4), 16)) ?? 0x3f);
+    }
+    items.push({ size: Number(m[1]), x: Number(m[2]), y: Number(m[3]), text });
+  }
+  return items;
+}
+
 /** База: настройки конфигурации, материалы с legacy_ref и правила спецификаций. */
 function dbWithMaterials(extraConstructive = {}) {
   const db = openDatabase(':memory:');
@@ -120,6 +138,20 @@ function oneSashSchema() {
   };
   splitContour(schema, 1, 'v', 700);
   toggleSash(schema, 2);
+  return schema;
+}
+
+/**
+ * Одиночная створка без отдельного контура рамы: в схеме одна конструкция
+ * с kind = 5 (как в реальном заказе OP-000081). Движок всё равно строит
+ * профили рамы в том же контуре cnstr, что и створку.
+ */
+function singleSashOnlySchema() {
+  const schema = createSchema(1400, 1400);
+  schema.defaultMaterials = {
+    frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+  };
+  schema.constructions[0].kind = 5;
   return schema;
 }
 
@@ -483,6 +515,64 @@ test('соединение углов: стыки рамы и створки б�
     assert.ok(polys >= 8, 'на каждом кольце по 4 полигона со стыками');
     assert.ok(text.includes('Соединение углов: рама — 45°; створка — прямой угол левый.'),
       'легенда называет тип соединения углов');
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: одиночная створка без контура рамы — рама рисуется и попадает в спецификацию', () => {
+  // Регрессия OP-000081: в схеме один контур kind 5 (створка), но движок
+  // строит и профили рамы в том же контуре cnstr. Раньше они отбрасывались,
+  // и вместо чертежа рамы печаталось «Чертёж недоступен».
+  const { db } = dbWithMaterials();
+  try {
+    const schema = singleSashOnlySchema();
+    const order = testOrder(schema);
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+    assert.deepEqual(item.blocks.map((b) => b.title), ['Рама', 'Створка']);
+    assert.ok(item.frame, 'блок рамы есть');
+    assert.ok(item.frame.drawing, 'у рамы есть чертёж');
+    assert.equal(item.frame.drawing.kind, 'frame');
+    assert.deepEqual(item.frame.drawing.outer, { x1: 0, y1: 0, x2: 1400, y2: 1400 });
+    assert.ok(item.frame.elementRows.some((r) => r.name === 'Профиль рамы тест'
+      && r.qty === '4' && r.lengthMm === '1400'),
+    'профили рамы попали в спецификацию рамы');
+    assert.ok(item.frame.materialRows.some((r) => r.name === 'Уплотнитель рамы тест'),
+      'материалы рамы посчитаны по её профилям');
+    assert.ok(item.sashes[0].drawing, 'створка нарисована');
+
+    const { buffer, pages, ops } = renderFrameReportPdf(order, { db, data });
+    assertValidXref(buffer);
+    assert.equal(pages, 1, 'изделие на одной странице');
+    const { text, polys } = decodeOps(ops);
+    assert.ok(!text.includes('Чертёж недоступен'), 'заглушки вместо чертежа рамы нет');
+    assert.ok(polys >= 8, `нарисованы кольца рамы и створки (h S: ${polys})`);
+    assert.ok(text.includes('Профиль рамы тест'), 'строка профиля рамы в PDF');
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: заголовки чертежей не налезают на разделительную линию', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const { buffer, ops } = renderFrameReportPdf(testOrder(oneSashSchema()), { db });
+    assertValidXref(buffer);
+    // Тонкая (0.7 pt) линия под заголовком позиции на всю ширину страницы.
+    const lineOp = ops[0].find((op) => /^0\.7 w .* 40\.00 ([-\d.]+) m 555\.28 \1 l S$/.test(op));
+    assert.ok(lineOp, 'разделительная линия под заголовком позиции найдена');
+    const lineY = Number(/ 40\.00 ([-\d.]+) m /.exec(lineOp)[1]);
+    const titles = pageTextItems(ops[0])
+      .filter((t) => t.size === 10 && (t.text === 'Рама' || t.text === 'Створка'));
+    assert.deepEqual(titles.map((t) => t.text).sort(), ['Рама', 'Створка'], 'заголовки обоих чертежей');
+    for (const t of titles) {
+      // У 10-пт шрифта верх заглавных букв поднимается над базовой линией
+      // примерно на 7 pt. Между линией и заголовком должен остаться зазор.
+      const top = t.y + 7.2;
+      assert.ok(top <= lineY - 3,
+        `«${t.text}» не налезает на линию: зазор ${(lineY - top).toFixed(1)} pt`);
+    }
   } finally {
     db.close();
   }
