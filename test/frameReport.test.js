@@ -90,6 +90,50 @@ function pageTextItems(ops) {
   return items;
 }
 
+/**
+ * Габариты нарисованных колец профилей в pt: каждый чертёж — 4 полигона
+ * (`h S`), по ним видно фактический масштаб чертежа (pt на мм).
+ */
+function ringBBoxes(ops) {
+  const polys = [];
+  for (const op of ops) {
+    if (!op.includes(' h S')) continue;
+    const pts = [...op.matchAll(/([-\d.]+) ([-\d.]+) [ml]/g)]
+      .map((m) => [Number(m[1]), Number(m[2])]);
+    if (pts.length >= 3) polys.push(pts);
+  }
+  const boxes = [];
+  for (let i = 0; i + 3 < polys.length; i += 4) {
+    const pts = [...polys[i], ...polys[i + 1], ...polys[i + 2], ...polys[i + 3]];
+    boxes.push({
+      minX: Math.min(...pts.map((p) => p[0])), maxX: Math.max(...pts.map((p) => p[0])),
+      minY: Math.min(...pts.map((p) => p[1])), maxY: Math.max(...pts.map((p) => p[1])),
+    });
+  }
+  return boxes;
+}
+
+/** Проверить, что все чертежи изделия напечатаны в одном масштабе. */
+function assertSameScale(blocks, boxes) {
+  assert.equal(boxes.length, blocks.length, 'по кольцу профилей на каждый чертёж');
+  const scales = blocks.map((b, i) => {
+    const wMm = b.drawing.outer.x2 - b.drawing.outer.x1;
+    const hMm = b.drawing.outer.y2 - b.drawing.outer.y1;
+    return {
+      sx: (boxes[i].maxX - boxes[i].minX) / wMm,
+      sy: (boxes[i].maxY - boxes[i].minY) / hMm,
+    };
+  });
+  for (const [i, s] of scales.entries()) {
+    assert.ok(Math.abs(s.sx - s.sy) < 0.005,
+      `${blocks[i].title}: масштаб по X и Y совпадает (${s.sx.toFixed(4)} / ${s.sy.toFixed(4)})`);
+    assert.ok(Math.abs(s.sx - scales[0].sx) < 0.005
+      && Math.abs(s.sy - scales[0].sy) < 0.005,
+    `${blocks[i].title}: масштаб ${s.sx.toFixed(4)} совпадает с рамным ${scales[0].sx.toFixed(4)}`);
+  }
+  return scales[0].sx;
+}
+
 /** База: настройки конфигурации, материалы с legacy_ref и правила спецификаций. */
 function dbWithMaterials(extraConstructive = {}) {
   const db = openDatabase(':memory:');
@@ -300,7 +344,7 @@ test('данные отчёта: элементы и материалы рамы
   }
 });
 
-test('данные отчёта: две створки дают два отдельных блока со своими чертежами', () => {
+test('данные отчёта и PDF: одинаковые створки показываются одной, количество — в заголовке', () => {
   const { db } = dbWithMaterials();
   try {
     const schema = createSchema(1400, 1400);
@@ -312,32 +356,43 @@ test('данные отчёта: две створки дают два отде�
     toggleSash(schema, 3);
     const data = frameReportData(testOrder(schema), { db });
     const item = data.items[0];
-    assert.equal(item.sashes.length, 2);
-    assert.deepEqual(item.sashes.map((s) => s.title), ['Створка 1', 'Створка 2']);
-    assert.ok(item.sashes[0].drawing.outer.x1 < item.sashes[1].drawing.outer.x1, 'створки на своих местах');
-    for (const s of item.sashes) {
-      assert.equal(s.drawing.kind, 'sash');
-      assert.ok(s.elementRows.some((r) => r.name === 'Профиль створки тест' && r.qty === '2'),
-        'у каждой створки свои профили');
-      assert.ok(s.materialRows.some((r) => r.name === 'Уплотнитель створки тест'));
-    }
+    // Две одинаковые створки → один чертёж, в заголовке общее количество.
+    assert.equal(item.sashes.length, 1, 'одинаковые створки объединены в один блок');
+    const sash = item.sashes[0];
+    assert.equal(sash.count, 2);
+    assert.equal(sash.title, 'Створка 1');
+    assert.match(sash.subtitle, /габарит 538 × 1212 мм · 2 шт/);
+    assert.match(sash.shortSubtitle, /^538 × 1212 мм · 2 шт$/);
+    assert.deepEqual(item.blocks.map((b) => b.title), ['Рама', 'Створка 1']);
 
-    // Три чертежа (рама + две створки) и одна общая спецификация на изделие.
-    assert.deepEqual(item.blocks.map((b) => b.title), ['Рама', 'Створка 1', 'Створка 2']);
+    // Количества и метраж пересчитаны на обе створки.
+    const profs = sash.elementRows.filter((r) => r.name === 'Профиль створки тест');
+    assert.ok(profs.length >= 2, 'вертикальные и горизонтальные профили створки');
+    for (const r of profs) {
+      assert.equal(r.qty, '4', '2 шт на створку × 2 одинаковые створки');
+      assert.equal(r.totalM, ((Number(r.lengthMm) * 4) / 1000).toFixed(3));
+    }
+    const seal = sash.materialRows.find((r) => r.name === 'Уплотнитель створки тест');
+    assert.ok(seal);
+    assert.equal(seal.totalM, Number(seal.qty).toFixed(3));
+
     const secs = item.specRows.filter((r) => r.type === 'section').map((r) => r.title);
     assert.deepEqual(secs, ['Элементы', 'Материалы из спецификации элементов']);
     const details = item.specRows.filter((r) => r.type === 'row').map((r) => r.detail);
     assert.ok(details.includes('Створка 1'), 'номера створок в колонке «Деталь»');
-    assert.ok(details.includes('Створка 2'));
-    assert.equal(details.filter((d) => d === 'Створка 1').length, 4 + 2, 'элементы и материалы створки 1');
-    assert.equal(details.filter((d) => d === 'Створка 2').length, 4 + 2, 'элементы и материалы створки 2');
-    const { buffer, pages, ops } = renderFrameReportPdf(testOrder(schema), { db });
+    assert.ok(!details.includes('Створка 2'), 'вторая одинаковая створка не повторяется');
+    assert.equal(details.filter((d) => d === 'Створка 1').length, 4 + 2,
+      'элементы и материалы одной створки (умножены на количество)');
+
+    const { buffer, pages, ops } = renderFrameReportPdf(testOrder(schema), { db, data });
     assertValidXref(buffer);
     assert.equal(pages, 1, 'изделие целиком на одной странице');
     const { text, polys } = decodeOps(ops);
-    assert.ok(polys >= 12, `три кольца профилей нарисованы (h S: ${polys})`);
+    assert.ok(polys >= 8, `рама и одна створка нарисованы (h S: ${polys})`);
     const p1 = decodeOps([ops[0]]).text;
-    assert.ok(p1.includes('Створка 1') && p1.includes('Створка 2'), 'оба чертежа створок на странице');
+    assert.ok(p1.includes('Створка 1'), 'чертёж створки на странице');
+    assert.ok(!p1.includes('Створка 2'), 'одинаковая створка не дублируется');
+    assert.ok(p1.includes('габарит 538 × 1212 мм · 2 шт'), 'количество в заголовке створки');
     assert.ok(text.includes('Элементы') && text.includes('Материалы из спецификации элементов'));
     assert.ok(!text.includes('стекло'), 'размеров заполнения у створок нет');
   } finally {
@@ -448,20 +503,6 @@ test('PDF отчёта: каждое изделие начинается и за
 test('PDF отчёта: длинная спецификация с двумя створками помещается на одну страницу', () => {
   const { db } = dbWithMaterials();
   try {
-    // 34 дополнительных материала рамы: суммарно 55 строк, как у самого
-    // длинного изделия в рабочей базе (2 створки, много элементов и накладок).
-    const ins = db.prepare(`INSERT INTO mat_items
-      (id, code, name, group_id, unit, price_cents, price_unit, is_active)
-      VALUES (?,?,?,?,?,?,?,1)`);
-    for (let i = 0; i < 34; i += 1) {
-      const n = String(i + 1).padStart(2, '0');
-      ins.run(`dense-mat-${i}`, `DM-${n}`, `Материал рамы ${n}`, 'mg-fasteners', 'pcs', 100, null);
-      createSpecRule(db, {
-        elmType: 'Рама', nom: 'frame', systemId: 'oda-13-30',
-        materialId: `dense-mat-${i}`, name: `Материал рамы ${n}`, unit: 'pcs',
-        rule: 'count', factor: 1,
-      });
-    }
     const schema = createSchema(1400, 1400);
     schema.defaultMaterials = {
       frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
@@ -470,6 +511,22 @@ test('PDF отчёта: длинная спецификация с двумя с
     toggleSash(schema, 2);
     toggleSash(schema, 3);
     const order = testOrder(schema);
+    // Добиваем спецификацию до 55 строк (как у самого длинного изделия в
+    // рабочей базе) материалами рамы: по строке на материал.
+    const baseRows = frameReportData(order, { db }).items[0].specRows.length;
+    const extra = Math.max(0, 55 - baseRows);
+    const ins = db.prepare(`INSERT INTO mat_items
+      (id, code, name, group_id, unit, price_cents, price_unit, is_active)
+      VALUES (?,?,?,?,?,?,?,1)`);
+    for (let i = 0; i < extra; i += 1) {
+      const n = String(i + 1).padStart(2, '0');
+      ins.run(`dense-mat-${i}`, `DM-${n}`, `Материал рамы ${n}`, 'mg-fasteners', 'pcs', 100, null);
+      createSpecRule(db, {
+        elmType: 'Рама', nom: 'frame', systemId: 'oda-13-30',
+        materialId: `dense-mat-${i}`, name: `Материал рамы ${n}`, unit: 'pcs',
+        rule: 'count', factor: 1,
+      });
+    }
     const data = frameReportData(order, { db });
     const item = data.items[0];
     assert.ok(item.specRows.length >= 55, `строк в спецификации: ${item.specRows.length}`);
@@ -478,8 +535,10 @@ test('PDF отчёта: длинная спецификация с двумя с
     assertValidXref(buffer);
     assert.equal(pages, 1, 'изделие с длинной спецификацией всё равно на одной странице');
     const { text } = decodeOps(ops);
-    assert.ok(text.includes('Материал рамы 34'), 'все материалы напечатаны');
-    assert.ok(text.includes('Створка 1') && text.includes('Створка 2'), 'створки пронумерованы');
+    assert.ok(text.includes(`Материал рамы ${String(extra).padStart(2, '0')}`), 'все материалы напечатаны');
+    assert.ok(text.includes('Створка 1'), 'створка подписана');
+    assert.ok(text.includes('· 2 шт'), 'количество одинаковых створок в заголовке');
+    assert.ok(!text.includes('Створка 2'), 'одинаковые створки не дублируются');
     assert.ok(text.includes('Стр. 1 из 1'));
 
     // Ни одна строка таблицы не заходит в колонтитул: самый нижний текст
@@ -573,6 +632,79 @@ test('PDF отчёта: заголовки чертежей не налезаю�
       assert.ok(top <= lineY - 3,
         `«${t.text}» не налезает на линию: зазор ${(lineY - top).toFixed(1)} pt`);
     }
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: разные створки пронумерованы и нарисованы в одном масштабе с рамой', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const schema = createSchema(1400, 1400);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    splitContour(schema, 1, 'v', 500); // левая и правая створки разной ширины
+    toggleSash(schema, 2);
+    toggleSash(schema, 3);
+    const order = testOrder(schema);
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+    assert.equal(item.sashes.length, 2, 'разные створки не объединяются');
+    assert.deepEqual(item.sashes.map((s) => s.title), ['Створка 1', 'Створка 2']);
+    for (const s of item.sashes) {
+      assert.doesNotMatch(s.subtitle, /шт/, 'для одиночных створок количество не пишется');
+    }
+
+    const { buffer, pages, ops } = renderFrameReportPdf(order, { db, data });
+    assertValidXref(buffer);
+    assert.equal(pages, 1, 'изделие на одной странице');
+    assert.equal(item.layout.mode, 'single', 'чертежи помещаются в один ряд');
+    assert.deepEqual(item.layout.rows, [['Рама', 'Створка 1', 'Створка 2']]);
+
+    const boxes = ringBBoxes(ops[0]);
+    assertSameScale(item.blocks, boxes);
+    // Порядок слева направо: рама, створка 1, створка 2.
+    assert.ok(boxes[0].minX < boxes[1].minX && boxes[1].minX < boxes[2].minX,
+      'чертежи идут в порядке рама → створки');
+    const { text } = decodeOps(ops);
+    assert.ok(text.includes('Створка 1') && text.includes('Створка 2'));
+  } finally {
+    db.close();
+  }
+});
+
+test('PDF отчёта: если в одном ряду общий масштаб слишком мелкий, чертежи идут друг под другом', () => {
+  const { db } = dbWithMaterials();
+  try {
+    // Широкое низкое изделие: рама 4000 × 500, две разные створки.
+    // В один ряд при общем масштабе они были бы слишком мелкими, поэтому
+    // отчёт переносит створки под раму и сохраняет общий масштаб.
+    const schema = createSchema(4000, 500);
+    schema.defaultMaterials = {
+      frame: 'frame', sash: 'sash', mullion: 'mullion', shtapik: 'bead', glazing: 'std-2',
+    };
+    splitContour(schema, 1, 'v', 1800);
+    toggleSash(schema, 2);
+    toggleSash(schema, 3);
+    const order = testOrder(schema);
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+    assert.equal(item.sashes.length, 2, 'створки разной ширины');
+
+    const { buffer, pages, ops } = renderFrameReportPdf(order, { db, data });
+    assertValidXref(buffer);
+    assert.equal(pages, 1, 'изделие всё равно на одной странице');
+    assert.equal(item.layout.mode, 'wrap', 'один ряд дал бы слишком мелкие чертежи');
+    assert.ok(item.layout.rows.length > 1, 'чертежи разложены по рядам');
+    assert.equal(item.layout.rows[0][0], 'Рама');
+    const minH = Math.min(...item.blocks.map((b) => b.drawing.outer.y2 - b.drawing.outer.y1));
+    assert.ok(Math.abs(item.layout.minActual - minH * item.layout.scale) < 0.01,
+      'масштаб общий для всех чертежей');
+
+    const boxes = ringBBoxes(ops[0]);
+    assertSameScale(item.blocks, boxes);
+    assert.ok(boxes[1].maxY < boxes[0].minY, 'створки расположены под рамой');
   } finally {
     db.close();
   }

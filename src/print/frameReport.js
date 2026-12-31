@@ -46,11 +46,12 @@ const FOOTER_Y = 22;
 const BOTTOM = 34;
 /** Максимальная высота чертежа при данном числе колонок в ряду. */
 const DRAW_CAPS = { 1: 220, 2: 190, 3: 175, 4: 150, 5: 130, 6: 115, 7: 105 };
-/** Минимальная высота чертежа, при которой ещё имеет смысл уменьшать строки. */
-const MIN_DRAW_SINGLE = 120;
-const MIN_DRAW_MULTI = 75;
-/** Сколько створок максимум ставим в один ряд. */
-const MAX_SASH_COLS = 7;
+/**
+ * Минимальная высота самого маленького чертежа (в pt) при общем масштабе.
+ * Если в один ряд при общем масштабе чертежи получаются мельче, они
+ * переносятся друг под друга (рама отдельным рядом, створки ниже).
+ */
+const MIN_SHARED_DRAW = 70;
 /** Высота строки-легенды о соединении углов. */
 const LEGEND_H = 11;
 /**
@@ -445,6 +446,52 @@ function makeSashDrawing(sashRecords, glasses, constructive, jointValue) {
   };
 }
 
+/** Миллиметры с точностью 0.01 — для сравнения геометрии одинаковых створок. */
+const roundMmValue = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+/**
+ * Отпечаток створки для объединения одинаковых: габарит, контур, стыки,
+ * стекло и строки спецификации. Координаты чертежа нормализуем относительно
+ * его наружного контура — у одинаковых створок они стоят в разных местах
+ * изделия и в абсолютных координатах различались бы.
+ */
+function sashSignature(block) {
+  const d = block.drawing;
+  let geom = null;
+  if (d?.outer) {
+    const ox = d.outer.x1;
+    const oy = d.outer.y1;
+    const rel = (x, y) => [roundMmValue(x - ox), roundMmValue(y - oy)];
+    geom = {
+      w: roundMmValue(d.outer.x2 - ox),
+      h: roundMmValue(d.outer.y2 - oy),
+      inner: d.inner
+        ? [...rel(d.inner.x1, d.inner.y1), ...rel(d.inner.x2, d.inner.y2)]
+        : null,
+      widths: d.widths ?? null,
+      joint: d.joint ?? null,
+      glasses: (d.glasses ?? [])
+        .map((g) => [...rel(g.x1, g.y1), ...rel(g.x2, g.y2)])
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]),
+    };
+  }
+  return JSON.stringify({
+    geom, elements: block.elementRows, materials: block.materialRows,
+  });
+}
+
+/** Пересчитать количества и метраж строк на число одинаковых створок. */
+function multiplyRows(rows, count) {
+  if (!(count > 1)) return rows;
+  return rows.map((r) => ({
+    ...r,
+    qty: fmtQty((Number(r.qty) || 0) * count),
+    totalM: r.totalM === '' || r.totalM == null
+      ? r.totalM
+      : fmtM((Number(r.totalM) || 0) * count),
+  }));
+}
+
 /**
  * Собрать данные отчёта: по каждой позиции — рама, створки, строки таблиц.
  *
@@ -526,32 +573,48 @@ export function frameReportData(order, opts = {}) {
     }
 
     // ─── Створки ───
-    const sashBlocks = sashes.map((sash, si) => {
+    // Одинаковые створки показываем одной позицией: в заголовке пишем их
+    // общее количество, а количества и метраж в таблице пересчитываем на всё
+    // количество. Номера типов — по порядку от 1, если створок больше одной.
+    const rawSashBlocks = sashes.map((sash) => {
       const glasses = (geo.glasses ?? []).filter(alive).filter((g) => g.cnstr === sash.cnstr);
       const drawing = makeSashDrawing(sash.records, glasses, constructive, corners.cornerJointSash);
       const elementRows = buildElementRows(db, sash.records, nomName);
       const materialRows = buildMaterialRows(db, schema, sash.records, order, systemId, rules, lookup, units);
-      const parts = [];
-      if (drawing) {
-        const sw = Math.round(drawing.outer.x2 - drawing.outer.x1);
-        const sh = Math.round(drawing.outer.y2 - drawing.outer.y1);
-        // Размеры заполнения (стекла) у створки не печатаем: в спецификации
-        // створки нужны только её габарит и элементы. Контур стекла при этом
-        // остаётся на чертеже без числовой подписи.
-        parts.push(`габарит ${sw} × ${sh} мм`);
-      }
+      return { drawing, elementRows, materialRows };
+    }).filter((b) => b.drawing || b.elementRows.length);
+    const totalSashes = rawSashBlocks.length;
+    const sashGroups = [];
+    const groupByKey = new Map();
+    for (const raw of rawSashBlocks) {
+      const key = sashSignature(raw);
+      const existing = groupByKey.get(key);
+      if (existing) { existing.count += 1; continue; }
+      const group = { ...raw, count: 1 };
+      groupByKey.set(key, group);
+      sashGroups.push(group);
+    }
+    const sashBlocks = sashGroups.map((g, si) => {
+      const count = g.count;
+      const drawing = g.drawing;
+      // Размеры заполнения (стекла) у створки не печатаем: в заголовке
+      // только габарит и, для одинаковых створок, их общее количество.
+      const suffix = count > 1 ? ` · ${count} шт` : '';
+      const sw = drawing ? Math.round(drawing.outer.x2 - drawing.outer.x1) : 0;
+      const sh = drawing ? Math.round(drawing.outer.y2 - drawing.outer.y1) : 0;
+      const elementRows = multiplyRows(g.elementRows, count);
+      const materialRows = multiplyRows(g.materialRows, count);
       return {
-        title: sashes.length > 1 ? `Створка ${si + 1}` : 'Створка',
-        subtitle: parts.join(' · '),
-        shortSubtitle: drawing
-          ? `${Math.round(drawing.outer.x2 - drawing.outer.x1)} × ${Math.round(drawing.outer.y2 - drawing.outer.y1)} мм`
-          : '',
+        title: totalSashes > 1 ? `Створка ${si + 1}` : 'Створка',
+        subtitle: drawing ? `габарит ${sw} × ${sh} мм${suffix}` : '',
+        shortSubtitle: drawing ? `${sw} × ${sh} мм${suffix}` : '',
         drawing,
+        count,
         rows: tableRows(elementRows, materialRows),
         elementRows,
         materialRows,
       };
-    }).filter((b) => b.drawing || b.elementRows.length);
+    });
 
     if (!frameBlock && !sashBlocks.length) return;
     // Чертежи в отчёте стоят рядом, а спецификация — одна на изделие.
@@ -666,32 +729,47 @@ function dimV(page, y1, y2, x, label, size = 8) {
   page.textRotated(x - 4, (y1 + y2) / 2, size, String(label), 90, 'center', INK.ink);
 }
 
+/** Поля чертежа в pt: слева и сверху — под размерные цепочки, снизу — под габарит. */
+function contourPads(d) {
+  const vertImps = d.kind === 'frame' ? (d.imposts ?? []).filter((i) => i.dir === 'v') : [];
+  const horzImps = d.kind === 'frame' ? (d.imposts ?? []).filter((i) => i.dir === 'h') : [];
+  return {
+    vertImps, horzImps,
+    // Слева нужны только засечки и повёрнутая подпись (она занимает
+    // ~10 pt по ширине, а не всю длину числа), поэтому поля компактнее.
+    padL: horzImps.length ? 38 : 24,
+    padR: 6,
+    padT: vertImps.length ? 24 : 6,
+    padB: 16,
+  };
+}
+
 /**
  * Нарисовать контурный чертёж в прямоугольнике (x, yTop, w, h).
  *
  * Контур без заливки: наружная рамка, внутренний контур, импосты (для рамы)
  * и контур стекла (для створки). Габариты вынесены размерными линиями;
  * для импостов — цепочка расстояний от края.
+ *
+ * @param {number|null} [fixedScale] — общий для всех чертежей изделия
+ *   масштаб, pt на мм. Если не задан, чертёж вписывается в свою ячейку
+ *   самостоятельно (используется только для одиночных вызовов).
  */
-function drawContour(page, d, x, yTop, w, h) {
+function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
   if (!d?.outer) return;
   const outer = d.outer;
   const wMm = outer.x2 - outer.x1;
   const hMm = outer.y2 - outer.y1;
   if (!(wMm > 0) || !(hMm > 0)) return;
 
-  const vertImps = d.kind === 'frame' ? (d.imposts ?? []).filter((i) => i.dir === 'v') : [];
-  const horzImps = d.kind === 'frame' ? (d.imposts ?? []).filter((i) => i.dir === 'h') : [];
-  // Слева теперь нужны только засечки и повёрнутая подпись (она занимает
-  // ~10 pt по ширине, а не всю длину числа), поэтому поля компактнее —
-  // чертежам хватает места даже в колонке при 3–4 чертежах в ряд.
-  const padL = horzImps.length ? 38 : 24;
-  const padR = 6;
-  const padT = vertImps.length ? 24 : 6;
-  const padB = 16;
+  const { vertImps, horzImps, padL, padR, padT, padB } = contourPads(d);
   const availW = w - padL - padR;
   const availH = h - padT - padB;
-  const scale = Math.min(availW / wMm, availH / hMm);
+  const fitScale = Math.min(availW / wMm, availH / hMm);
+  // Общий масштаб ряда/изделия важнее заполнения ячейки: при fixedScale
+  // чертёж меньше ячейки и центрируется в ней, но остается в том же
+  // масштабе, что и рама/другие створки.
+  const scale = fixedScale != null ? Math.min(fixedScale, fitScale) : fitScale;
   const drawW = wMm * scale;
   const drawH = hMm * scale;
   const ox = x + padL + (availW - drawW) / 2;
@@ -877,58 +955,139 @@ function wrapTokens(page, text, size, maxW) {
 }
 
 /**
- * Ряды чертежей изделия.
- *
- *   1–4 чертежа  — один ряд: 2 колонки, 3 колонки или 4 колонки;
- *   больше 4     — рама отдельным полноширинным рядом (она обычно широкая),
- *                  створки — рядами по 2–7 штук в зависимости от количества,
- *                  чтобы все поместились на одной странице.
+ * Метрики чертежа блока: габарит в мм, поля и минимальная ширина колонки,
+ * при которой заголовок и подпись читаются целиком.
  */
-function buildDrawingRows(blocks) {
-  const n = blocks.length;
-  if (!n) return [];
-  if (n <= 4) {
-    const gap = 8;
-    const cellW = (INNER_W - gap * (n - 1)) / n;
-    return [{ blocks, cellW, gap, cap: DRAW_CAPS[n] ?? 150 }];
-  }
-  const frame = blocks.find((b) => b.drawing?.kind === 'frame') ?? null;
-  const sashes = blocks.filter((b) => b !== frame);
-  const rows = [];
-  if (frame) rows.push({ blocks: [frame], cellW: INNER_W, gap: 0, cap: DRAW_CAPS[1] });
-  if (sashes.length) {
-    const cols = Math.min(MAX_SASH_COLS,
-      sashes.length <= 4 ? sashes.length : Math.ceil(sashes.length / 2));
-    const gap = 6;
-    const cellW = (INNER_W - gap * (cols - 1)) / cols;
-    const cap = DRAW_CAPS[cols] ?? DRAW_CAPS[MAX_SASH_COLS];
-    for (let i = 0; i < sashes.length; i += cols) {
-      rows.push({ blocks: sashes.slice(i, i + cols), cellW, gap, cap });
-    }
-  }
-  return rows;
+function blockMetrics(page, block) {
+  const d = block.drawing;
+  if (!d?.outer) return null;
+  const wMm = d.outer.x2 - d.outer.x1;
+  const hMm = d.outer.y2 - d.outer.y1;
+  if (!(wMm > 0) || !(hMm > 0)) return null;
+  const pads = contourPads(d);
+  const titleW = page.width(block.title, DRAW_TITLE_SIZE) + 8;
+  // У створки подпись короткая по смыслу («габарит 500 × 800 мм · 5 шт»),
+  // поэтому колонку сразу проектируем под неё целиком. У рамы полная
+  // подпись содержит проём и импосты — для минимальной ширины используем
+  // компактный габарит, а полная строка печатается, если помещается.
+  const subText = d.kind === 'sash'
+    ? (block.subtitle || block.shortSubtitle || '')
+    : (block.shortSubtitle || block.subtitle || '');
+  const subW = subText ? page.width(subText, DRAW_SUB_SIZE) + 8 : 0;
+  return {
+    wMm, hMm, ...pads,
+    minCellW: Math.max(titleW, subW, 36),
+  };
 }
 
-/** Подготовить подписи и высоты шапок для рядов чертежей. */
-function prepareDrawingRows(page, rows) {
-  return rows.map((row) => {
-    const maxW = Math.max(24, row.cellW - 6);
-    const subs = row.blocks.map((b) => {
-      if (!b.subtitle) return [];
-      // В узкой колонке длинная подпись заменяется короткой («360 × 1439 мм»
-      // вместо «габарит 360 × 1439 мм»), чтобы не оставлять «мм» на отдельной
-      // строке и не тратить высоту ряда.
+/** Подписи и высоты одного ряда ячеек при общем масштабе. */
+function prepareRow(page, cells, scale, gap) {
+  let headerH = 0;
+  let contentH = 0;
+  for (const cell of cells) {
+    const b = cell.block;
+    const maxTextW = Math.max(24, cell.cellW - 6);
+    const lines = [];
+    if (b.subtitle) {
       let text = b.subtitle;
-      if (page.width(text, DRAW_SUB_SIZE) > maxW && b.shortSubtitle
-        && page.width(b.shortSubtitle, DRAW_SUB_SIZE) <= maxW) {
+      // В узкой колонке длинная подпись заменяется короткой
+      // («360 × 1439 мм · 12 шт» вместо «габарит 360 × 1439 мм · 12 шт»).
+      if (page.width(text, DRAW_SUB_SIZE) > maxTextW && b.shortSubtitle
+        && page.width(b.shortSubtitle, DRAW_SUB_SIZE) <= maxTextW) {
         text = b.shortSubtitle;
       }
-      return wrapTokens(page, text, DRAW_SUB_SIZE, maxW);
+      lines.push(...wrapTokens(page, text, DRAW_SUB_SIZE, maxTextW));
+    }
+    cell.subs = lines;
+    headerH = Math.max(headerH,
+      DRAW_TITLE_SIZE + Math.max(1, lines.length) * DRAW_SUB_LINE + DRAW_HEAD_PAD);
+    const m = cell.metrics;
+    contentH = Math.max(contentH, m ? m.hMm * scale + m.padT + m.padB : 24);
+  }
+  const width = cells.reduce((s, c) => s + c.cellW, 0) + gap * Math.max(0, cells.length - 1);
+  const cap = DRAW_CAPS[Math.min(Math.max(cells.length, 1), 7)] ?? DRAW_CAPS[7];
+  return {
+    cells, gap, width, headerH, contentH, cap,
+    height: headerH + contentH + DRAW_GAP,
+  };
+}
+
+/**
+ * Разложить чертежи при общем масштабе scale.
+ *
+ * mode = 'single' — все в один ряд (предпочтительно);
+ * mode = 'wrap'   — по ширине страницы, лишние переносятся на следующие
+ *                   ряды (рама сверху, створки под ней).
+ */
+function layoutAtScale(page, blocks, metrics, scale, mode) {
+  const gap = 8;
+  const cellOf = (block, i) => {
+    const m = metrics[i];
+    return {
+      block,
+      metrics: m,
+      cellW: m ? Math.max(m.minCellW, m.wMm * scale + m.padL + m.padR) : 120,
+    };
+  };
+  const rowsCells = [];
+  if (mode === 'single') {
+    if (blocks.length) rowsCells.push(blocks.map(cellOf));
+  } else {
+    let cur = [];
+    let curW = 0;
+    blocks.forEach((block, i) => {
+      const cell = cellOf(block, i);
+      const need = cur.length ? curW + gap + cell.cellW : cell.cellW;
+      if (cur.length && need > INNER_W + 1e-6) {
+        rowsCells.push(cur);
+        cur = [];
+        curW = 0;
+      }
+      curW = cur.length ? curW + gap + cell.cellW : cell.cellW;
+      cur.push(cell);
     });
-    const maxLines = Math.max(1, ...subs.map((l) => l.length));
-    const headerH = DRAW_TITLE_SIZE + maxLines * DRAW_SUB_LINE + DRAW_HEAD_PAD;
-    return { ...row, subs, maxLines, headerH, overhead: headerH + DRAW_GAP };
-  });
+    if (cur.length) rowsCells.push(cur);
+  }
+  const rows = rowsCells.map((cells) => prepareRow(page, cells, scale, gap));
+  const totalH = rows.reduce((s, r) => s + r.height, 0);
+  const widthOk = rows.every((r) => r.width <= INNER_W + 0.05);
+  const capsOk = rows.every((r) => r.contentH <= r.cap + 0.01);
+  const minActual = Math.min(...blocks.map((b, i) => (metrics[i] ? metrics[i].hMm * scale : Infinity)));
+  return { rows, totalH, widthOk, capsOk, minActual, scale, mode };
+}
+
+/** Наибольший общий масштаб для заданного способа раскладки. */
+function maxLayoutFor(page, blocks, metrics, mode, drawArea) {
+  const fits = (s) => {
+    const layout = layoutAtScale(page, blocks, metrics, s, mode);
+    return layout.widthOk && layout.capsOk && layout.totalH <= drawArea + 0.05
+      ? layout : null;
+  };
+  if (!fits(0.0001)) return null;
+  let lo = 0.0001;
+  let hi = 1; // 1 pt на мм — заведомо больше любого разумного масштаба
+  const top = fits(hi);
+  if (top) return top;
+  for (let i = 0; i < 24; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (fits(mid)) lo = mid; else hi = mid;
+  }
+  return fits(lo);
+}
+
+/**
+ * Выбрать раскладку чертежей при общем масштабе.
+ *
+ * Сначала пробуем поставить все чертежи в один ряд. Если при общем
+ * масштабе они получаются слишком мелкими (или не помещаются по ширине),
+ * переносим друг под друга и ищем наибольший масштаб для такой раскладки.
+ */
+function chooseLayout(page, blocks, metrics, drawArea) {
+  const single = maxLayoutFor(page, blocks, metrics, 'single', drawArea);
+  if (single && single.minActual >= MIN_SHARED_DRAW) return single;
+  const wrapped = maxLayoutFor(page, blocks, metrics, 'wrap', drawArea);
+  if (wrapped && (!single || wrapped.scale >= single.scale)) return wrapped;
+  return single ?? null;
 }
 
 /** Параметры таблицы под выбранную высоту строки. */
@@ -948,50 +1107,55 @@ function styleForRowHeight(rowH) {
 
 /**
  * Подобрать вёрстку изделия так, чтобы оно целиком поместилось на одной
- * странице: от обычных строк 13 pt до плотных ~9 pt. Сначала сохраняем
- * максимально крупный текст, при котором чертежи ещё читаемы; если строк
- * много, строка становится ниже, а чертежи занимают оставшееся место.
+ * странице: от обычных строк 13 pt до плотных ~9 pt. Все чертежи изделия
+ * печатаются в одном масштабе; если в один ряд при этом масштабе они не
+ * помещаются или выходят слишком мелкими — раскладываются по рядам.
  */
 function planItem(ctx, item, blocks) {
   const rows = item.specRows ?? [];
-  const drawingRows = prepareDrawingRows(ctx.page, buildDrawingRows(blocks));
+  const page = ctx.page;
+  const metrics = blocks.map((b) => blockMetrics(page, b));
   const hasLegend = blocks.some((b) => b.drawing?.jointLabel);
   const legendH = hasLegend ? LEGEND_H : 0;
-  const overheads = drawingRows.reduce((s, r) => s + r.overhead, 0);
-  const fixed = ITEM_HEAD_H + legendH + overheads;
   const avail = ctx.y - BOTTOM;
   const dataCount = rows.filter((r) => r.type !== 'section').length;
   const secCount = rows.length - dataCount;
   const tableH = (style) => (rows.length
     ? style.headH + secCount * style.sectionH + dataCount * style.rowH
     : 0);
-  const minDraw = drawingRows.length <= 1 ? MIN_DRAW_SINGLE : MIN_DRAW_MULTI;
   let chosen = null;
+  let fallback = null;
   for (let i = 0; i <= 25; i += 1) {
     const rh = Math.round((13 - i * 0.2) * 10) / 10;
     if (rh < 8.0) break;
     const style = styleForRowHeight(rh);
     const tH = tableH(style);
-    if (!drawingRows.length) {
-      if (fixed + tH <= avail) { chosen = { style, tH, drawH: 0 }; break; }
+    if (!blocks.length) {
+      if (ITEM_HEAD_H + legendH + tH <= avail) { chosen = { style, tH, layout: null }; break; }
       continue;
     }
-    const dh = (avail - fixed - tH) / drawingRows.length;
-    if (dh >= minDraw) { chosen = { style, tH, drawH: dh }; break; }
+    const drawArea = avail - ITEM_HEAD_H - legendH - tH;
+    if (drawArea <= 0) continue;
+    const layout = chooseLayout(page, blocks, metrics, drawArea);
+    if (!layout) continue;
+    const candidate = { style, tH, layout };
+    if (layout.minActual >= MIN_SHARED_DRAW) { chosen = candidate; break; }
+    fallback = candidate;
   }
+  if (!chosen) chosen = fallback;
   if (!chosen) {
-    // Даже самые плотные строки не оставили места под чертёж — берём
-    // минимальные строки и высоту чертежа по остатку.
+    // Совсем не хватает места: минимальные строки и минимально возможный
+    // масштаб, но изделие всё равно остаётся на одной странице.
     const style = styleForRowHeight(8.0);
     const tH = tableH(style);
-    const dh = drawingRows.length ? Math.max(36, (avail - fixed - tH) / drawingRows.length) : 0;
-    chosen = { style, tH, drawH: dh };
+    const drawArea = Math.max(40, avail - ITEM_HEAD_H - legendH - tH);
+    const layout = blocks.length
+      ? (maxLayoutFor(page, blocks, metrics, 'wrap', drawArea)
+        ?? layoutAtScale(page, blocks, metrics, 0.001, 'wrap'))
+      : null;
+    chosen = { style, tH, layout };
   }
-  if (drawingRows.length) {
-    const cap = Math.min(...drawingRows.map((r) => r.cap));
-    chosen.drawH = Math.min(chosen.drawH, cap);
-  }
-  return { ...chosen, drawingRows };
+  return chosen;
 }
 
 /** Легенда под чертежами: какой стык углов показан у рамы и створок. */
@@ -1014,30 +1178,31 @@ function drawLegend(page, y, blocks) {
   return y - LEGEND_H;
 }
 
-/** Нарисовать подготовленные ряды чертежей позиции. */
+/** Нарисовать ряды чертежей позиции в общем масштабе. */
 function drawItemDrawings(ctx, plan) {
-  const { drawingRows, drawH } = plan;
-  for (const row of drawingRows) {
-    const m = row.blocks.length;
-    const rowW = m * row.cellW + (m - 1) * row.gap;
-    const x0 = INNER_X + (INNER_W - rowW) / 2;
-    row.blocks.forEach((b, i) => {
-      const cx = x0 + i * (row.cellW + row.gap);
+  const layout = plan.layout;
+  if (!layout) return;
+  for (const row of layout.rows) {
+    const x0 = INNER_X + (INNER_W - row.width) / 2;
+    let cx = x0;
+    for (const cell of row.cells) {
+      const b = cell.block;
       ctx.page.text(cx + 1, ctx.y, DRAW_TITLE_SIZE,
-        fitText(ctx.page, b.title, DRAW_TITLE_SIZE, row.cellW - 4), 'left', INK.accent);
+        fitText(ctx.page, b.title, DRAW_TITLE_SIZE, cell.cellW - 4), 'left', INK.accent);
       let sy = ctx.y - 10;
-      for (const line of row.subs[i]) {
+      for (const line of cell.subs) {
         ctx.page.text(cx + 1, sy, DRAW_SUB_SIZE, line, 'left', INK.muted);
         sy -= DRAW_SUB_LINE;
       }
       const dTop = ctx.y - row.headerH;
       if (b.drawing) {
-        drawContour(ctx.page, b.drawing, cx, dTop, row.cellW, drawH);
+        drawContour(ctx.page, b.drawing, cx, dTop, cell.cellW, row.contentH, layout.scale);
       } else {
         ctx.page.text(cx + 2, dTop - 10, 7, 'Чертёж недоступен', 'left', INK.muted);
       }
-    });
-    ctx.y -= row.headerH + drawH + DRAW_GAP;
+      cx += cell.cellW + row.gap;
+    }
+    ctx.y -= row.height;
   }
 }
 
@@ -1091,8 +1256,17 @@ export function renderFrameReportPdf(order, opts = {}) {
     const blocks = item.blocks ?? [item.frame, ...(item.sashes ?? [])].filter(Boolean);
     const plan = planItem(ctx, item, blocks);
     tableStyle = plan.style;
+    // Параметры раскладки сохраняем в данных: по ним видно, что все чертежи
+    // изделия напечатаны в одном масштабе и какие из них попали в один ряд.
+    item.layout = plan.layout ? {
+      scale: plan.layout.scale,
+      mode: plan.layout.mode,
+      minActual: plan.layout.minActual,
+      rowH: plan.style.rowH,
+      rows: plan.layout.rows.map((r) => r.cells.map((c) => c.block.title)),
+    } : null;
     ctx.y = drawItemHeader(page, ctx.y, item);
-    if (plan.drawingRows.length) {
+    if (plan.layout) {
       drawItemDrawings(ctx, plan);
       ctx.y = drawLegend(page, ctx.y, blocks);
     }

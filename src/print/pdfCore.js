@@ -123,20 +123,40 @@ class Pdf {
 
 /** Страница: накапливает операторы, знает текст и шрифт. */
 export class PageCanvas {
-  constructor(ctx) { this.ctx = ctx; this.ops = []; }
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.ops = [];
+    // Обратная таблица CID → GID строится один раз на встроенный шрифт:
+    // раньше width() на каждый символ перебирала весь gidToCid, и подбор
+    // общего масштаба чертежей (много замеров ширины строк) заметно тормозил.
+    const { font, embedded } = ctx;
+    if (!embedded.cidToGid) {
+      const map = new Map();
+      for (const [gid, cid] of embedded.gidToCid) map.set(cid, gid);
+      embedded.cidToGid = map;
+      embedded.missingGid = font.gidFor(0x3F);
+    }
+    this.widthCache = new Map();
+  }
 
   /** Ширина строки в pt. */
   width(str, size) {
-    const { font, embedded, units } = this.ctx;
-    let w = 0;
-    for (const ch of String(str)) {
-      const cp = ch.codePointAt(0);
-      const cid = embedded.cpToCid.get(cp);
-      const gid = cid === undefined ? font.gidFor(0x3F) : [...embedded.gidToCid.entries()].find(([, v]) => v === cid)?.[0] ?? 0;
-      const adv = gid < font.hmtx.advance.length ? font.hmtx.advance[gid] : font.hmtx.last;
-      w += (adv / units) * size;
+    const key = String(str);
+    let per = this.widthCache.get(key);
+    if (per === undefined) {
+      const { font, embedded, units } = this.ctx;
+      let w = 0;
+      for (const ch of key) {
+        const cp = ch.codePointAt(0);
+        const cid = embedded.cpToCid.get(cp);
+        const gid = cid === undefined ? embedded.missingGid : embedded.cidToGid.get(cid) ?? 0;
+        const adv = gid < font.hmtx.advance.length ? font.hmtx.advance[gid] : font.hmtx.last;
+        w += adv / units;
+      }
+      per = w;
+      this.widthCache.set(key, per);
     }
-    return w;
+    return per * size;
   }
 
   /**
