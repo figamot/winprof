@@ -598,8 +598,8 @@ export function frameReportData(order, opts = {}) {
       const count = g.count;
       const drawing = g.drawing;
       // Размеры заполнения (стекла) у створки не печатаем: в заголовке
-      // только габарит и, для одинаковых створок, их общее количество.
-      const suffix = count > 1 ? ` · ${count} шт` : '';
+      // только габарит и количество створок (всегда, даже если она одна).
+      const suffix = ` · ${count} шт`;
       const sw = drawing ? Math.round(drawing.outer.x2 - drawing.outer.x1) : 0;
       const sh = drawing ? Math.round(drawing.outer.y2 - drawing.outer.y1) : 0;
       const elementRows = multiplyRows(g.elementRows, count);
@@ -707,26 +707,30 @@ function drawItemHeader(page, y, item) {
   return y - 12;
 }
 
+/**
+ * Единый кегль всех размерных подписей — габаритов и цепочек импостов,
+ * горизонтальных и повёрнутых вертикальных. Высота цифр на чертеже не
+ * должна «прыгать» от размера отрезка.
+ */
+const DIM_TEXT_SIZE = 8;
+
 /** Горизонтальная размерная линия с засечками и подписью над линией. */
-function dimH(page, x1, x2, y, label, size = 8) {
+function dimH(page, x1, x2, y, label) {
   page.line(x1, y, x2, y, 0.5, 0, INK.ink);
   page.line(x1, y - 2.5, x1, y + 2.5, 0.5, 0, INK.ink);
   page.line(x2, y - 2.5, x2, y + 2.5, 0.5, 0, INK.ink);
-  const text = String(label);
-  let sz = size;
-  if (page.width(text, sz) > (x2 - x1) - 3) sz = Math.max(5.5, Math.min(size, ((x2 - x1) - 3) / Math.max(1, text.length) * 1.8));
-  page.text((x1 + x2) / 2, y + 2.5, sz, text, 'center', INK.ink);
+  page.text((x1 + x2) / 2, y + 2.5, DIM_TEXT_SIZE, String(label), 'center', INK.ink);
 }
 
 /**
  * Вертикальная размерная линия: подпись слева от линии, повёрнута на 90°
  * против часовой стрелки (читается снизу вверх, как принято на чертежах).
  */
-function dimV(page, y1, y2, x, label, size = 8) {
+function dimV(page, y1, y2, x, label) {
   page.line(x, y1, x, y2, 0.5, 0, INK.ink);
   page.line(x - 2.5, y1, x + 2.5, y1, 0.5, 0, INK.ink);
   page.line(x - 2.5, y2, x + 2.5, y2, 0.5, 0, INK.ink);
-  page.textRotated(x - 4, (y1 + y2) / 2, size, String(label), 90, 'center', INK.ink);
+  page.textRotated(x - 4, (y1 + y2) / 2, DIM_TEXT_SIZE, String(label), 90, 'center', INK.ink);
 }
 
 /** Поля чертежа в pt: слева и сверху — под размерные цепочки, снизу — под габарит. */
@@ -773,7 +777,12 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
   const drawW = wMm * scale;
   const drawH = hMm * scale;
   const ox = x + padL + (availW - drawW) / 2;
-  const oy = yTop - padT - (availH - drawH) / 2 - drawH;
+  // Все чертежи ряда выравниваются по нижней кромке: рама и створки стоят
+  // на одной линии «по низу рамы». Свободное место остаётся сверху, поэтому
+  // более низкая створка прижата вниз, а не висит по центру ячейки.
+  // padB у всех чертежей одинаковый (16 pt), так что низ наружного контура
+  // совпадает с низом ячейки плюс место под габаритную размерную линию.
+  const oy = yTop - h + padB;
   const X = (mm) => ox + (mm - outer.x1) * scale;
   const Y = (mm) => oy + (mm - outer.y1) * scale;
 
@@ -813,13 +822,13 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
   const dimY = oy - 13;
   page.line(ox, oy - 1, ox, dimY - 3, 0.35, 0, INK.muted);
   page.line(ox + drawW, oy - 1, ox + drawW, dimY - 3, 0.35, 0, INK.muted);
-  dimH(page, ox, ox + drawW, dimY, Math.round(wMm), 8);
+  dimH(page, ox, ox + drawW, dimY, Math.round(wMm));
 
   // Габаритная высота (слева).
   const dimX = ox - 13;
   page.line(ox - 1, oy, dimX - 3, oy, 0.35, 0, INK.muted);
   page.line(ox - 1, oy + drawH, dimX - 3, oy + drawH, 0.35, 0, INK.muted);
-  dimV(page, oy, oy + drawH, dimX, Math.round(hMm), 8);
+  dimV(page, oy, oy + drawH, dimX, Math.round(hMm));
 
   // Цепочка расстояний для вертикальных импостов (сверху).
   if (vertImps.length) {
@@ -837,7 +846,7 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
       const a = X(bounds[i]);
       const b = X(bounds[i + 1]);
       if (b - a < 8) continue;
-      dimH(page, a, b, cy, Math.round(bounds[i + 1] - bounds[i]), 6.5);
+      dimH(page, a, b, cy, Math.round(bounds[i + 1] - bounds[i]));
     }
   }
 
@@ -859,7 +868,7 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null) {
       if (b - a < 8) continue;
       const text = String(Math.round(bounds[i + 1] - bounds[i]));
       // Подписи вдоль вертикальной цепочки — тоже повёрнуты на 90°.
-      page.textRotated(cx - 4, (a + b) / 2, 6.5, text, 90, 'center', INK.ink);
+      page.textRotated(cx - 4, (a + b) / 2, DIM_TEXT_SIZE, text, 90, 'center', INK.ink);
     }
   }
 }
@@ -923,6 +932,16 @@ const DRAW_HEAD_PAD = 2.5;
 // размерная линия с подписью (она входит в padB), поэтому 6 pt не хватало:
 // заголовок следующего ряда створок наезжал на цифры габарита.
 const DRAW_GAP = 10;
+/** Горизонтальные зазоры между чертежами: после рамы — просторнее. */
+const DRAW_FRAME_GAP = 24;
+const DRAW_SASH_GAP = 8;
+
+/** Зазор перед чертежом в ряду: между рамой и створками больше свободного места. */
+function drawingGap(prevBlock, block) {
+  return prevBlock?.drawing?.kind === 'frame' || block?.drawing?.kind === 'frame'
+    ? DRAW_FRAME_GAP
+    : DRAW_SASH_GAP;
+}
 
 /**
  * Разбить подпись на строки по разделителям « · » и словам, чтобы она
@@ -981,7 +1000,7 @@ function blockMetrics(page, block) {
 }
 
 /** Подписи и высоты одного ряда ячеек при общем масштабе. */
-function prepareRow(page, cells, scale, gap) {
+function prepareRow(page, cells, scale) {
   let headerH = 0;
   let contentH = 0;
   for (const cell of cells) {
@@ -1004,10 +1023,10 @@ function prepareRow(page, cells, scale, gap) {
     const m = cell.metrics;
     contentH = Math.max(contentH, m ? m.hMm * scale + m.padT + m.padB : 24);
   }
-  const width = cells.reduce((s, c) => s + c.cellW, 0) + gap * Math.max(0, cells.length - 1);
+  const width = cells.reduce((s, c, i) => s + c.cellW + (i > 0 ? c.gapBefore : 0), 0);
   const cap = DRAW_CAPS[Math.min(Math.max(cells.length, 1), 7)] ?? DRAW_CAPS[7];
   return {
-    cells, gap, width, headerH, contentH, cap,
+    cells, width, headerH, contentH, cap,
     height: headerH + contentH + DRAW_GAP,
   };
 }
@@ -1020,35 +1039,61 @@ function prepareRow(page, cells, scale, gap) {
  *                   ряды (рама сверху, створки под ней).
  */
 function layoutAtScale(page, blocks, metrics, scale, mode) {
-  const gap = 8;
   const cellOf = (block, i) => {
     const m = metrics[i];
     return {
       block,
       metrics: m,
       cellW: m ? Math.max(m.minCellW, m.wMm * scale + m.padL + m.padR) : 120,
+      gapBefore: 0,
     };
   };
   const rowsCells = [];
   if (mode === 'single') {
-    if (blocks.length) rowsCells.push(blocks.map(cellOf));
-  } else {
-    let cur = [];
-    let curW = 0;
-    blocks.forEach((block, i) => {
-      const cell = cellOf(block, i);
-      const need = cur.length ? curW + gap + cell.cellW : cell.cellW;
-      if (cur.length && need > INNER_W + 1e-6) {
-        rowsCells.push(cur);
-        cur = [];
-        curW = 0;
+    if (blocks.length) {
+      const cells = blocks.map(cellOf);
+      for (let i = 1; i < cells.length; i += 1) {
+        cells[i].gapBefore = drawingGap(cells[i - 1].block, cells[i].block);
       }
-      curW = cur.length ? curW + gap + cell.cellW : cell.cellW;
-      cur.push(cell);
-    });
-    if (cur.length) rowsCells.push(cur);
+      rowsCells.push(cells);
+    }
+  } else {
+    // При переносе рама идёт отдельным верхним рядом на всю ширину, а
+    // створки — рядами под ней: так и рама, и створки получают наибольший
+    // общий масштаб, а не «прилипают» к раме по одной.
+    const pack = (cells) => {
+      let cur = [];
+      let curW = 0;
+      for (const cell of cells) {
+        const gap = cur.length ? drawingGap(cur[cur.length - 1].block, cell.block) : 0;
+        const need = curW + gap + cell.cellW;
+        if (cur.length && need > INNER_W + 1e-6) {
+          rowsCells.push(cur);
+          cur = [];
+          curW = 0;
+        }
+        if (cur.length) {
+          cell.gapBefore = gap;
+          curW = need;
+        } else {
+          cell.gapBefore = 0;
+          curW = cell.cellW;
+        }
+        cur.push(cell);
+      }
+      if (cur.length) rowsCells.push(cur);
+    };
+    const frameIdx = blocks.findIndex((b) => b.drawing?.kind === 'frame');
+    if (frameIdx >= 0) {
+      pack([cellOf(blocks[frameIdx], frameIdx)]);
+      pack(blocks.map((b, i) => ({ b, i }))
+        .filter(({ i }) => i !== frameIdx)
+        .map(({ b, i }) => cellOf(b, i)));
+    } else {
+      pack(blocks.map(cellOf));
+    }
   }
-  const rows = rowsCells.map((cells) => prepareRow(page, cells, scale, gap));
+  const rows = rowsCells.map((cells) => prepareRow(page, cells, scale));
   const totalH = rows.reduce((s, r) => s + r.height, 0);
   const widthOk = rows.every((r) => r.width <= INNER_W + 0.05);
   const capsOk = rows.every((r) => r.contentH <= r.cap + 0.01);
@@ -1140,7 +1185,12 @@ function planItem(ctx, item, blocks) {
     if (!layout) continue;
     const candidate = { style, tH, layout };
     if (layout.minActual >= MIN_SHARED_DRAW) { chosen = candidate; break; }
-    fallback = candidate;
+    // Если порог читаемости не достигается (например, масштаб ограничен
+    // шириной страницы и от высоты строки уже не зависит), оставляем вариант
+    // с самым крупным чертежом; при равенстве — более крупную таблицу.
+    if (!fallback || layout.minActual > fallback.layout.minActual + 1e-6) {
+      fallback = candidate;
+    }
   }
   if (!chosen) chosen = fallback;
   if (!chosen) {
@@ -1185,7 +1235,9 @@ function drawItemDrawings(ctx, plan) {
   for (const row of layout.rows) {
     const x0 = INNER_X + (INNER_W - row.width) / 2;
     let cx = x0;
-    for (const cell of row.cells) {
+    for (let ci = 0; ci < row.cells.length; ci += 1) {
+      const cell = row.cells[ci];
+      if (ci > 0) cx += cell.gapBefore;
       const b = cell.block;
       ctx.page.text(cx + 1, ctx.y, DRAW_TITLE_SIZE,
         fitText(ctx.page, b.title, DRAW_TITLE_SIZE, cell.cellW - 4), 'left', INK.accent);
@@ -1200,7 +1252,7 @@ function drawItemDrawings(ctx, plan) {
       } else {
         ctx.page.text(cx + 2, dTop - 10, 7, 'Чертёж недоступен', 'left', INK.muted);
       }
-      cx += cell.cellW + row.gap;
+      cx += cell.cellW;
     }
     ctx.y -= row.height;
   }

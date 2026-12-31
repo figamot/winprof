@@ -78,14 +78,25 @@ function pageTextItems(ops) {
   const inv = new Map();
   for (const [cp, cid] of probe.ctx.embedded.cpToCid) inv.set(cid, cp);
   const items = [];
-  for (const op of ops) {
-    const m = /\/F1 ([\d.]+) Tf ([-\d.]+) ([-\d.]+) Td <([0-9a-f]+)> Tj/.exec(op);
-    if (!m) continue;
+  const decode = (hex) => {
     let text = '';
-    for (let i = 0; i < m[4].length; i += 4) {
-      text += String.fromCodePoint(inv.get(parseInt(m[4].slice(i, i + 4), 16)) ?? 0x3f);
+    for (let i = 0; i < hex.length; i += 4) {
+      text += String.fromCodePoint(inv.get(parseInt(hex.slice(i, i + 4), 16)) ?? 0x3f);
     }
-    items.push({ size: Number(m[1]), x: Number(m[2]), y: Number(m[3]), text });
+    return text;
+  };
+  for (const op of ops) {
+    const td = /\/F1 ([\d.]+) Tf ([-\d.]+) ([-\d.]+) Td <([0-9a-f]+)> Tj/.exec(op);
+    if (td) {
+      items.push({ size: Number(td[1]), x: Number(td[2]), y: Number(td[3]), text: decode(td[4]), rotated: false });
+      continue;
+    }
+    // Повёрнутые подписи: матрица Tm, текст остаётся векторным. Для
+    // выравнивания по центру после Tm идёт сдвиг `Td`, затем `Tj`.
+    const tm = /\/F1 ([\d.]+) Tf [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ ([-\d.]+) ([-\d.]+) Tm(?: [-\d.]+ [-\d.]+ Td)? <([0-9a-f]+)> Tj/.exec(op);
+    if (tm) {
+      items.push({ size: Number(tm[1]), x: Number(tm[2]), y: Number(tm[3]), text: decode(tm[4]), rotated: true });
+    }
   }
   return items;
 }
@@ -292,7 +303,8 @@ test('данные отчёта: элементы и материалы рамы
     assert.equal(item.sashes.length, 1);
     const sash = item.sashes[0];
     assert.equal(sash.title, 'Створка');
-    assert.match(sash.subtitle, /габарит 538 × 1212 мм/);
+    assert.match(sash.subtitle, /габарит 538 × 1212 мм · 1 шт/);
+    assert.equal(sash.count, 1);
     assert.doesNotMatch(sash.subtitle, /стекло|проём/, 'размеры заполнения у створки не печатаются');
     assert.equal(sash.drawing.kind, 'sash');
     assert.deepEqual(sash.drawing.outer, { x1: 94, y1: 94, x2: 632, y2: 1306 });
@@ -637,6 +649,39 @@ test('PDF отчёта: заголовки чертежей не налезаю�
   }
 });
 
+test('PDF отчёта: чертежи выровнены по низу, между рамой и створкой запас, размеры одного кегля', () => {
+  const { db } = dbWithMaterials();
+  try {
+    const order = testOrder(oneSashSchema());
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+    const { buffer, ops } = renderFrameReportPdf(order, { db, data });
+    assertValidXref(buffer);
+    // Рама 1400 × 1400 и створка 538 × 1212: высоты разные, но низ наружных
+    // контуров должен лежать на одной линии — по низу рамы.
+    const boxes = ringBBoxes(ops[0]);
+    assert.equal(boxes.length, 2, 'рама и створка');
+    assert.ok(Math.abs(boxes[0].minY - boxes[1].minY) < 0.05,
+      `низ рамы и створки на одной линии (${boxes[0].minY.toFixed(2)} / ${boxes[1].minY.toFixed(2)})`);
+    assert.ok(boxes[0].maxY > boxes[1].maxY + 1, 'рама выше створки');
+    const gap = boxes[1].minX - boxes[0].maxX;
+    assert.ok(gap >= 24, `между рамой и створкой есть свободное место (${gap.toFixed(1)} pt)`);
+
+    // Все размерные подписи над таблицей — габариты и цепочки импостов,
+    // горизонтальные и повёрнутые — одного кегля (8 pt).
+    const tableLine = ops[0].find((op) => /^0\.7 w .* 52\.00 ([-\d.]+) m 543\.28 \1 l S$/.test(op));
+    assert.ok(tableLine, 'линия шапки таблицы найдена');
+    const tableY = Number(/ 52\.00 ([-\d.]+) m /.exec(tableLine)[1]);
+    const dims = pageTextItems(ops[0]).filter((t) => /^\d+$/.test(t.text) && t.y > tableY);
+    assert.ok(dims.length >= 6, `размерных подписей: ${dims.length}`);
+    assert.deepEqual([...new Set(dims.map((t) => t.size))], [8],
+      'все размерные подписи одного кегля');
+    assert.ok(dims.some((t) => t.rotated), 'вертикальные размеры повёрнуты');
+  } finally {
+    db.close();
+  }
+});
+
 test('PDF отчёта: разные створки пронумерованы и нарисованы в одном масштабе с рамой', () => {
   const { db } = dbWithMaterials();
   try {
@@ -653,7 +698,7 @@ test('PDF отчёта: разные створки пронумерованы �
     assert.equal(item.sashes.length, 2, 'разные створки не объединяются');
     assert.deepEqual(item.sashes.map((s) => s.title), ['Створка 1', 'Створка 2']);
     for (const s of item.sashes) {
-      assert.doesNotMatch(s.subtitle, /шт/, 'для одиночных створок количество не пишется');
+      assert.match(s.subtitle, / · 1 шт$/, 'количество створок указывается всегда');
     }
 
     const { buffer, pages, ops } = renderFrameReportPdf(order, { db, data });
