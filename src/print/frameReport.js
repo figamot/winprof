@@ -396,16 +396,41 @@ function profileWidth(records, pos, fallback) {
   return p ? Number(p.raw.width) : fallback;
 }
 
-/** Ширины профилей каждой стороны кольца (для внутреннего контура и стыков). */
-function ringWidths(records, fallbackWidth) {
+/**
+ * Стороны кольца, для которых в геометрии нет детали. Конструктор их не
+ * рисует: visProf в schemaRender.js пропускает сторону, когда запись
+ * профиля для неё существует и помечена _removed (нулевая ширина в
+ * конструктиве или команда «Удалить …»). В отчёте то же правило: запись
+ * профиля этого типа/стороны есть и она удалена — сторона отсутствует.
+ * Если записи о стороне нет вообще, сторона рисуется как обычно (ширина
+ * движка) — так же, как в конструкторе (`!p || vis(p)`).
+ */
+function removedSides(geo, type, cnstr) {
+  const gone = new Set();
+  for (const p of (geo?.profiles ?? [])) {
+    if (p.elm_type !== type) continue;
+    if (cnstr != null && p.cnstr !== cnstr) continue;
+    if (p._removed && p.pos) gone.add(p.pos);
+  }
+  return gone;
+}
+
+/**
+ * Ширины профилей каждой стороны кольца (для внутреннего контура и стыков).
+ * Сторона без профиля (gone) даёт ширину 0: детали там нет, и внутренний
+ * контур доходит до наружного — как в конструкторе. Без gone недостающая
+ * сторона получает ширину первой известной (прежний подбор).
+ */
+function ringWidths(records, fallbackWidth, gone = null) {
   const known = records.filter((r) => r.kind === 'profile' && Number(r.raw?.width) > 0)
     .map((r) => Number(r.raw.width));
   const base = known.length ? known[0] : fallbackWidth;
+  const side = (pos) => (gone?.has(pos) ? 0 : profileWidth(records, pos, base));
   return {
-    left: profileWidth(records, 'Лев', base),
-    top: profileWidth(records, 'Верх', base),
-    right: profileWidth(records, 'Прав', base),
-    bottom: profileWidth(records, 'Низ', base),
+    left: side('Лев'),
+    top: side('Верх'),
+    right: side('Прав'),
+    bottom: side('Низ'),
   };
 }
 
@@ -425,12 +450,12 @@ function jointInfo(value) {
   return { joint: code, jointLabel: CORNER_JOINTS[code]?.label ?? '' };
 }
 
-/** Дерево чертежа рамы. */
-function makeFrameUpdate(frameRecords, constructive, jointValue) {
+/** Дерево чертежа рамы. gone — стороны без профиля (не рисуются). */
+function makeFrameUpdate(frameRecords, constructive, jointValue, gone = null) {
   const profs = frameRecords.filter((r) => r.kind === 'profile');
   const outer = bboxOfProfiles(profs);
   if (!outer) return null;
-  const widths = ringWidths(frameRecords, Number(constructive.frame) || 66);
+  const widths = ringWidths(frameRecords, Number(constructive.frame) || 66, gone);
   const inner = innerRect(outer, widths);
   const impWidth = Number(constructive.impost) > 0 ? Number(constructive.impost) : 80;
   const imps = [];
@@ -442,22 +467,22 @@ function makeFrameUpdate(frameRecords, constructive, jointValue) {
     const b = dir === 'v' ? Math.max(o.y1 ?? 0, o.y2 ?? 0) : Math.max(o.x1 ?? 0, o.x2 ?? 0);
     if (b > a) imps.push({ dir, pos, width: impWidth, a, b });
   }
-  return { kind: 'frame', outer, inner, widths, ...jointInfo(jointValue), imposts: imps };
+  return { kind: 'frame', outer, inner, widths, goneSides: [...(gone ?? [])], ...jointInfo(jointValue), imposts: imps };
 }
 
-/** Дерево чертежа створки. */
-function makeSashDrawing(sashRecords, glasses, constructive, jointValue) {
+/** Дерево чертежа створки. gone — стороны без профиля (не рисуются). */
+function makeSashDrawing(sashRecords, glasses, constructive, jointValue, gone = null) {
   const profs = sashRecords.filter((r) => r.kind === 'profile');
   const outer = bboxOfProfiles(profs);
   if (!outer) return null;
-  const widths = ringWidths(sashRecords, Number(constructive.sash) || 81);
+  const widths = ringWidths(sashRecords, Number(constructive.sash) || 81, gone);
   const glassRects = glasses.map((g) => ({
     x1: Math.min(g.x1 ?? 0, g.x2 ?? 0), y1: Math.min(g.y1 ?? 0, g.y2 ?? 0),
     x2: Math.max(g.x1 ?? 0, g.x2 ?? 0), y2: Math.max(g.y1 ?? 0, g.y2 ?? 0),
   })).filter((g) => g.x2 > g.x1 && g.y2 > g.y1);
   const inner = glassRects.length ? null : innerRect(outer, widths);
   return {
-    kind: 'sash', outer, inner, widths, ...jointInfo(jointValue), glasses: glassRects,
+    kind: 'sash', outer, inner, widths, goneSides: [...(gone ?? [])], ...jointInfo(jointValue), glasses: glassRects,
   };
 }
 
@@ -484,6 +509,7 @@ function sashSignature(block) {
         ? [...rel(d.inner.x1, d.inner.y1), ...rel(d.inner.x2, d.inner.y2)]
         : null,
       widths: d.widths ?? null,
+      goneSides: d.goneSides ?? null,
       joint: d.joint ?? null,
       glasses: (d.glasses ?? [])
         .map((g) => [...rel(g.x1, g.y1), ...rel(g.x2, g.y2)])
@@ -594,7 +620,8 @@ export function frameReportData(order, opts = {}) {
     // ─── Рама ───
     let frameBlock = null;
     {
-      const drawing = makeFrameUpdate(frame, constructive, corners.cornerJointFrame);
+      const drawing = makeFrameUpdate(frame, constructive, corners.cornerJointFrame,
+        removedSides(geo, 'Рама', null));
       // В основные таблицы накладок не включаем — у них свой отчёт
       // «Чертежи накладок»: элементы и материалы считаются только по
       // деревянным деталям рамы и импостов.
@@ -651,7 +678,8 @@ export function frameReportData(order, opts = {}) {
     // количество. Номера типов — по порядку от 1, если створок больше одной.
     const rawSashBlocks = sashes.map((sash) => {
       const glasses = (geo.glasses ?? []).filter(alive).filter((g) => g.cnstr === sash.cnstr);
-      const drawing = makeSashDrawing(sash.records, glasses, constructive, corners.cornerJointSash);
+      const drawing = makeSashDrawing(sash.records, glasses, constructive, corners.cornerJointSash,
+        removedSides(geo, 'Створка', sash.cnstr));
       // Накладки створки — только в варианте «Чертежи накладок».
       const sashWood = sash.records.filter((r) => r.kind !== 'onlay');
       const elementRows = buildElementRows(db, sashWood, nomName);
@@ -1176,7 +1204,14 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
     right: outer.x2 - d.inner.x2, top: outer.y2 - d.inner.y2,
   } : { left: 0, top: 0, right: 0, bottom: 0 });
   const ring = ringPolysForJoint(outer.x1, outer.y1, outer.x2, outer.y2, widths, d.joint ?? 0);
-  for (const poly of Object.values(ring)) {
+  // Сторона без профиля не рисуется — как в конструкторе (visProf): у
+  // безрамного остекления у створок нет вертикальных профилей, и в чертеже
+  // их быть не должно. Остальные стороны — по правилу соединения углов.
+  const gone = new Set(d.goneSides ?? []);
+  for (const pos of ['Лев', 'Прав', 'Верх', 'Низ']) {
+    if (gone.has(pos)) continue;
+    const poly = ring[pos];
+    if (!Array.isArray(poly)) continue;
     const pts = poly.map(([mx, my]) => [X(mx), Y(my)]);
     if (profileFill) page.fillPoly(pts, profileFill);
     page.strokePoly(pts, CONTOUR_PT, profileStroke);

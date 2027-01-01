@@ -1151,3 +1151,42 @@ test('UI и сервер: кнопка «Чертежи рамы и створо
     'маршрут накладок включает режим накладок');
   assert.match(serverJs, /pdf\|spec\\\.pdf\|glass\\\.pdf\|frames\\\.pdf/, 'frames.pdf в разборе пути');
 });
+
+test('чертёж створки без вертикальных профилей: сторон нет, как в конструкторе', () => {
+  // Безрамное остекление: sashLeft/sashRight = 0 — вертикальных профилей
+  // створки нет. Конструктор такую сторону не рисует (visProf в
+  // schemaRender.js: запись профиля есть и помечена _removed), и в отчёте
+  // её быть не должно: раньше чертёж рисовал все четыре стороны, подставляя
+  // ширину первой известной (пунктирные полосы там, где профиля нет).
+  const { db } = dbWithMaterials({ sashLeft: 0, sashRight: 0 });
+  try {
+    const schema = oneSashSchema();
+    const order = testOrder(schema);
+    const data = frameReportData(order, { db });
+    const item = data.items[0];
+
+    assert.ok(item.frame?.drawing, 'чертёж рамы есть');
+    assert.deepEqual(item.frame.drawing.goneSides, [], 'у рамы все стороны живы');
+    assert.equal(item.frame.drawing.widths.left, 66, 'ширина стороны рамы из конструктива');
+
+    const sash = item.sashes[0];
+    assert.ok(sash?.drawing, 'чертёж створки есть');
+    assert.equal(sash.drawing.widths.left, 0, 'вертикальная сторона без профиля: ширина 0');
+    assert.equal(sash.drawing.widths.right, 0);
+    assert.ok(sash.drawing.widths.top > 0 && sash.drawing.widths.bottom > 0,
+      'горизонтальные стороны створки живы');
+    assert.deepEqual([...sash.drawing.goneSides].sort(), ['Лев', 'Прав']);
+    assert.ok((sash.drawing.glasses ?? []).length > 0, 'стекло створки осталось');
+
+    const { buffer, pages, ops } = renderFrameReportPdf(order, { db, data });
+    assertValidXref(buffer);
+    assert.equal(pages, 1, 'изделие помещается на одну страницу');
+    const dec = decodeOps(ops);
+    // Кольцо рамы — 4 полигона, створка без вертикальных профилей — 2 (Верх
+    // и Низ). До правки створка рисовалась на всех четырёх сторонах (8).
+    assert.equal(dec.polys, 6, '4 полигона рамы + 2 полигона створки');
+    assert.ok(dec.rects >= 1, 'стекло и импосты рисуются');
+  } finally {
+    db.close();
+  }
+});
