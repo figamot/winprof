@@ -107,9 +107,17 @@ export function renderTableDocument(d) {
     if (rowIndex % 2 === 1) page.fillRect(left, y - 4, width, ROW_H - 2, 0, INK.surface);
     for (const c of cols) {
       const align = c.align ?? 'left';
-      const size = c.size ?? 9;
-      const raw = row[c.key] ?? '';
-      const txt = fitText(page, String(raw), size, c.w - 4);
+      let size = c.size ?? 9;
+      const raw = String(row[c.key] ?? '');
+      // noEllipsis: ячейка печатается полностью, кегль подбирается под
+      // колонку (до 6 pt вниз) вместо многоточия — так название
+      // стеклопакета читается целиком.
+      let txt = raw;
+      if (c.noEllipsis) {
+        while (size > 6 && page.width(txt, size) > c.w - 4) size -= 0.5;
+      } else {
+        txt = fitText(page, raw, size, c.w - 4);
+      }
       const x = align === 'right' ? c.x + c.w - 2 : align === 'center' ? c.x + c.w / 2 : c.x + 2;
       page.text(x, y, size, txt, align, INK.ink);
     }
@@ -204,8 +212,14 @@ export function renderTableDocument(d) {
       if (bi % 2 === 1) page.fillRect(left, y - 4, width, ROW_H - 2, 0, INK.surface);
       for (const c of bcols) {
         const align = c.align ?? 'left';
-        const size = c.size ?? 9;
-        const txt = fitText(page, String(row[c.key] ?? ''), size, c.w - 4);
+        let size = c.size ?? 9;
+        const raw = String(row[c.key] ?? '');
+        let txt = raw;
+        if (c.noEllipsis) {
+          while (size > 6 && page.width(txt, size) > c.w - 4) size -= 0.5;
+        } else {
+          txt = fitText(page, raw, size, c.w - 4);
+        }
         const x = align === 'right' ? c.x + c.w - 2 : align === 'center' ? c.x + c.w / 2 : c.x + 2;
         page.text(x, y, size, txt, align, INK.ink);
       }
@@ -693,9 +707,7 @@ export function glassRows(order) {
         rows.push({
           n: String(n),
           pos: String(i + 1),
-          system: systemLabel(it),
           glass: l.name,
-          panel: m.panel ?? '',
           size: m.width && m.height ? `${m.width}×${m.height}` : '',
           // Количество полостей в изделии, умноженное на число изделий
           area: ((m.width && m.height ? (m.width * m.height) / 1e6 : 0) * times).toFixed(3),
@@ -722,9 +734,10 @@ export function renderGlassSpecificationPdf(order, opts = {}) {
     columns: [
       { key: 'n', label: '№', width: 4, align: 'center' },
       { key: 'pos', label: 'Изд.', width: 5, align: 'center' },
-      { key: 'system', label: 'Система', width: 14, size: 8 },
-      { key: 'glass', label: 'Стеклопакет', width: 24 },
-      { key: 'panel', label: 'Створка', width: 9 },
+      // Название стеклопакета печатается полностью: колонка получает место,
+      // освободившееся от убранной «Системы», а кегль подбирается под
+      // колонку (noEllipsis — без многоточия).
+      { key: 'glass', label: 'Стеклопакет', width: 34, noEllipsis: true },
       { key: 'size', label: 'Размер, мм', width: 12, align: 'center' },
       { key: 'area', label: 'Площадь, м²', width: 10, align: 'right' },
       { key: 'price', label: 'Цена, ₽/м²', width: 10, align: 'right' },

@@ -206,8 +206,17 @@ test('стеклопакеты: только заполнения, с разме
     assert.ok(Number(g.area) > 0);
     assert.equal(g.glass, 'Стеклопакет энергосберегающий 4-16-Ar-4');
   }
-  const { buffer } = renderGlassSpecificationPdf(order);
+  const { buffer, ops } = renderGlassSpecificationPdf(order);
   assertValidXref(buffer);
+  // Столбцов «Система» и «Створка» нет; название стеклопакета печатается
+  // целиком, без многоточия.
+  const probe = new PdfDocument().page();
+  const body = (s) => probe.hex(s).slice(1, -1);
+  const joined = ops.map((p) => p.join('\n')).join('\n');
+  assert.ok(joined.includes(body('Стеклопакет энергосберегающий 4-16-Ar-4')),
+    'название стеклопакета печатается полностью');
+  assert.ok(!joined.includes(body('СИСТЕМА')), 'столбца «Система» нет');
+  assert.ok(!joined.includes(body('СТВОРКА')), 'столбца «Створка» нет');
   db.close();
 });
 

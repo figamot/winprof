@@ -193,9 +193,10 @@ test('отчёты: у каждой строки есть название си�
   const src = readFileSync(new URL('../src/print/documents.js', import.meta.url), 'utf8');
   assert.match(src, /function systemLabel\(/, 'есть помощник названия системы');
   assert.match(src, /item\?\.systemName/, 'берёт название с сервера');
-  // Колонка есть во всех трёх отчётах.
+  // Колонка есть в КП и спецификации; из отчёта стеклопакетов столбец
+  // убран — там система не нужна, стеклопакет привязан к издению.
   const columns = src.match(/\{ key: 'system', label: 'Система'/g) ?? [];
-  assert.equal(columns.length, 3, 'колонка «Система» в КП, спецификации и стеклопакетах');
+  assert.equal(columns.length, 2, 'колонка «Система» в КП и спецификации');
 });
 
 test('отчёты: описание окна в КП называет систему', () => {
