@@ -399,25 +399,37 @@ test('PDF: спецсимволы рубль и умножение', () => {
   assert.ok(lines.some((l) => l.includes('×')), 'умножение: ' + JSON.stringify(lines));
 });
 
-// ─── CID = GID: шрифт читается напрямую ─────────────────────────────────
-// Симптом: при копировании текста из отчётов в буфер вставлялся мусор вида
-// « ¥©f¨§ª«§§¥¬»: CID перенумеровывались в 1..N, и просмотрщики, читающие
-// шрифт напрямую (минуя карту и ToUnicode), брали глиф по «чужому» номеру.
-// Теперь CID совпадает с GID глифа, /CIDToGIDMap — /Identity, и код в
-// потоке — настоящий номер глифа.
+// ─── Код в потоке — кодпоинт Unicode ─────────────────────────────────────
+// Симптом: при копировании текста из отчётов просмотрщик вставлял мусор:
+// сначала « ¥©f¨§ª«§§¥¬» (старые CID 1..N, прочитанные как Latin-1),
+// затем «ɉɪɨɮɢɥɶɚ» (номера GID, прочитанные как кодпоинты). Этот
+// просмотрщик игнорирует карты и читает код как есть кодпоинт Unicode.
+// Теперь код в потоке — сам кодпоинт: такой просмотрщик возвращает
+// настоящую кириллицу, а просмотрщики по спецификации ведут кодпоинт к
+// глифу через /CIDToGIDMap.
 
-test('PDF: CID совпадает с номером глифа в шрифте', () => {
+test('PDF: код в потоке — кодпоинт Unicode', () => {
   const doc = new PdfDocument();
   const { font, embedded } = doc.ctx;
   for (const ch of ['К', 'о', 'м', 'Ц', '₽', ' ']) {
     const cp = ch.codePointAt(0);
-    assert.equal(embedded.cpToCid.get(cp), font.gidFor(cp), `${ch}: CID должен быть GID глифа`);
+    assert.equal(embedded.cpToCid.get(cp), cp, `${ch}: код должен быть кодпоинтом`);
   }
-  const txt = doc.toBuffer().toString('latin1');
-  assert.ok(txt.includes('/CIDToGIDMap /Identity'), 'при CID=GID карта — /Identity');
+  const buf = doc.toBuffer();
+  const txt = buf.toString('latin1');
+  const m = /\/CIDToGIDMap (\d+ 0 R)/.exec(txt);
+  assert.ok(m, 'CIDToGIDMap ведёт кодпоинт к глифу');
+  const oi = txt.indexOf(`${m[1].replace(' 0 R', '')} 0 obj`);
+  const si = txt.indexOf('stream\n', oi) + 7;
+  const se = txt.indexOf('\nendstream', si);
+  let d; try { d = inflateSync(buf.subarray(si, se)); } catch { d = buf.subarray(si, se); }
+  for (const ch of ['К', 'о', 'м', 'Ц', '₽']) {
+    const cp = ch.codePointAt(0);
+    assert.equal(d.readUInt16BE(cp * 2), font.gidFor(cp), `${ch}: карта должна вести на GID ${font.gidFor(cp)}`);
+  }
 });
 
-test('PDF: просмотрщик, читающий шрифт напрямую, извлекает кириллицу', () => {
+test('PDF: наивный просмотрщик (код как кодпоинт) извлекает кириллицу', () => {
   const text = 'Размер — по световому проёму';
   const doc = new PdfDocument();
   doc.page().text(40, 800, 12, text);
@@ -426,14 +438,9 @@ test('PDF: просмотрщик, читающий шрифт напрямую,
   const content = streams.map((d) => d.toString('latin1')).find((t) => t.includes('BT ')) || '';
   const m = /<([0-9A-Fa-f]+)> Tj/.exec(content);
   assert.ok(m, 'строка есть в потоке');
-  // Обратная cmap: GID → кодовая точка — путь «прямого» просмотрщика.
-  // Если у нескольких кодпоинтов общий GID (пробел и неразрывный), cmap
-  // обходится по возрастанию кодпоинтов, поэтому берём первый.
-  const inv = new Map();
-  for (const [cp, gid] of doc.ctx.font.cmap) if (!inv.has(gid)) inv.set(gid, cp);
   let out = '';
-  for (let i = 0; i < m[1].length; i += 4) out += String.fromCodePoint(inv.get(parseInt(m[1].slice(i, i + 4), 16)) ?? 0x3F);
-  assert.equal(out, text, 'код в потоке — номер глифа');
+  for (let i = 0; i < m[1].length; i += 4) out += String.fromCodePoint(parseInt(m[1].slice(i, i + 4), 16));
+  assert.equal(out, text, 'код в потоке — кодпоинт, пользовательский просмотрщик читает его как есть');
 });
 
 /** Все распакованные потоки PDF. */

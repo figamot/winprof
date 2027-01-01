@@ -129,13 +129,10 @@ export class PageCanvas {
     // Обратная таблица CID → GID строится один раз на встроенный шрифт:
     // раньше width() на каждый символ перебирала весь gidToCid, и подбор
     // общего масштаба чертежей (много замеров ширины строк) заметно тормозил.
-    const { font, embedded } = ctx;
-    if (!embedded.cidToGid) {
-      const map = new Map();
-      for (const [gid, cid] of embedded.gidToCid) map.set(cid, gid);
-      embedded.cidToGid = map;
-      embedded.missingGid = font.gidFor(0x3F);
-    }
+  const { font, embedded } = ctx;
+    // Таблица CID (кодпоинт) → GID уже встроена в embedded; нужен только
+    // глиф вопросительного знака — замена отсутствующим символам.
+    if (embedded.missingGid === undefined) embedded.missingGid = font.gidFor(0x3F);
     this.widthCache = new Map();
   }
 
@@ -331,17 +328,19 @@ export class PdfDocument {
 
     const fontFile = pdf.add(null, { data: font.buf, dict: `/Length1 ${font.buf.length}` });
     const descriptor = pdf.add(`<< /Type /FontDescriptor /FontName /Embedded /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 ${fontFile} 0 R >>`);
-    const wPairs = embedded.gids.map((gid) => {
+    // Код в потоке — сам кодпоинт Unicode (CID=код): массив /W ключуется
+    // теми же кодами, а поток /CIDToGIDMap ведёт кодпоинт к глифу в
+    // FontFile2. Тогда и просмотрщики по спецификации, и «наивные»,
+    // читающие код как есть кодпоинтом (путь копирования в буфер),
+    // возвращают настоящую кириллицу.
+    const wPairs = [...embedded.cpToCid.keys()].sort((a, b) => a - b).map((cp) => {
+      const gid = embedded.codeToGid.get(cp);
       const adv = gid < font.hmtx.advance.length ? font.hmtx.advance[gid] : font.hmtx.last;
-      return `${embedded.gidToCid.get(gid)} [${Math.round((adv / units) * 1000)}]`;
+      return `${cp} [${Math.round((adv / units) * 1000)}]`;
     }).join(' ');
 
-    // CID в потоке совпадает с GID глифа в FontFile2, поэтому /CIDToGIDMap —
-    // /Identity: просмотрщик, читающий шрифт напрямую, получает тот же глиф.
-    // (Раньше CID перенумеровывали в 1..N и ставили поток карты; прямой
-    // просмотрщик брал «посторонний» глиф, и при копировании текста во все
-    // отчёты вставлялся мусор вида « ¥©f¨§ª«§§¥¬».)
-    const cidFont = pdf.add(`<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Embedded /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${descriptor} 0 R /W [${wPairs}] /CIDToGIDMap /Identity >>`);
+    const cidToGid = pdf.add(null, { data: buildCidToGidMap(embedded), dict: '' });
+    const cidFont = pdf.add(`<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Embedded /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${descriptor} 0 R /W [${wPairs}] /CIDToGIDMap ${cidToGid} 0 R >>`);
 
     // ToUnicode: без этой карты просмотрщик не знает, какой CID какой букве
     // соответствует, и кириллица отображается «абракодаброй».
@@ -362,7 +361,25 @@ export class PdfDocument {
 }
 
 /**
- * Построить CMap /ToUnicode (CID → Unicode).
+ * Построить поток /CIDToGIDMap (кодпоинт → GID).
+ *
+ * Код в потоке — кодпоинт Unicode; по 2 байта big-endian на код, нулевые
+ * записи нулевые. Поток ведёт просмотрщик от кода к глифу в FontFile2.
+ *
+ * @param {object} embedded — результат buildEmbeddedFont
+ * @returns {Buffer}
+ */
+export function buildCidToGidMap(embedded) {
+  const maxCid = Math.max(...embedded.cidToGid.keys());
+  const buf = Buffer.alloc((maxCid + 1) * 2, 0);
+  for (const [cid, gid] of embedded.cidToGid) {
+    buf.writeUInt16BE(gid & 0xFFFF, cid * 2);
+  }
+  return buf;
+}
+
+/**
+ * Построить CMap /ToUnicode (код → Unicode).
  *
  * Без этой таблицы просмотрщик PDF не знает, какой CID соответствует какой
  * букве: копирование текста из PDF даёт мусор.
