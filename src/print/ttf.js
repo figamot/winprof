@@ -172,12 +172,19 @@ export class TrueTypeFont {
  */
 export function buildEmbeddedFont(font, usedCodepoints) {
   const gids = [...new Set([...usedCodepoints].map((c) => font.gidFor(c)).filter((g) => g !== 0))].sort((a, b) => a - b);
-  const gidToCid = new Map(gids.map((g, i) => [g, i + 1]));
+  // CID = GID глифа: код в потоке — одновременно CID композитного шрифта и
+  // номер глифа в FontFile2. Тогда /CIDToGIDMap может быть /Identity, и
+  // просмотрщики, читающие шрифт напрямую (игнорирующие карту и ToUnicode,
+  // в том числе при копировании текста), возвращают настоящие буквы, а не
+  // мусор от «чужого» номера глифа.
   const cpToCid = new Map();
   for (const cp of usedCodepoints) {
     const gid = font.gidFor(cp);
-    if (gid && gidToCid.has(gid)) cpToCid.set(cp, gidToCid.get(gid));
+    if (gid) cpToCid.set(cp, gid);
   }
+  const gidToCid = new Map(gids.map((g) => [g, g]));
+  const maxCid = Math.max(0, ...cpToCid.values());
+  if (maxCid > 0xFFFE) throw new Error(`шрифт: GID ${maxCid} не помещается в 2 байта Identity-H`);
 
   // FontFile2: используем исходный файл шрифта целиком (без подмножества).
   // Для PDF это допустимо; размер КП ~1 МБ не критичен.

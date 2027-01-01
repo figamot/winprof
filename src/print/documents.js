@@ -745,7 +745,6 @@ export function renderGlassSpecificationPdf(order, opts = {}) {
     ],
     rows,
     totals: [['Площадь, м²:', area.toFixed(3)], ['Итого по стеклопакетам:', `${formatCents(sum)} ₽`]],
-    footer: 'Размер — по световому проёму заполнения.',
     fontPath: opts.fontPath,
   });
 }

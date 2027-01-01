@@ -336,13 +336,12 @@ export class PdfDocument {
       return `${embedded.gidToCid.get(gid)} [${Math.round((adv / units) * 1000)}]`;
     }).join(' ');
 
-    // /CIDToGIDMap обязан быть НЕ /Identity: CID мы перенумеровали (1..N),
-    // а реальные номера глифов в шрифте другие. С /Identity просмотрщик брал
-    // глиф по номеру CID и рисовал посторонние символы («К» = CID 131, но
-    // её глиф 580). Строим поток: 2 байта на CID, big-endian.
-    const cidToGid = pdf.add(null, { data: buildCidToGidMap(embedded), dict: '' });
-
-    const cidFont = pdf.add(`<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Embedded /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${descriptor} 0 R /W [${wPairs}] /CIDToGIDMap ${cidToGid} 0 R >>`);
+    // CID в потоке совпадает с GID глифа в FontFile2, поэтому /CIDToGIDMap —
+    // /Identity: просмотрщик, читающий шрифт напрямую, получает тот же глиф.
+    // (Раньше CID перенумеровывали в 1..N и ставили поток карты; прямой
+    // просмотрщик брал «посторонний» глиф, и при копировании текста во все
+    // отчёты вставлялся мусор вида « ¥©f¨§ª«§§¥¬».)
+    const cidFont = pdf.add(`<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Embedded /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${descriptor} 0 R /W [${wPairs}] /CIDToGIDMap /Identity >>`);
 
     // ToUnicode: без этой карты просмотрщик не знает, какой CID какой букве
     // соответствует, и кириллица отображается «абракодаброй».
@@ -360,25 +359,6 @@ export class PdfDocument {
     const catalog = pdf.add(`<< /Type /Catalog /Pages ${pagesId} 0 R >>`);
     return pdf.build(catalog);
   }
-}
-
-/**
- * Построить поток /CIDToGIDMap (CID → GID).
- *
- * CID в документе — наша собственная нумерация (1..N по возрастанию GID),
- * а в шрифте номера глифов другие. Поток: по 2 байта big-endian на каждый CID,
- * нулевой CID зарезервирован.
- *
- * @param {object} embedded — результат buildEmbeddedFont
- * @returns {Buffer}
- */
-export function buildCidToGidMap(embedded) {
-  const maxCid = Math.max(...embedded.cidToGid.keys());
-  const buf = Buffer.alloc((maxCid + 1) * 2, 0);
-  for (const [cid, gid] of embedded.cidToGid) {
-    buf.writeUInt16BE(gid & 0xFFFF, cid * 2);
-  }
-  return buf;
 }
 
 /**

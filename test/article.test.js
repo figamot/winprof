@@ -1,4 +1,4 @@
-﻿import { inflateSync } from 'node:zlib';
+import { inflateSync } from 'node:zlib';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -389,7 +389,8 @@ function pdfTextLines(buf) {
   }
   const content = streams.map((d) => d.toString('latin1')).find((t) => t.includes('BT ')) || '';
   const lines = [];
-  for (const o of content.matchAll(/<(00[0-9A-Fa-f]{6,})> Tj/g)) {
+  // Коды — номер глифа (CID=GID), могут быть любыми 4-значными hex.
+  for (const o of content.matchAll(/<([0-9A-Fa-f]+)> Tj/g)) {
     let str = '';
     for (let i = 0; i < o[1].length; i += 4) str += map.get(parseInt(o[1].slice(i, i + 4), 16)) ?? '?';
     if (str.trim().length > 1) lines.push(str);
