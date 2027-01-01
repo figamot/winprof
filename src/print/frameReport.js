@@ -833,9 +833,10 @@ function polyBox(poly) {
  * любом правиле угла: на ус длина равна габариту стороны, при прямом угле
  * короткая сторона короче на две ширины накладки.
  *
- * Цепочки импостов строятся по торцам полос накладок: каждый отрезок
- * цепочки — длина полосы накладки импоста либо ширина встречной полосы,
- * через которую она не проходит.
+ * Цепочки импостов — расстояния от краёв кольца до накладок импостов (как
+ * в чертежах рамы и створки): цепочка сверху идёт по вертикальным накладкам
+ * импостов, цепочка слева — по горизонтальным; границы — края кольца и оси
+ * полос.
  */
 function onlayDimsFor(kind, shapes) {
   const ring = shapes.filter((s) => s.kind === kind);
@@ -858,14 +859,15 @@ function onlayDimsFor(kind, shapes) {
     const b = [...new Set(vals.map((v) => Math.round(v * 100) / 100))].sort((a, c) => a - c);
     return b.length > 1 ? b : null;
   };
-  const xBounds = bounds(impH.flatMap((s) => {
+  // Оси полос накладок: у вертикальной полосы ось по X, у горизонтальной — по Y.
+  const axisOf = (s) => {
     const b = polyBox(s.poly);
-    return [b.x1, b.x2];
-  }));
-  const yBounds = bounds(impV.flatMap((s) => {
-    const b = polyBox(s.poly);
-    return [b.y1, b.y2];
-  }));
+    return s.vertical ? (b.x1 + b.x2) / 2 : (b.y1 + b.y2) / 2;
+  };
+  // Цепочка сверху — расстояния до вертикальных накладок импостов, цепочка
+  // слева — до горизонтальных; границы цепочки включают края кольца.
+  const xBounds = impV.length ? bounds([hBox.x1, ...impV.map(axisOf), hBox.x2]) : null;
+  const yBounds = impH.length ? bounds([vBox.y1, ...impH.map(axisOf), vBox.y2]) : null;
   return {
     ringBox, hBox, vBox,
     ringW: Math.round(hBox.x2 - hBox.x1),
@@ -1029,9 +1031,9 @@ function contourPads(d, onlays = false) {
  * Размеры — по накладкам, совпадают с длинами в таблице:
  *   • габарит по горизонтали — длина деталей «Низ»/«Верх» кольца накладок;
  *   • габарит по вертикали — длина деталей «Лев»/«Прав» кольца накладок;
- *   • цепочка сверху — по торцам полос накладок горизонтальных импостов
- *     (длины полос и ширины встречных полос между ними);
- *   • цепочка слева — по торцам полос накладок вертикальных импостов.
+ *   • цепочка сверху — расстояния до вертикальных накладок импостов (как в
+ *     чертеже рамы);
+ *   • цепочка слева — расстояния до горизонтальных накладок импостов.
  */
 function drawOnlayContour(page, d, x, yTop, w, h, fixedScale = null, palette = null) {
   const dims = d?.onlayDims;
@@ -1080,8 +1082,8 @@ function drawOnlayContour(page, d, x, yTop, w, h, fixedScale = null, palette = n
   page.line(X(vBox.x1) - 1, Y(vBox.y2), dimX - 3, Y(vBox.y2), 0.35, 0, INK.muted);
   dimV(page, Y(vBox.y1), Y(vBox.y2), dimX, ringH);
 
-  // Цепочка по накладкам горизонтальных импостов (сверху): границы — торцы
-  // полос накладок, поэтому отрезки равны длинам полос и ширине встречных.
+  // Цепочка расстояний до вертикальных накладок импостов (сверху): границы —
+  // края кольца и оси полос накладок.
   if (xBounds) {
     const cy = Y(hBox.y2) + 13;
     page.line(X(xBounds[0]), cy, X(xBounds[xBounds.length - 1]), cy, 0.5, 0, INK.ink);
@@ -1098,7 +1100,7 @@ function drawOnlayContour(page, d, x, yTop, w, h, fixedScale = null, palette = n
     }
   }
 
-  // Цепочка по накладкам вертикальных импостов (слева).
+  // Цепочка расстояний до горизонтальных накладок импостов (слева).
   if (yBounds) {
     const cx = ox - 25;
     page.line(cx, Y(yBounds[0]), cx, Y(yBounds[yBounds.length - 1]), 0.5, 0, INK.ink);

@@ -849,12 +849,29 @@ test('PDF отчёта: вариант накладок заливает алю�
       'габарит по горизонтали равен длине накладок рамы в таблице');
     assert.ok(frameRowLens.has(od.ringH),
       'габарит по вертикали равен длине накладок рамы в таблице');
-    // Цепочка слева — по полосе накладки импоста: отрезок равен её длине.
-    if (od.yBounds?.length > 1) {
-      const imp = item.frame.onlayElementRows.find((r) => /импост/i.test(r.name));
-      assert.ok(imp, 'накладка импоста есть в таблице');
-      assert.equal(Math.round(od.yBounds.at(-1) - od.yBounds[0]), Number(imp.lengthMm),
-        'цепочка слева равна длине накладки импоста из таблицы');
+    // Цепочки — расстояния от краёв до накладок импостов, как в чертеже рамы:
+    // сверху по вертикальным накладкам импостов, слева — по горизонтальным;
+    // границы — края кольца и оси полос.
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const impV = (item.frame.drawing?.onlayShapes ?? []).filter((s) => s.kind === 'impost' && s.vertical);
+    const impH = (item.frame.drawing?.onlayShapes ?? []).filter((s) => s.kind === 'impost' && !s.vertical);
+    if (impV.length) {
+      const axes = impV.map((s) => r2((Math.min(...s.poly.map((p) => p[0])) + Math.max(...s.poly.map((p) => p[0]))) / 2));
+      assert.ok(Array.isArray(od.xBounds) && od.xBounds.length >= 2,
+        'цепочка сверху есть при вертикальных накладках импостов');
+      assert.equal(od.xBounds[0], r2(od.hBox.x1), 'цепочка сверху начинается с левого края кольца');
+      assert.equal(od.xBounds.at(-1), r2(od.hBox.x2), 'цепочка сверху заканчивается правым краем кольца');
+      assert.ok(axes.every((a) => od.xBounds.includes(a)), 'оси накладок импостов на цепочке сверху');
+      assert.ok(text.includes(String(Math.round(od.xBounds[1] - od.xBounds[0]))),
+        'расстояние до первого импоста напечатано');
+    }
+    if (impH.length) {
+      const axes = impH.map((s) => r2((Math.min(...s.poly.map((p) => p[1])) + Math.max(...s.poly.map((p) => p[1]))) / 2));
+      assert.ok(Array.isArray(od.yBounds) && od.yBounds.length >= 2,
+        'цепочка слева есть при горизонтальных накладках импостов');
+      assert.equal(od.yBounds[0], r2(od.vBox.y1), 'цепочка слева начинается с вернего края кольца');
+      assert.equal(od.yBounds.at(-1), r2(od.vBox.y2), 'цепочка слева заканчивается нижним краем кольца');
+      assert.ok(axes.every((a) => od.yBounds.includes(a)), 'оси накладок импостов на цепочке слева');
     }
 
     // В цветном варианте заливают дерево «изнутри», накладки — нет.
