@@ -1190,3 +1190,81 @@ test('чертёж створки без вертикальных профиле
     db.close();
   }
 });
+
+test('размеры створки без профиля по стороне — по заполнению, как в конструкторе', () => {
+  // Конструктор (planDimensions в schemaRender.js) при отсутствии профиля
+  // по вертикальной стороне створки (fill-width) меряет её ширину по
+  // заполнению — стеклу, а при отсутствии по горизонтальной (fill-height) —
+  // высоту. Отчёт должен подписывать и чертить размеры так же, а не по
+  // наружному контуру: у безрамной створки стекло выступает за контур.
+  //
+  // 1) Ширина: sashLeft/sashRight = 0, стекло шире контура на 9 мм с каждой
+  //    стороны (sashGlassInsetLeft/Right = -9).
+  const { db } = dbWithMaterials({
+    sashLeft: 0, sashRight: 0, sashGlassInsetLeft: -9, sashGlassInsetRight: -9,
+  });
+  try {
+    const schema = oneSashSchema();
+    const order = testOrder(schema);
+    const data = frameReportData(order, { db });
+    const sash = data.items[0].sashes[0];
+    const d = sash.drawing;
+    const glass = d.glasses[0];
+    const glassW = Math.round(glass.x2 - glass.x1);
+    const contourW = Math.round(d.outer.x2 - d.outer.x1);
+    const contourH = Math.round(d.outer.y2 - d.outer.y1);
+    assert.ok(glassW > contourW, `стекло шире контура (${glassW} > ${contourW})`);
+    assert.match(sash.subtitle, new RegExp(`^габарит ${glassW} × ${contourH} мм · 1 шт$`),
+      'в подписи ширина створки — по заполнению, высота — по контуру');
+
+    const { buffer, ops } = renderFrameReportPdf(order, { db, data });
+    assertValidXref(buffer);
+    const tableLine = ops[0].find((op) => /^0\.7 w .* 52\.00 ([-\d.]+) m 543\.28 \1 l S$/.test(op));
+    assert.ok(tableLine, 'линия шапки таблицы найдена');
+    const tableY = Number(/ 52\.00 ([-\d.]+) m /.exec(tableLine)[1]);
+    const dims = pageTextItems(ops[0]).filter((t) => t.size === 8 && t.y > tableY && /^\d+$/.test(t.text));
+    const wLabel = dims.find((t) => !t.rotated && t.text === String(glassW));
+    const hLabel = dims.find((t) => t.rotated && t.text === String(contourH));
+    assert.ok(wLabel, `ширина створки подписана по стеклу (${glassW})`);
+    assert.ok(hLabel, `высота створки подписана по контуру (${contourH})`);
+    assert.ok(!dims.some((t) => !t.rotated && t.text === String(contourW)),
+      'ширины по контуру на чертеже нет');
+  } finally {
+    db.close();
+  }
+
+  // 2) Высота: sashTop/sashBottom = 0, стекло выступает за контур сверху и
+  //    снизу (sashGlassInsetTop/Bottom = -10) — высота меряется по стеклу.
+  const { db: db2 } = dbWithMaterials({
+    sashTop: 0, sashBottom: 0, sashGlassInsetTop: -10, sashGlassInsetBottom: -10,
+  });
+  try {
+    const schema = oneSashSchema();
+    const order = testOrder(schema);
+    const data = frameReportData(order, { db: db2 });
+    const sash = data.items[0].sashes[0];
+    const d = sash.drawing;
+    const glass = d.glasses[0];
+    const glassH = Math.round(glass.y2 - glass.y1);
+    const contourW = Math.round(d.outer.x2 - d.outer.x1);
+    const contourH = Math.round(d.outer.y2 - d.outer.y1);
+    assert.ok(glassH > contourH, `стекло выше контура (${glassH} > ${contourH})`);
+    assert.match(sash.subtitle, new RegExp(`^габарит ${contourW} × ${glassH} мм · 1 шт$`),
+      'в подписи высота створки — по заполнению, ширина — по контуру');
+
+    const { buffer, ops } = renderFrameReportPdf(order, { db: db2, data });
+    assertValidXref(buffer);
+    const tableLine = ops[0].find((op) => /^0\.7 w .* 52\.00 ([-\d.]+) m 543\.28 \1 l S$/.test(op));
+    assert.ok(tableLine, 'линия шапки таблицы найдена');
+    const tableY = Number(/ 52\.00 ([-\d.]+) m /.exec(tableLine)[1]);
+    const dims = pageTextItems(ops[0]).filter((t) => t.size === 8 && t.y > tableY && /^\d+$/.test(t.text));
+    const hLabel = dims.find((t) => t.rotated && t.text === String(glassH));
+    const wLabel = dims.find((t) => !t.rotated && t.text === String(contourW));
+    assert.ok(hLabel, `высота створки подписана по стеклу (${glassH})`);
+    assert.ok(wLabel, `ширина створки подписана по контуру (${contourW})`);
+    assert.ok(!dims.some((t) => t.rotated && t.text === String(contourH)),
+      'высоты по контуру на чертеже нет');
+  } finally {
+    db2.close();
+  }
+});

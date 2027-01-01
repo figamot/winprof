@@ -443,6 +443,61 @@ function innerRect(outer, widths) {
   return inner.x2 > inner.x1 && inner.y2 > inner.y1 ? inner : null;
 }
 
+/**
+ * Габарит рисунка чертежа: наружный контур и всё, что выходит за него.
+ * У безрамной створки стекло шире контура (отрицательные отступы
+ * sashGlassInsetLeft/Right), и размерная линия теперь идёт по стеклу —
+ * поэтому вписывать в ячейку и центрировать чертёж надо по общему
+ * контуру. Для рамы и обычных створок он совпадает с outer.
+ */
+function drawingExtent(d) {
+  const o = d.outer;
+  let x1 = o.x1; let y1 = o.y1; let x2 = o.x2; let y2 = o.y2;
+  for (const g of d.glasses ?? []) {
+    if (![g.x1, g.y1, g.x2, g.y2].every(Number.isFinite)) continue;
+    x1 = Math.min(x1, g.x1); y1 = Math.min(y1, g.y1);
+    x2 = Math.max(x2, g.x2); y2 = Math.max(y2, g.y2);
+  }
+  return { x1, y1, x2, y2, w: x2 - x1, h: y2 - y1 };
+}
+
+/**
+ * Размеры створки для чертежа и подписи — по тому же правилу, что и в
+ * конструкторе (planDimensions в schemaRender.js). Если у створки нет
+ * профиля по вертикальной стороне (Лев/Прав помечены _removed — нулевая
+ * ширина в конструктиве, как у «Безрамного остекления»), ширина меряется
+ * по заполнению (стеклу), а не по наружному контуру; если нет профиля по
+ * горизонтальной стороне (Верх/Низ) — по заполнению меряется высота.
+ * Иначе размер берётся по наружному контуру. Несколько стёкол (переплёт)
+ * дают общий контур заполнения.
+ */
+function sashMeasure(d) {
+  const o = d.outer;
+  const gone = new Set(d.goneSides ?? []);
+  const fillWidth = gone.has('Лев') || gone.has('Прав');
+  const fillHeight = gone.has('Верх') || gone.has('Низ');
+  let gx1 = Infinity; let gy1 = Infinity; let gx2 = -Infinity; let gy2 = -Infinity;
+  for (const g of d.glasses ?? []) {
+    if (!(g.x2 > g.x1) || !(g.y2 > g.y1)) continue;
+    gx1 = Math.min(gx1, g.x1); gy1 = Math.min(gy1, g.y1);
+    gx2 = Math.max(gx2, g.x2); gy2 = Math.max(gy2, g.y2);
+  }
+  const hasGlass = Number.isFinite(gx1) && Number.isFinite(gy1) && gx2 > gx1 && gy2 > gy1;
+  const useFillW = fillWidth && hasGlass;
+  const useFillH = fillHeight && hasGlass;
+  return {
+    fillWidth: useFillW,
+    fillHeight: useFillH,
+    x1: useFillW ? gx1 : o.x1,
+    x2: useFillW ? gx2 : o.x2,
+    y1: useFillH ? gy1 : o.y1,
+    y2: useFillH ? gy2 : o.y2,
+    width: (useFillW ? gx2 : o.x2) - (useFillW ? gx1 : o.x1),
+    height: (useFillH ? gy2 : o.y2) - (useFillH ? gy1 : o.y1),
+    glass: hasGlass ? { x1: gx1, y1: gy1, x2: gx2, y2: gy2 } : null,
+  };
+}
+
 /** Код и подпись соединения углов для чертежа. */
 function jointInfo(value) {
   const code = Number.isInteger(Number(value)) && Number(value) in CORNER_JOINTS
@@ -709,8 +764,11 @@ export function frameReportData(order, opts = {}) {
       // Размеры заполнения (стекла) у створки не печатаем: в заголовке
       // только габарит и количество створок (всегда, даже если она одна).
       const suffix = ` · ${count} шт`;
-      const sw = drawing ? Math.round(drawing.outer.x2 - drawing.outer.x1) : 0;
-      const sh = drawing ? Math.round(drawing.outer.y2 - drawing.outer.y1) : 0;
+      // Размер створки — по правилу конструктора: у створки без профиля по
+      // стороне он меряется по заполнению (см. sashMeasure).
+      const sm = drawing ? sashMeasure(drawing) : null;
+      const sw = sm ? Math.round(sm.width) : 0;
+      const sh = sm ? Math.round(sm.height) : 0;
       const elementRows = multiplyRows(g.elementRows, count);
       const materialRows = multiplyRows(g.materialRows, count);
       const onlayElementRows = multiplyRows(g.onlayElementRows, count);
@@ -1167,8 +1225,11 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
     return;
   }
   const outer = d.outer;
-  const wMm = outer.x2 - outer.x1;
-  const hMm = outer.y2 - outer.y1;
+  // Вписываем и центрируем по габариту рисунка: у безрамной створки стекло
+  // выступает за контур, и размерная линия идёт по стеклу (см. drawingExtent).
+  const ext = drawingExtent(d);
+  const wMm = ext.w;
+  const hMm = ext.h;
   if (!(wMm > 0) || !(hMm > 0)) return;
 
   const { vertImps, horzImps, padL, padR, padT, padB } = contourPads(d, false);
@@ -1193,8 +1254,8 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
   // padB у всех чертежей одинаковый (16 pt), так что низ наружного контура
   // совпадает с низом ячейки плюс место под габаритную размерную линию.
   const oy = yTop - h + padB;
-  const X = (mm) => ox + (mm - outer.x1) * scale;
-  const Y = (mm) => oy + (mm - outer.y1) * scale;
+  const X = (mm) => ox + (mm - ext.x1) * scale;
+  const Y = (mm) => oy + (mm - ext.y1) * scale;
 
   // Кольцо профилей по правилу соединения углов: контуры каждой стороны
   // (наружная и внутренняя границы) и видимые линии стыка в углах —
@@ -1251,20 +1312,31 @@ function drawContour(page, d, x, yTop, w, h, fixedScale = null, palette = null, 
     page.strokeRect(X(g.x1), Y(g.y1), (g.x2 - g.x1) * scale, (g.y2 - g.y1) * scale, CONTOUR_PT, INK.ink);
   }
 
-  // Габаритная ширина (снизу).
+  // Размеры створки — по тому же правилу, что и в конструкторе
+  // (planDimensions): у створки без профиля по вертикальной стороне
+  // (безрамное остекление) ширина меряется по заполнению, по горизонтальной
+  // — высота по заполнению. Иначе размер идёт по наружному контуру.
+  const sm = d.kind === 'sash' ? sashMeasure(d) : null;
+  const wSpan = sm?.fillWidth ? sm : { x1: outer.x1, x2: outer.x2, width: outer.x2 - outer.x1 };
+  const hSpan = sm?.fillHeight ? sm : { y1: outer.y1, y2: outer.y2, height: outer.y2 - outer.y1 };
+
+  // Габаритная ширина (снизу). У створки по заполнению выносные линии
+  // идут от углов стекла, у остальных — от углов контура.
   const dimY = oy - 13;
-  page.line(ox, oy - 1, ox, dimY - 3, 0.35, 0, INK.muted);
-  page.line(ox + drawW, oy - 1, ox + drawW, dimY - 3, 0.35, 0, INK.muted);
-  dimH(page, ox, ox + drawW, dimY, Math.round(wMm));
+  const wExtY = sm?.fillWidth && sm.glass ? Y(sm.glass.y1) : oy - 1;
+  page.line(X(wSpan.x1), wExtY, X(wSpan.x1), dimY - 3, 0.35, 0, INK.muted);
+  page.line(X(wSpan.x2), wExtY, X(wSpan.x2), dimY - 3, 0.35, 0, INK.muted);
+  dimH(page, X(wSpan.x1), X(wSpan.x2), dimY, Math.round(wSpan.width));
 
   // Габаритная высота (слева). Если есть цепочка горизонтальных импостов,
   // габаритная линия идёт снаружи (левее), цепочка — ближе к раме:
   // [подпись габарита] | [подпись цепочки] | рама. Так подписи не
   // оказываются в узком коридоре между двумя линиями и не налезают.
   const dimX = ox - (horzImps.length ? 40 : 13);
-  page.line(ox - 1, oy, dimX - 3, oy, 0.35, 0, INK.muted);
-  page.line(ox - 1, oy + drawH, dimX - 3, oy + drawH, 0.35, 0, INK.muted);
-  dimV(page, oy, oy + drawH, dimX, Math.round(hMm));
+  const hExtX = sm?.fillHeight && sm.glass ? X(sm.glass.x1) : ox - 1;
+  page.line(hExtX, Y(hSpan.y1), dimX - 3, Y(hSpan.y1), 0.35, 0, INK.muted);
+  page.line(hExtX, Y(hSpan.y2), dimX - 3, Y(hSpan.y2), 0.35, 0, INK.muted);
+  dimV(page, Y(hSpan.y1), Y(hSpan.y2), dimX, Math.round(hSpan.height));
 
   // Цепочка расстояний для вертикальных импостов (сверху).
   if (vertImps.length) {
@@ -1417,8 +1489,9 @@ function wrapTokens(page, text, size, maxW) {
 function blockMetrics(page, block, onlays = false) {
   const d = block.drawing;
   if (!d?.outer) return null;
-  const wMm = d.outer.x2 - d.outer.x1;
-  const hMm = d.outer.y2 - d.outer.y1;
+  const ext = drawingExtent(d);
+  const wMm = ext.w;
+  const hMm = ext.h;
   if (!(wMm > 0) || !(hMm > 0)) return null;
   const pads = contourPads(d, onlays);
   const titleW = page.width(block.title, DRAW_TITLE_SIZE) + 8;
