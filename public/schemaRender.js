@@ -422,6 +422,48 @@ export const NO_FURN_LABEL = 'Без фурнитуры';
 // строки не слипаются и не разъезжаются.
 const LABEL_LINE = 16;
 
+// Нижний предел кегля подписей, вписываемых в полосу заполнения: меньше
+// 6 px текст превращается в нечитаемый шум, поэтому дальше не уменьшаем.
+const MIN_FIT_FONT = 6;
+
+/**
+ * Нарисовать подпись по центру (cx, cy), вписав её в полосу maxWidth px.
+ *
+ * Фраза не помещается при данном кегле — разбиваем её по словам на строки
+ * («Без» / «фурнитуры») с тем же LABEL_LINE, что и двухстрочная подпись
+ * заполнения. Отдельное слово шире полосы — уменьшаем кегль (не ниже
+ * MIN_FIT_FONT px): подпись не должна выезжать за край заполнения и
+ * наезжать на соседнюю створку. Блок строк центрируется по cy.
+ *
+ * @param {Object} ctx
+ * @param {string} text — подпись
+ * @param {number} cx @param {number} cy — центр блока строк, px
+ * @param {number} maxWidth — максимальная ширина строки, px
+ * @param {number} font — базовый кегль, px
+ */
+function drawFittedLabel(ctx, text, cx, cy, maxWidth, font) {
+  const words = String(text).split(' ');
+  let size = Math.max(MIN_FIT_FONT, font);
+  let lines = [String(text)];
+  // Жадная раскладка по словам; если слово шире полосы — кегль вниз.
+  for (;;) {
+    ctx.font = `${size}px system-ui, Arial`;
+    lines = [];
+    let cur = '';
+    for (const w of words) {
+      const candidate = cur ? `${cur} ${w}` : w;
+      if (!cur || ctx.measureText(candidate).width <= maxWidth) cur = candidate;
+      else { lines.push(cur); cur = w; }
+    }
+    if (cur) lines.push(cur);
+    const longest = Math.max(...lines.map((l) => ctx.measureText(l).width));
+    if (longest <= maxWidth || size <= MIN_FIT_FONT) break;
+    size -= 1;
+  }
+  const y0 = cy - ((lines.length - 1) * LABEL_LINE) / 2;
+  for (let i = 0; i < lines.length; i += 1) ctx.fillText(lines[i], cx, y0 + i * LABEL_LINE);
+}
+
 /**
  * Прямоугольники четырёх деталей кольца (рама или створка) в миллиметрах.
  *
@@ -1655,7 +1697,6 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
     // «Заполнения» в описании позиции и забивает чертёж. Предупреждение
     // «Без фурнитуры» остаётся всегда: это не размер, а признак ошибки.
     const showFillSizes = opts.showFillSizes !== false;
-    ctx.font = `${dimFont}px system-ui, Arial`;
     ctx.fillStyle = COLORS.dimText;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -1668,15 +1709,20 @@ export function drawSchema(ctx, cssW, cssH, schema, opts = {}) {
       const sz = fillSizeOf(leaf, geo.glasses);
       const cx = X(sz.cx);
       const cy = Y(sz.cy);
+      // Подпись вписываем в полосу заполнения (стекло в px, минус 4 px на
+      // обводку), чтобы она не выезжала за край полости и не наезжала на
+      // соседнюю створку: на узких створках фраза разбивается по словам,
+      // а при очень узком заполнении кегль уменьшается (см. drawFittedLabel).
+      const maxW = Math.max(0, sz.w * scale - 4);
       const noFurn = leaf.kind === KIND_SASH && !furnOf(schema, leaf.cnstr, knownFurn);
       if (noFurn && showFillSizes && !glassGone) {
         // Экранная ось Y растёт вниз, поэтому размер — с минусом (выше).
-        ctx.fillText(sz.label, cx, cy - LABEL_LINE / 2);
-        ctx.fillText(NO_FURN_LABEL, cx, cy + LABEL_LINE / 2);
+        drawFittedLabel(ctx, sz.label, cx, cy - LABEL_LINE / 2, maxW, dimFont);
+        drawFittedLabel(ctx, NO_FURN_LABEL, cx, cy + LABEL_LINE / 2, maxW, dimFont);
       } else if (noFurn) {
-        ctx.fillText(NO_FURN_LABEL, cx, cy);
+        drawFittedLabel(ctx, NO_FURN_LABEL, cx, cy, maxW, dimFont);
       } else if (showFillSizes && !glassGone) {
-        ctx.fillText(sz.label, cx, cy);
+        drawFittedLabel(ctx, sz.label, cx, cy, maxW, dimFont);
       }
     }
   }

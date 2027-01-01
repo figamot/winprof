@@ -61,6 +61,48 @@ function mockCtx() {
   };
 }
 
+/**
+ * Канва, меряющая текст с учётом кегля (приблизительно как настоящий
+ * canvas): ширина строки — длина в символах × кегль × 0.55. Нужна, чтобы
+ * проверить вписывание подписи в полосу заполнения: фиксированный меряющий
+ * двойник выше всегда возвращает 20 px и перенос/уменьшение не ловит.
+ */
+function fontAwareCtx() {
+  const texts = [];
+  const state = { font: '10px sans-serif', fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, textAlign: '', textBaseline: '' };
+
+  const api = {
+    canvas: { width: 900, height: 900 },
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, rect() {},
+    arc() {}, stroke() {}, fill() {}, save() {}, restore() {}, translate() {}, scale() {},
+    setLineDash() {}, clip() {}, fillRect() {}, strokeRect() {},
+    measureText(t) {
+      const px = parseFloat(state.font) || 10;
+      return { width: String(t).length * px * 0.55 };
+    },
+    createLinearGradient() { return { addColorStop() {} }; },
+    fillText(text, x, y) {
+      texts.push({ text: String(text), x, y, font: state.font, fill: state.fillStyle });
+    },
+  };
+
+  return {
+    ctx: new Proxy(api, {
+      get(target, key) {
+        if (key in state) return state[key];
+        if (key in target) return target[key];
+        return () => {};
+      },
+      set(target, key, value) {
+        if (key in state) state[key] = value;
+        else target[key] = value;
+        return true;
+      },
+    }),
+    texts,
+  };
+}
+
 /** Схема: рама с импостом + створка в правой полости. */
 function sashSchema(furnRef) {
   const s = createSchema(1200, 2400);
@@ -151,6 +193,30 @@ test('без фурнитуры: на заполнении створки над
   const marks = noFurnTexts(schema);
   assert.equal(marks.length, 1, 'ровно одна надпись');
   assert.equal(marks[0].text, 'Без фурнитуры');
+});
+
+test('без фурнитуры: подпись вписывается в заполнение — на узком стекле разбивается по словам', () => {
+  // Заполнение створки этой схемы узкое (189 мм в ширину). При кегле 11 px
+  // фраза «Без фурнитуры» шире полосы заполнения, поэтому подпись должна
+  // разбиться на «Без» / «фурнитуры» и вписаться в заполнение, а не вылезти
+  // одной строкой за край на соседнюю створку (так было раньше).
+  const { ctx, texts } = fontAwareCtx();
+  const { schema } = sashSchema(null);
+  drawSchema(ctx, 900, 900, schema, { showDims: true, view: 'inside' });
+
+  const parts = texts.filter((t) => t.text === 'Без' || t.text === 'фурнитуры');
+  assert.equal(parts.length, 2, 'фраза разбита на две строки по словам');
+  assert.ok(!texts.some((t) => t.text === NO_FURN_LABEL),
+    'одной строкой подпись не рисуется — она не влезает в заполнение');
+
+  // Обе строки — тем же кеглем, что и размер заполнения (по словам они
+  // влезают в полосу, поэтому кегль не уменьшается), и по центру одного
+  // заполнения, с нормальным межстрочным интервалом.
+  const size = texts.find((t) => /^\d+×\d+$/.test(t.text) && Math.abs(t.x - parts[0].x) < 1);
+  assert.ok(size, 'размер заполнения той же створки');
+  assert.equal(parts[0].font, size.font, 'кегль строк подписи как у размера');
+  assert.equal(parts[0].x, parts[1].x, 'обе строки по центру заполнения');
+  assert.ok(parts[1].y - parts[0].y >= 12, 'строки разнесены межстрочным интервалом');
 });
 
 test('без фурнитуры: с назначенной фурнитурой надписи нет', () => {
